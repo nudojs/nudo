@@ -34,6 +34,36 @@ describe("watch path gates", () => {
     expect(isWatchRelevantPath("/a/package.json")).toBe(true);
   });
 
+  it("accepts every Babel config basename supported by Babel config discovery", () => {
+    const babelConfigs = [
+      "babel.config.js",
+      "babel.config.cjs",
+      "babel.config.mjs",
+      "babel.config.json",
+      "babel.config.json5",
+      "babel.config.yaml",
+      "babel.config.yml",
+      "babel.config.ts",
+      "babel.config.cts",
+      "babel.config.mts",
+      ".babelrc",
+      ".babelrc.js",
+      ".babelrc.cjs",
+      ".babelrc.mjs",
+      ".babelrc.json",
+      ".babelrc.json5",
+      ".babelrc.yaml",
+      ".babelrc.yml",
+      ".babelrc.ts",
+      ".babelrc.cts",
+      ".babelrc.mts",
+    ];
+    for (const name of babelConfigs) {
+      expect(isProjectConfigPath(`/a/${name}`), name).toBe(true);
+      expect(isWatchRelevantPath(`/a/${name}`), name).toBe(true);
+    }
+  });
+
   it("maps ambient sidecar back to candidate sources", () => {
     expect(ambientSourcesOfSidecar("/a/lib.nudo.js")).toEqual(["/a/lib.js", "/a/lib.mjs"]);
     expect(ambientSourcesOfSidecar("/a/lib.nudo.ts")).toEqual(["/a/lib.ts", "/a/lib.mts"]);

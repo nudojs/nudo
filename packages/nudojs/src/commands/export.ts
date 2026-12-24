@@ -6,19 +6,28 @@
  * 本文件是**薄调度器**：产物面的实现在 `./export/` 下按面切分
  * （selection / contract-face / dts-face / projection-face / diagnostics / io / stdout）。
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve, basename } from "node:path";
 import type { Command } from "commander";
-import { displayPathOf, reportPathErrors, resolveTargetsCollect } from "./shared.ts";
+import {
+  displayPathOf,
+  reportPathErrors,
+  resolveTargetsCollect,
+} from "./shared.ts";
 import {
   effectiveContract,
   localNamedExports,
   type Abs,
 } from "@nudojs/core";
-import { analyzeFileAsync, type FunctionAnalysis } from "@nudojs/service";
+import {
+  analyzeFileAsync,
+  loadPackageContractFileForProjection,
+  type FunctionAnalysis,
+} from "@nudojs/service";
 import {
   classMemberEntryPartsOf,
   dtsModuleSurface,
+  projectPackageContractDts,
 } from "@nudojs/service/emit";
 import {
   EXPORT_FORMATS,
@@ -27,6 +36,7 @@ import {
   normalizeIncludeReturn,
   normalizeSchemaDialect,
   type ExportFormat,
+  type ProjectionFormat,
   type SchemaDialect,
 } from "../export-format.ts";
 import { DIAG } from "@nudojs/core/internal";
@@ -55,11 +65,13 @@ import {
   prepareProjectionEntries,
   projectEntries,
   reportProjectionDiagnostics,
+  type ProjectionResult,
 } from "./export/projection-face.ts";
 import { printExportStdout } from "./export/stdout.ts";
 import {
   collectEntryMayThrowKinds,
   createDtsEvidence,
+  DTS_AUTHORITY_FALLBACK_REASONS,
   dtsThrowsNotes,
   fitDeclarationsToModule,
   loadTypescript,
@@ -71,9 +83,17 @@ import {
 } from "./export/dts-authority.ts";
 import {
   DTS_GATE_SKIPPED,
+  dtsValidityStderrLines,
   judgeDtsValidity,
   type DtsValidityReport,
 } from "./export/dts-validity.ts";
+import {
+  exportCacheSignErrorFor,
+  prepareExportCache,
+  preparePackageDtsCache,
+  storeExportCache,
+  storePackageDtsCache,
+} from "./export-cache.ts";
 
 /**
  * dts 权威面 / 有效性闸门 / 机器面的旗标。
@@ -97,6 +117,8 @@ export type ExportProjectionOptions = {
   includeReturn: boolean;
   /** schema dialect（固定 zod；显式 `--dialect zod` 兼容）。 */
   dialect: SchemaDialect;
+  /** 自定义 brand 谓词注册表模块 specifier（`--brand-registry`；仅 guard/schema/standard）。 */
+  brandRegistry?: string;
 };
 
 /** `--dts-authority` 的合法值。 */
@@ -113,6 +135,282 @@ export function normalizeDtsGate(raw: string | undefined): boolean | undefined {
   if (raw === undefined) return true;
   if (raw === "on") return true;
   return raw === "off" ? false : undefined;
+}
+
+/** `*.nudo.js` / `*.nudo.mjs` package contract modules are dts projection inputs. */
+export function isPackageContractDtsInput(filePath: string): boolean {
+  return /\.nudo\.(?:js|mjs)$/i.test(filePath);
+}
+
+/**
+ * `nudo export --format dts <contract.nudo.js>`: project the package contract
+ * module directly to a one-way `.d.ts`. The contract file was selected
+ * explicitly on the local CLI (same trust level as a local sidecar), so the
+ * loader tries the restricted runtime first and falls back to trusted JS.
+ */
+async function runPackageContractDtsExport(
+  contractPath: string,
+  output: string | undefined,
+  dts: ExportDtsOptions,
+): Promise<void> {
+  const emitJson = (extra: Record<string, unknown>): void => {
+    console.log(
+      JSON.stringify(
+        { file: displayPathOf(contractPath), format: "dts", ...extra },
+        null,
+        2,
+      ),
+    );
+  };
+  const authorityReason =
+    dts.authority === "tsc" ? DTS_AUTHORITY_FALLBACK_REASONS.javascriptInput : undefined;
+  if (authorityReason !== undefined) {
+    console.error(`dts authority: nudo — ${authorityReason}`);
+  }
+  const jsonAuthorityFields = (): Record<string, unknown> => ({
+    dtsAuthority: "nudo",
+    ...(authorityReason !== undefined ? { dtsAuthorityReason: authorityReason } : {}),
+  });
+  const renderPackageDts = (result: {
+    code: string;
+    validity: DtsValidityReport | undefined;
+    gateBlocked: boolean;
+  }): void => {
+    const jsonFields = (): Record<string, unknown> => ({
+      ...jsonAuthorityFields(),
+      ...(result.validity !== undefined ? { dtsValidity: result.validity } : {}),
+    });
+    if (output) {
+      let source = "";
+      try {
+        source = readFileSync(contractPath, "utf-8");
+      } catch {
+        /* moduleIdOf falls back to stem-only identity when unreadable */
+      }
+      const stem = basename(contractPath).replace(/\.nudo\.(?:js|mjs)$/i, "");
+      const written = writeExportArtifacts(resolve(output), {
+        stem,
+        moduleKey: moduleIdOf(contractPath, source),
+        sourcePath: contractPath,
+        dtsChunks: result.gateBlocked ? [] : [result.code],
+      });
+      if (!written.ok) return;
+      if (dts.json) {
+        emitJson({
+          ...jsonFields(),
+          written: written.written.map((p) => displayPathOf(p)),
+        });
+        return;
+      }
+      for (const line of writtenPathLines(written.written)) {
+        console.log(line);
+      }
+      return;
+    }
+    if (dts.json) {
+      emitJson(jsonFields());
+      return;
+    }
+    printExportStdout({ dtsChunks: [result.code] });
+  };
+
+  const loaded = loadPackageContractFileForProjection(contractPath, { trusted: true });
+  if (loaded.kind !== "found") {
+    if (dts.json) {
+      emitJson({
+        ...jsonAuthorityFields(),
+        diagnostics: [{ code: DIAG.contractLoad, exportName: "", message: loaded.message }],
+        message: loaded.message,
+      });
+    } else {
+      console.error(
+        `error: ${displayPathOf(contractPath)}: ${DIAG.contractLoad}: ${loaded.message}`,
+      );
+      console.error(
+        "fix:  fix the package contract module so it loads (manifest/imports/syntax), then re-run",
+      );
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  const packageCache = await preparePackageDtsCache(contractPath, loaded.fingerprint, {
+    trusted: true,
+    dtsAuthority: dts.authority,
+    dtsGate: dts.gate,
+  });
+  if (packageCache.cached !== undefined) {
+    const cached = packageCache.cached;
+    if (cached.dtsValidity !== undefined) {
+      for (const line of dtsValidityStderrLines(
+        cached.dtsValidity,
+        contractPath,
+        displayPathOf,
+      )) {
+        console.error(line);
+      }
+    }
+    if (cached.gateBlocked) process.exitCode = 1;
+    renderPackageDts({
+      code: cached.code,
+      validity: cached.dtsValidity,
+      gateBlocked: cached.gateBlocked,
+    });
+    return;
+  }
+
+  const projected = projectPackageContractDts(loaded.exports);
+  if (projected.diagnostics.length > 0) {
+    if (dts.json) {
+      emitJson({ ...jsonAuthorityFields(), diagnostics: projected.diagnostics });
+    } else {
+      for (const d of projected.diagnostics) {
+        console.error(
+          `error: ${displayPathOf(contractPath)}: ${d.code}: ${d.message}`,
+        );
+      }
+      console.error(
+        "fix:  restrict the contract exports to fn(...) / escape markers / value constraints that can be projected",
+      );
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  let dtsValidity: DtsValidityReport | undefined;
+  let gateBlocked = false;
+  if (projected.lines.length > 0) {
+    const verdict = judgeDtsValidity(
+      projected.code + "\n",
+      contractPath,
+      dts.gate,
+      dts.gate ? loadTypescript(contractPath) : undefined,
+      displayPathOf,
+    );
+    dtsValidity = verdict.report;
+    for (const line of verdict.stderrLines) console.error(line);
+    gateBlocked = verdict.blocked;
+    if (gateBlocked) process.exitCode = 1;
+  }
+  if (projected.lines.length === 0) {
+    const message = "No exported declarations found — contract module declares no exports.";
+    if (dts.json) {
+      emitJson({
+        ...jsonAuthorityFields(),
+        ...(dtsValidity !== undefined ? { dtsValidity } : {}),
+        message,
+      });
+    } else {
+      console.log(message);
+    }
+    return;
+  }
+
+  storePackageDtsCache(packageCache, {
+    kind: "package-dts",
+    code: projected.code,
+    ...(dtsValidity !== undefined ? { dtsValidity } : {}),
+    gateBlocked,
+  });
+  renderPackageDts({ code: projected.code, validity: dtsValidity, gateBlocked });
+}
+
+/** `.d.ts` 最终落盘 / stdout / JSON 渲染：首次投影与缓存命中重放共用。 */
+function finishDtsExport(args: {
+  filePath: string;
+  source: string;
+  output: string | undefined;
+  dts: ExportDtsOptions;
+  chunks: readonly string[];
+  writtenChunks: readonly string[];
+  jsonFields: Record<string, unknown>;
+  emitJson: (extra: Record<string, unknown>) => void;
+}): void {
+  const { filePath, source, output, dts, chunks, writtenChunks, jsonFields, emitJson } = args;
+  const stem = basename(filePath).replace(/\.[cm]?[jt]s$/, "");
+  if (output) {
+    const writtenResult = writeExportArtifacts(resolve(output), {
+      stem,
+      moduleKey: moduleIdOf(filePath, source),
+      sourcePath: filePath,
+      dtsChunks: writtenChunks,
+    });
+    if (!writtenResult.ok) return;
+    if (dts.json) {
+      emitJson({
+        ...jsonFields,
+        written: writtenResult.written.map((p) => displayPathOf(p)),
+      });
+      return;
+    }
+    for (const line of writtenPathLines(writtenResult.written)) {
+      console.log(line);
+    }
+    return;
+  }
+  if (dts.json) {
+    emitJson(jsonFields);
+    return;
+  }
+  printExportStdout({ dtsChunks: chunks });
+}
+
+/** guard/schema/standard 最终落盘 / stdout / JSON 渲染：首次投影与缓存命中重放共用。 */
+function finishProjectionExport(args: {
+  filePath: string;
+  source: string;
+  format: ProjectionFormat;
+  output: string | undefined;
+  json: boolean;
+  projectionOptions: ExportProjectionOptions;
+  projection: ProjectionResult;
+  emitJson: (extra: Record<string, unknown>) => void;
+}): void {
+  const { filePath, source, format, output, json, projectionOptions, projection, emitJson } = args;
+  const projectionJsonFields = (): Record<string, unknown> => ({
+    ...(format === "schema" ? { dialect: projectionOptions.dialect } : {}),
+    ...(projectionOptions.brandRegistry !== undefined
+      ? { brandRegistry: projectionOptions.brandRegistry }
+      : {}),
+    diagnostics: projection.diagnostics,
+    entries: projection.entries,
+  });
+  if (projection.diagnostics.length > 0) {
+    process.exitCode = 1;
+    if (json) {
+      emitJson(projectionJsonFields());
+    } else {
+      reportProjectionDiagnostics(format, projection.diagnostics);
+    }
+    return;
+  }
+  const stem = basename(filePath).replace(/\.[cm]?[jt]s$/, "");
+  if (output) {
+    const writtenResult = writeExportArtifacts(resolve(output), {
+      stem,
+      moduleKey: moduleIdOf(filePath, source),
+      sourcePath: filePath,
+      dtsChunks: [],
+      projection: { format, code: projection.code, declaration: projection.declaration },
+    });
+    if (!writtenResult.ok) return;
+    if (json) {
+      emitJson({
+        ...projectionJsonFields(),
+        written: writtenResult.written.map((p) => displayPathOf(p)),
+      });
+      return;
+    }
+    for (const line of writtenPathLines(writtenResult.written)) {
+      console.log(line);
+    }
+    return;
+  }
+  if (json) {
+    emitJson(projectionJsonFields());
+    return;
+  }
+  printExportStdout({ dtsChunks: [], projectionChunks: [projection.code] });
 }
 
 async function runExport(
@@ -243,6 +541,90 @@ async function runExport(
       );
     }
   }
+  // 磁盘缓存（P4.2）：命中轮跳过分析器 / 投影包 / dts 有效性闸门，按当前
+  // 调用形态（stdout / --out / --json）重放投影结果。`.d.ts` 的 tsc 权威通道
+  // 不缓存（声明文本依赖编译器与工程环境，不进本层键范围）。
+  const exportCache = await prepareExportCache(filePath, source, {
+    enabled: format !== "dts" || dtsPlan?.authority === "nudo",
+    format,
+    includeReturn: projectionOptions.includeReturn,
+    dialect: projectionOptions.dialect,
+    ...(projectionOptions.brandRegistry !== undefined
+      ? { brandRegistry: projectionOptions.brandRegistry }
+      : {}),
+    ...(format === "dts" ? { dtsAuthority: dts.authority, dtsGate: dts.gate } : {}),
+  });
+  if (exportCache.cached !== undefined) {
+    const cached = exportCache.cached;
+    if (cached.kind === "dts") {
+      if (format === "dts") {
+        if (cached.mockWarning !== undefined) {
+          reportMockSeedFailure(filePath, cached.mockWarning);
+        }
+        if (cached.dtsValidity !== undefined) {
+          for (const line of dtsValidityStderrLines(
+            cached.dtsValidity,
+            filePath,
+            displayPathOf,
+            "the nudo-inferred .d.ts",
+          )) {
+            console.error(line);
+          }
+        }
+        if (cached.gateBlocked) process.exitCode = 1;
+        reportUnevidencedParams(cached.unevidencedParams);
+        const jsonFields: Record<string, unknown> = {
+          dtsAuthority: "nudo",
+          ...(cached.reason !== undefined ? { dtsAuthorityReason: cached.reason } : {}),
+          ...(cached.dtsValidity !== undefined ? { dtsValidity: cached.dtsValidity } : {}),
+          ...(cached.unpublishedExports.length > 0
+            ? { unpublishedExports: cached.unpublishedExports }
+            : {}),
+        };
+        const dtsLedger =
+          cached.reason !== undefined
+            ? `// nudo:dts-authority nudo — ${cached.reason}\n`
+            : undefined;
+        const publishedDtsChunks = cached.gateBlocked ? [] : cached.chunks;
+        const writtenDtsChunks =
+          dtsLedger !== undefined && publishedDtsChunks.length > 0
+            ? [dtsLedger + publishedDtsChunks[0], ...publishedDtsChunks.slice(1)]
+            : publishedDtsChunks;
+        finishDtsExport({
+          filePath,
+          source,
+          output,
+          dts,
+          chunks: cached.chunks,
+          writtenChunks: writtenDtsChunks,
+          jsonFields,
+          emitJson,
+        });
+        return;
+      }
+    } else if (format !== "dts") {
+      if (cached.mockWarning !== undefined) {
+        reportMockSeedFailure(filePath, cached.mockWarning);
+      }
+      finishProjectionExport({
+        filePath,
+        source,
+        format,
+        output,
+        json: dts.json,
+        projectionOptions,
+        projection: {
+          code: cached.code,
+          declaration: cached.declaration,
+          diagnostics: cached.diagnostics,
+          entries: cached.entries,
+        },
+        emitJson,
+      });
+      return;
+    }
+  }
+
   // case 档 "none"：与**门禁面**（check / health）同口径 —— 发布面
   // **不**消费 `@nudo:case`。文档明文（`docs/concepts/directives.md:44`）：
   // 「Cases are debug witnesses … not the contract product」。旧实现用 "all"
@@ -307,48 +689,29 @@ async function runExport(
     });
     const projection = await projectEntries(format, projectionEntries, {
       includeReturn: projectionOptions.includeReturn,
+      ...(projectionOptions.brandRegistry !== undefined
+        ? { brandRegistry: projectionOptions.brandRegistry }
+        : {}),
     });
-    const projectionJsonFields = (): Record<string, unknown> => ({
-      ...(format === "schema" ? { dialect: projectionOptions.dialect } : {}),
-      diagnostics: projection.diagnostics,
-      entries: projection.entries,
+    storeExportCache(exportCache, {
+      kind: "projection",
+      format,
+      code: projection.code,
+      declaration: projection.declaration,
+      diagnostics: projection.diagnostics.map((d) => ({ ...d })),
+      entries: projection.entries.map((e) => ({ ...e })),
+      ...(mockResult.warning !== undefined ? { mockWarning: mockResult.warning } : {}),
     });
-    if (projection.diagnostics.length > 0) {
-      process.exitCode = 1;
-      if (dts.json) {
-        emitJson(projectionJsonFields());
-      } else {
-        reportProjectionDiagnostics(format, projection.diagnostics);
-      }
-      return;
-    }
-    const stem = basename(filePath).replace(/\.[cm]?[jt]s$/, "");
-    if (output) {
-      const writtenResult = writeExportArtifacts(resolve(output), {
-        stem,
-        moduleKey: moduleIdOf(filePath, source),
-        sourcePath: filePath,
-        dtsChunks: [],
-        projection: { format, code: projection.code },
-      });
-      if (!writtenResult.ok) return;
-      if (dts.json) {
-        emitJson({
-          ...projectionJsonFields(),
-          written: writtenResult.written.map((p) => displayPathOf(p)),
-        });
-        return;
-      }
-      for (const line of writtenPathLines(writtenResult.written)) {
-        console.log(line);
-      }
-      return;
-    }
-    if (dts.json) {
-      emitJson(projectionJsonFields());
-      return;
-    }
-    printExportStdout({ dtsChunks: [], projectionChunks: [projection.code] });
+    finishProjectionExport({
+      filePath,
+      source,
+      format,
+      output,
+      json: dts.json,
+      projectionOptions,
+      projection,
+      emitJson,
+    });
     return;
   }
 
@@ -538,11 +901,24 @@ async function runExport(
     dtsLedger !== undefined && publishedDtsChunks.length > 0
       ? [dtsLedger + publishedDtsChunks[0], ...publishedDtsChunks.slice(1)]
       : publishedDtsChunks;
-  const stem = basename(filePath).replace(/\.[cm]?[jt]s$/, "");
-
   // 无证据参数的 stderr 提示（docs/design/cli-semantics.md §2 的 unknown
   // 例外面）：指向三条补证据路径，stdout 投影面保持可钉住
   reportUnevidencedParams(unevidencedParams);
+
+  if (dtsChunks.length > 0) {
+    storeExportCache(exportCache, {
+      kind: "dts",
+      ...(dtsPlan?.authority === "nudo" && dtsPlan.reason !== undefined
+        ? { reason: dtsPlan.reason }
+        : {}),
+      unpublishedExports: unpublishedTsExports(),
+      chunks: [...dtsChunks],
+      ...(dtsValidity !== undefined ? { dtsValidity } : {}),
+      gateBlocked,
+      unevidencedParams: [...unevidencedParams],
+      ...(mockResult.warning !== undefined ? { mockWarning: mockResult.warning } : {}),
+    });
+  }
 
   // dts 是模块面投影：函数存在但无导出声明面时如实说明（非错误，exit 0）
   if (functions.length > 0 && dtsChunks.length === 0) {
@@ -552,38 +928,19 @@ async function runExport(
     return;
   }
 
-  if (output) {
-    const result2 = writeExportArtifacts(resolve(output), {
-      stem,
-      // 模块标识 = **与绝对路径无关**的稳定 id（BUG-016）：绝对源路径会让
-      // 「同一模块」的判定挂在本机 checkout 路径上 ⇒ 换目录重导多一份陈旧
-      // 副本，且产物内嵌构建机路径（不可复现构建）。
-      moduleKey: moduleIdOf(filePath, source),
-      // BUG-232：**另一个**可选字段（模块身份仍与路径无关，BUG-016 不回归）——
-      // 只用于 `--out` 落盘时重基 dts 产物里的相对说明符与声明扩展名（Bug 32）。
-      sourcePath: filePath,
-      dtsChunks: writtenDtsChunks,
-    });
-    if (!result2.ok) return;
-    const written = writtenPathLines(result2.written);
-    // `--json`：落盘清单进文档（stdout 只有这一份 JSON）
-    if (dts.json) {
-      emitJson({ ...jsonDtsFields(), written: result2.written.map((p) => displayPathOf(p)) });
-      return;
-    }
-    for (const line of written) {
-      console.log(line);
-    }
-    return;
-  }
-
-  // `--json`：权威 / 有效性字段（stdout 只有这一份 JSON；文本产物面不打印）
-  if (dts.json) {
-    emitJson(jsonDtsFields());
-    return;
-  }
-
-  printExportStdout({ dtsChunks });
+  finishDtsExport({
+    filePath,
+    source,
+    output,
+    dts,
+    chunks: dtsChunks,
+    // 模块标识 = **与绝对路径无关**的稳定 id（BUG-016）：绝对源路径会让
+    // 「同一模块」的判定挂在本机 checkout 路径上 ⇒ 换目录重导多一份陈旧
+    // 副本，且产物内嵌构建机路径（不可复现构建）。
+    writtenChunks: writtenDtsChunks,
+    jsonFields: jsonDtsFields(),
+    emitJson,
+  });
 }
 
 export function registerExportCommand(program: Command): void {
@@ -603,6 +960,10 @@ export function registerExportCommand(program: Command): void {
     .option(
       "--dialect <dialect>",
       "Schema dialect for --format schema: zod (default; only supported dialect)",
+    )
+    .option(
+      "--brand-registry <specifier>",
+      "Module specifier exporting predicate functions keyed by contract brand name; lets guard/schema/standard resolve non-standard brand(name, ...) by name at runtime (generated code imports the module and references brand names only)",
     )
     .option("--out <dir>", "Write projection files to this directory (omit for stdout)")
     .option(
@@ -627,6 +988,7 @@ export function registerExportCommand(program: Command): void {
           dtsGate?: string;
           includeReturn?: string;
           dialect?: string;
+          brandRegistry?: string;
           json?: boolean;
         },
       ) => {
@@ -680,6 +1042,19 @@ export function registerExportCommand(program: Command): void {
           process.exitCode = 1;
           return;
         }
+        const brandRegistry = options.brandRegistry;
+        if (brandRegistry !== undefined) {
+          if (brandRegistry.trim().length === 0) {
+            console.error("--brand-registry requires a non-empty module specifier");
+            process.exitCode = 1;
+            return;
+          }
+          if (format === "dts") {
+            console.error("--brand-registry only applies to --format guard | schema | standard");
+            process.exitCode = 1;
+            return;
+          }
+        }
         if (
           format !== "dts" &&
           (options.dtsAuthority !== undefined || options.dtsGate !== undefined)
@@ -688,6 +1063,51 @@ export function registerExportCommand(program: Command): void {
             `--dts-authority / --dts-gate are only valid with --format dts (got ${format})`,
           );
           process.exitCode = 1;
+          return;
+        }
+        const reportCacheSignError = (targetPath: string): boolean => {
+          const signErr = exportCacheSignErrorFor(targetPath);
+          if (signErr === null) return false;
+          if (options.json === true) {
+            console.log(
+              JSON.stringify(
+                {
+                  file: displayPathOf(targetPath),
+                  format,
+                  error: signErr,
+                  suggestion:
+                    "set NUDO_CACHE_KEY (env or masked CI secret) or set nudo.cache.sign to false",
+                },
+                null,
+                2,
+              ),
+            );
+          } else {
+            console.error(signErr);
+          }
+          process.exitCode = 1;
+          return true;
+        };
+        // Package contract modules are explicit one-way `.d.ts` projection
+        // inputs for `export --format dts` (not analysis targets for other verbs).
+        const contractInput = resolve(file);
+        let contractFile = false;
+        try {
+          contractFile =
+            format === "dts" &&
+            isPackageContractDtsInput(contractInput) &&
+            existsSync(contractInput) &&
+            statSync(contractInput).isFile();
+        } catch {
+          contractFile = false;
+        }
+        if (contractFile) {
+          if (reportCacheSignError(contractInput)) return;
+          await runPackageContractDtsExport(contractInput, options.out, {
+            authority,
+            gate,
+            json: options.json === true,
+          });
           return;
         }
         // BUG-023：export 是唯一完全绕开 PathError 面的主命令——
@@ -710,6 +1130,7 @@ export function registerExportCommand(program: Command): void {
           process.exitCode = 1;
           return;
         }
+        if (reportCacheSignError(targets[0]!)) return;
         await runExport(
           targets[0]!,
           format,
@@ -719,7 +1140,7 @@ export function registerExportCommand(program: Command): void {
             gate,
             json: options.json === true,
           },
-          { includeReturn, dialect },
+          { includeReturn, dialect, ...(brandRegistry !== undefined ? { brandRegistry } : {}) },
         );
       },
     );

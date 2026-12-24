@@ -24,10 +24,15 @@
 | 阶段 | 收口口径 | 状态 |
 |---|---|---|
 | Phase 0 · 构造 × 面矩阵 | `scripts/face-matrix.ts`（42 个构造 × 4 面：`check` 签名 / dts 文本 / 产物自编译 / 消费方编译；`expectDts` 取自 tsc `--declaration` oracle）+ `docs/reports/face-matrix-baseline.json` 迁移棘轮 + `pnpm run face:matrix` 进 CI（`ts_changed` 时）。新增失败即红；基线缩小需显式 `--update`。 | 已交付 |
-| Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是所有类型注解输入的**唯一映射**：源码 AST 注解直接折叠；文本型输入（外部契约文本 / dts 注解原文 / 导入类型表 / 值类型表）先解析成类型节点再走同一个折叠器（正则文本解析器已删；文本 / 节点 parity 钉「文本入口 ≡ 节点入口」）。展开有界（深度 32 / 递归 8 层 / 单声明 128 节点 / 单次映射 32768 节点），截断处是显式 `any` 并以 `nudo:type-expansion-truncated`（info）上屏。`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`）；一个同文件注解环境工厂 + 一个导入类型扫描器。 | 已交付；**残余 §2.1** |
+| Phase 1 · 注解 AST（语法 → Abs 单点） | 节点折叠是所有类型注解输入的**唯一映射**：源码 AST 注解直接折叠；文本型输入（外部契约文本 / dts 注解原文 / 导入类型表 / 值类型表）先解析成类型节点再走同一个折叠器（正则文本解析器已删；文本 / 节点 parity 钉「文本入口 ≡ 节点入口」）。展开有界（深度 32 / 递归 8 层 / 单声明 128 节点 / 单次映射 32768 节点），截断处是显式 `any` 并以 `nudo:type-expansion-truncated`（info）上屏。`TSType` 种类穷尽（`never` 编译门，未支持种类返回 `undefined`）；一个同文件注解环境工厂 + 一个导入类型扫描器。 | 已交付；**残余 §2.1**（Route A 后源码注解折叠仅服务显式映射工具，见下） |
 | Phase 2 · 公共类型决议 | 返回位：有声明注解即发布声明（与 tsc `--declaration` 同答案）；不可解析的类型名落 `nudo:dropped-type-annotation` 台账并回落观测；声明与观测冲突只落信息性 `nudo:return-annotation-mismatch`，不改发布类型；dts 与 guard / standard / zod 共用同一判据；删除 `declarationMorePrecise` 白名单与 `declaredWins`。 | 已交付 |
 | Phase 3 · 单一模块/成员面 | `SemanticIndex` 是入口面与符号面的单一事实源：`entries`（名字）与 `entryInfos`（节点 / 语句 / 13 种入口形态 + 结构化 `exported`），另有声明序 / 作用域链 / 出现位 / 导出说明符。check 入口表、service 分析面的函数普查、CJS 对象导出成员派发、dts 导出槽 / 类成员 / namespace 成员、LSP 模块符号表（定义 / 引用 / 文档符号）均只读索引事实。旧普查 `listTopFunctions` / `listClassEntryNames`、形态标签表 `SUPPLEMENTARY_ENTRY_FORMS` 与 LSP 自带的作用域遍历已删。 | 已交付（原 §2.3 残余已全部关闭，见 §2.5） |
 | Phase 4 · 门禁（防复发） | `face:matrix` + `lint:hygiene` 孪生规则（第二份类型解析 / 说明符扫描 / 键在场谓词 / 类型渲染 / 注解环境拼装 / 导入类型扫描即红）+ fs-input 清单；迁移期开关、影子双读与缓存键的 `face=` 维度全部删除。 | 已交付 |
+
+> **Route A 口径（2026-12-16）**：默认分析（`check` / `test` / 纯 Abs `export`）剥除并忽略 TS 类型注解；
+> 上表 Phase 1/2 的源码注解折叠、返回声明优先与 `nudo:type-expansion-truncated` 只服务显式类型映射工具
+> （`ts-type-shape` / `contract --from-dts` / dts 基类建模），不再进入默认分析输入。见
+> [`limitations.md`](../limitations.md) §1.4.1。
 
 ## 2. 未闭环
 
@@ -596,11 +601,39 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   成员三形态 / 四类遮蔽边界 / 臂内遮蔽对照 / 被调声明在遮蔽块内对照 / 被调声明在
   外层而臂内块另声明同名的对照（协议在语句外快照）/ catch 形参
   fail-closed）+ 差分语料 `batch23-fork-callee-shapes`（8 条）+ 产物内部名卫生
-  白名单新增 `__nudoAcc<序号>_<名字>`。**新残余（仍 unsound / 不在本口径内）**：动态被调
+  白名单新增 `__nudoAcc<序号>_<名字>`。
+  **2026-12-17 Phase 3 更新**：fork/switch/if/早退/短路/三元/可选链的静态写集
+  已收窄为**词法闭包绑定重绑**（`collectFreeAssignedNamesLexical`）：成员链根、
+  有状态方法接收者与被调仅写堆不再进快照槽/alias 槽/访问器候选/`scopeFns` 展开，
+  纯堆变异由模型 B heap transaction + COW 隔离；逃逸写者捕获分析改 lexical 口径，
+  动态不可追踪被调写捕获词法绑定仍 fail-closed。host function `prototype`/expando
+  落稳定 facade Abs 并返回供根重绑（facade 经 `markHeapShared` 纳入 heap
+  transaction 基线/回滚/合并），brand inner 写就地，`invokePropertyValue` 支持
+  可调用 union 属性值；模块 import 根成员写经 `forkMemberRootNames` 保留绑定
+  快照隔离共享注入值；可选 delete 与隐式 else 守卫移除不必要的根重绑槽。循环
+  pack/unpack、generator capture/restore、setter 别名回收仍保留 full 写集 +
+  alias 展开。残余：单层成员逻辑赋值 `||=`/`??=` 仍需类型窄化根槽；共享 import
+  根成员写仍保留快照；见 `store-passing-evaluation.md` §1.3。
+  **Phase 4 评估（2026-12-17）**：词法绑定 cell 化暂缓（见
+  `store-passing-evaluation.md` §1.4.1）。**残余收口（2026-12-18）**：
+  OPAQUE 迭代器/生成器经 `iter-transaction.ts` fork 臂捕获/恢复/合并；
+  import 别名/形参共享模块值经顶层注入图写 observer 快照/恢复；宿主全局
+  prototype 写与懒身份缓存已差分修复；单层逻辑赋值改原地槽窄化、死表/死
+  选项清理与 analyze/emit 矩阵测试已落地。**2026-12-18 续作**：新增
+  `unsupported-reason-stats.ts` + `scripts/scan-unsupported-reasons.ts`
+  （默认语料 10 包/61 文件：3 warnings / 9 local events / 0 fallback / 2 文件
+  受影响，shadow-scope 精度修复消除 p-limit 的 fork-callee-shadowed；扩展抽样
+  77 warnings / 1041 local events，全部 fork-dynamic-callee，仍支持 Phase 4 暂缓）；`pendingPromiseWaiters`/`genSuspendTables`/
+  迭代器元数据迁入 heap codec，`match-iter` 闭包/用户 iterable 分流 fail-closed
+  并深拷贝合并 `genDeferred`，`yield*`/用户迭代器 fork 回归补齐。剩余仅
+  直接 user `.next()`/宿主闭包、进程全局 Promise 微任务队列与未注册缓存型
+  次级表；Phase 4 相关统计见 `store-passing-evaluation.md` §1.4.1。
+  **新残余（仍 unsound / 不在本口径内）**：写外层**词法绑定**的动态被调
   （`let g = c ? set : other`）、`.bind`、经参数传递的回调、对象别名
-  （`const p = o; p.set()`）、`this.set()`、多级成员链、类实例方法、成员表项在
-  `let o = {…}` 之后被重赋值，以及上列未覆盖的遮蔽边界（这些走 fail-closed 而非
-  错值；模块顶层嵌套函数体的遮蔽同样未覆盖访问器）。
+  （`const p = o; p.set()` 且被调写闭包变量）、`this.set()`、多级成员链、
+  类实例方法、成员表项在 `let o = {…}` 之后被重赋值，以及上列未覆盖的遮蔽
+  边界（这些走 fail-closed 而非错值；纯堆变异已由 heap transaction 覆盖；
+  模块顶层嵌套函数体的遮蔽同样未覆盖访问器）。
 - **运行时副作用兜底**：同一批里 `runTranspiled` 的模块装载效果隔离已覆盖
   「装载期被调函数写」的收集域面（见 §2.5）。
 - **顶层直调导入函数的环境相关抛**（`import { suite } from "vitest"; suite("x")` 在
@@ -655,11 +688,15 @@ C2 的收益是根除「未来新增的按值遍历器」这一类漏网点（Bu
   2 条（非 sum 的写 / 下标写 / 删除在 sloppy 源下确定抛；sum 接收者对象臂写成功 +
   抛进 throws 面）。**残余**：①`$arrRest` / `$idx` 的 sum 分支值域仍带
   throwing 臂（`unknown` / 透传的 nullish 成员）——precision 而非 soundness；
-  ②try 体只有 fall-through（体内不 return）时，catch 分支里的 `return` 会吞掉正常臂
-  的后续路径（`try { o.a = 2 } catch { return -1 } return o.a` 只报 `-1`；既有 `$get`
-  同形态同限，非本批引入）；③sloppy 源对 frozen / sealed 目标的 `delete`（非 sum 的
-  `delInner` 路径）把 `NudoSilentWrite` 漏成宿主 `Error` 进 throws（原生静默返回
-  false）——既有假阳性，未修；④**性能**（2026-12-04，信封重播种后记录）：成员抛改「出口 +
+  ~~②try 体只有 fall-through（体内不 return）时，catch 分支里的 `return` 会吞掉正常臂
+  的后续路径~~（2026-12-20 已修：post-try 抽象 throw 回放块的 catch 体经
+  `returnAsExit` 发 `$loopReturn`，由局部 `$pushLoopExit($catchReturn(e))` 收进
+  loopExits，正常路径继续；回归 `eval-fork-try-return-join.test.ts`「try fall-through ×
+  catch return keeps normal arm」）；~~③sloppy 源对 frozen / sealed 目标的 `delete`
+  把 `NudoSilentWrite` 漏成宿主 `Error` 进 throws~~（2026-12-20 已修：`$del`/`$delRes`
+  在写操作边界吞 `NudoSilentWrite` ⇒ 写回原接收者 / 返回 `false`，strict 源仍抛
+  `TypeError`；回归 `algebra-host-modules.test.ts`「sloppy 源 frozen / sealed 的 delete
+  静默返回 false」）；④**性能**（2026-12-04，信封重播种后记录）：成员抛改「出口 +
   继续」后 catch / promise 拒绝两条续行都要建模——`@changesets/cli` 冷分析
   5.9 → 18.6 s（其余 11 个 OSS 包不变；总冷分析 24.7 → 35 s），`benchmark/oss/baseline.json`
   已按静默 run（4 次）逐指标 max×1.10 重播种、且不收紧旧信封（`maxFpCount` 保持 0，

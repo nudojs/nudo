@@ -49,6 +49,7 @@ import {
   type NudoConstraint,
   type NudoField,
   type NudoFnConstraint,
+  type NudoKlassConstraint,
   type Pred,
   type PrimName,
   type Term,
@@ -120,6 +121,8 @@ export type ContractSurfaceEntry = {
    * 但**另一侧**的义务没被执法 ⇒ 契约面不得静默（check 面是 warning）。
    */
   undecidable?: { params: string[]; returns?: boolean };
+  /** P2.4 export-root deprecation flag (`.deprecated(reason?)`). */
+  deprecation?: { readonly reason?: string };
 };
 
 /**
@@ -202,6 +205,12 @@ export function formatContractSurfaceLine(e: ContractSurfaceEntry): string {
   // 逃生标记紧跟形参表（与 core 的 `() => skip → R` 同读法）：
   // `f  [handwritten]  (x: any)  [skip] → number()`
   if (e.escape !== undefined) line += `  [${e.escape}]`;
+  if (e.deprecation !== undefined) {
+    line +=
+      e.deprecation.reason !== undefined
+        ? `  [deprecated: ${e.deprecation.reason}]`
+        : "  [deprecated]";
+  }
   if (e.returns !== undefined) line += ` → ${e.returns}`;
   if (e.extraParams && e.extraParams.length > 0) {
     const extra = e.extraParams
@@ -326,6 +335,7 @@ function effectiveEntry(
     // 在打印边界被丢掉）。
     ...(eff.conflict !== undefined ? { conflict: eff.conflict } : {}),
     ...(eff.undecidable !== undefined ? { undecidable: eff.undecidable } : {}),
+    ...(eff.deprecation !== undefined ? { deprecation: eff.deprecation } : {}),
   };
 }
 
@@ -368,23 +378,55 @@ type EncodedPred =
   | { op: "and" | "or"; args: EncodedPred[] }
   | { op: "not"; arg: EncodedPred }
   | { op: "typeof"; t: EncodedTerm; type: string }
+  | { op: "startsWith"; t: EncodedTerm; prefix: string }
+  | { op: "endsWith"; t: EncodedTerm; suffix: string }
   | { op: "assumeFinite"; t: EncodedTerm };
 
 /** 约束节点编码：lazy 槽 = 节点表下标（自引用靠下标回指成环） */
+type EncodedFnConstraint = {
+  params: Record<string, EncodedConstraint>;
+  returns?: EncodedConstraint;
+  throws?: EncodedConstraint;
+  overloads?: EncodedFnConstraint[];
+};
+
+type EncodedKlassConstraint = {
+  name: string;
+  instance: EncodedConstraint;
+  ctor: EncodedFnConstraint;
+  statics?: Record<string, EncodedConstraint>;
+  extends?: EncodedKlassConstraint;
+  ctorInherited?: boolean;
+};
+
 type EncodedConstraint = {
   __nudoConstraint: true;
   prim?: string;
   preds?: EncodedPred[];
-  fields?: Record<string, { constraint: EncodedConstraint; optional?: boolean }>;
+  fields?: Record<string, { constraint: EncodedConstraint; optional?: boolean; readonly?: boolean }>;
+  index?: { key: EncodedConstraint; value: EncodedConstraint };
+  readonly?: boolean;
   element?: EncodedConstraint;
   int?: boolean;
   isOptional?: boolean;
   members?: EncodedConstraint[];
-  fn?: {
-    params: Record<string, EncodedConstraint>;
-    returns?: EncodedConstraint;
-    throws?: EncodedConstraint;
+  fn?: EncodedFnConstraint;
+  tuple?: {
+    elements: EncodedConstraint[];
+    rest?: EncodedConstraint;
+    holes?: number[];
   };
+  brand?: { name: string; shape: EncodedConstraint };
+  eff?: { kind: "promise" | "generator"; inner: EncodedConstraint };
+  klass?: EncodedKlassConstraint;
+  /** `bind(name, ...)` wrapper (stripBinder removes it on resolution). */
+  binder?: string;
+  /** `ref(name).at(path)?` reference into the same constraint tree. */
+  ref?: { name: string; path?: string[] };
+  /** Export-root deprecation metadata (`deprecated(reason?)`). */
+  deprecation?: { reason?: string };
+  /** Dependent comparison relation anchored on the current slot term. */
+  relational?: { rel: "gt" | "ge" | "lt" | "le"; term: EncodedTerm };
   /** lazy 槽 → 节点表下标（thunk 身份去重后的展开节点） */
   lazy?: number;
 };
@@ -480,6 +522,10 @@ function encodePred(p: Pred): EncodedPred {
       return { op: "not", arg: encodePred(p.arg) };
     case "typeof":
       return { op: "typeof", t: encodeTerm(p.t), type: p.type };
+    case "startsWith":
+      return { op: "startsWith", t: encodeTerm(p.t), prefix: p.prefix };
+    case "endsWith":
+      return { op: "endsWith", t: encodeTerm(p.t), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: encodeTerm(p.t) };
   }
@@ -509,6 +555,16 @@ function decodePred(p: EncodedPred): Pred {
       }
       return { op: "typeof", t: decodeTerm(p.t), type: name };
     }
+    case "startsWith":
+      if (typeof p.prefix !== "string") {
+        throw new Error("nudo: corrupted contract cache (startsWith prefix must be a string)");
+      }
+      return { op: "startsWith", t: decodeTerm(p.t), prefix: p.prefix };
+    case "endsWith":
+      if (typeof p.suffix !== "string") {
+        throw new Error("nudo: corrupted contract cache (endsWith suffix must be a string)");
+      }
+      return { op: "endsWith", t: decodeTerm(p.t), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: decodeTerm(p.t) };
   }
@@ -526,34 +582,141 @@ function encodeLazySlot(c: NudoConstraint, codec: ConstraintCodec): number {
   return idx;
 }
 
+function encodeFnConstraint(
+  fn: NudoFnConstraint,
+  codec: ConstraintCodec,
+): EncodedFnConstraint {
+  // 形参表无原型：__proto__ 键不落原型 setter
+  const params: Record<string, EncodedConstraint> = Object.create(null);
+  for (const [k, v] of Object.entries(fn.params)) params[k] = encodeConstraint(v, codec);
+  return {
+    params,
+    ...(fn.returns !== undefined ? { returns: encodeConstraint(fn.returns, codec) } : {}),
+    ...(fn.throws !== undefined ? { throws: encodeConstraint(fn.throws, codec) } : {}),
+    ...(fn.overloads !== undefined && fn.overloads.length > 0
+      ? { overloads: fn.overloads.map((arm) => encodeFnConstraint(arm, codec)) }
+      : {}),
+  };
+}
+
+function fillFnConstraint(
+  src: EncodedFnConstraint,
+  built: NudoConstraint[],
+  nodeBase: number,
+): NudoFnConstraint {
+  // 形参表无原型：__proto__ 键不落原型 setter
+  const params: Record<string, NudoConstraint> = Object.create(null);
+  for (const [k, v] of Object.entries(src.params)) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, v, built, nodeBase);
+    params[k] = nested;
+  }
+  const fnSlot: NudoFnConstraint = { params };
+  if (src.returns !== undefined) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, src.returns, built, nodeBase);
+    fnSlot.returns = nested;
+  }
+  if (src.throws !== undefined) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, src.throws, built, nodeBase);
+    fnSlot.throws = nested;
+  }
+  if (src.overloads !== undefined && src.overloads.length > 0) {
+    fnSlot.overloads = src.overloads.map((arm) => fillFnConstraint(arm, built, nodeBase));
+  }
+  return fnSlot;
+}
+
 export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): EncodedConstraint {
   const out: EncodedConstraint = { __nudoConstraint: true };
   if (c.prim !== undefined) out.prim = c.prim;
   if (c.preds.length > 0) out.preds = c.preds.map(encodePred);
   if (c.fields) {
     // 字段表无原型：__proto__ 键不落原型 setter
-    const fields: Record<string, { constraint: EncodedConstraint; optional?: boolean }> =
-      Object.create(null);
+    const fields: Record<
+      string,
+      { constraint: EncodedConstraint; optional?: boolean; readonly?: boolean }
+    > = Object.create(null);
     for (const [k, f] of Object.entries(c.fields)) {
       fields[k] = {
         constraint: encodeConstraint(f.constraint, codec),
         ...(f.optional ? { optional: true } : {}),
+        ...(f.readonly ? { readonly: true } : {}),
       };
     }
     out.fields = fields;
   }
+  if (c.index) {
+    out.index = {
+      key: encodeConstraint(c.index.key, codec),
+      value: encodeConstraint(c.index.value, codec),
+    };
+  }
+  if (c.readonly === true) out.readonly = true;
   if (c.element !== undefined) out.element = encodeConstraint(c.element, codec);
   if (isIntFlag(c)) out.int = true;
   if (c.isOptional) out.isOptional = true;
   if (c.members) out.members = c.members.map((m) => encodeConstraint(m, codec));
   if (c.fn) {
-    // 形参表无原型：__proto__ 键不落原型 setter
-    const params: Record<string, EncodedConstraint> = Object.create(null);
-    for (const [k, v] of Object.entries(c.fn.params)) params[k] = encodeConstraint(v, codec);
-    out.fn = {
-      params,
-      ...(c.fn.returns !== undefined ? { returns: encodeConstraint(c.fn.returns, codec) } : {}),
-      ...(c.fn.throws !== undefined ? { throws: encodeConstraint(c.fn.throws, codec) } : {}),
+    out.fn = encodeFnConstraint(c.fn, codec);
+  }
+  if (c.tuple) {
+    out.tuple = {
+      elements: c.tuple.elements.map((el) => encodeConstraint(el, codec)),
+      ...(c.tuple.rest !== undefined ? { rest: encodeConstraint(c.tuple.rest, codec) } : {}),
+      ...(c.tuple.holes !== undefined ? { holes: [...c.tuple.holes] } : {}),
+    };
+  }
+  if (c.brand) {
+    out.brand = {
+      name: c.brand.name,
+      shape: encodeConstraint(c.brand.shape, codec),
+    };
+  }
+  if (c.eff) {
+    out.eff = {
+      kind: c.eff.kind,
+      inner: encodeConstraint(c.eff.inner, codec),
+    };
+  }
+  if (c.klass) {
+    out.klass = {
+      name: c.klass.name,
+      instance: encodeConstraint(c.klass.instance, codec),
+      ctor: encodeFnConstraint(c.klass.ctor, codec),
+      ...(c.klass.statics !== undefined
+        ? {
+            statics: Object.fromEntries(
+              Object.entries(c.klass.statics).map(([name, constraint]) => [
+                name,
+                encodeConstraint(constraint, codec),
+              ]),
+            ),
+          }
+        : {}),
+      ...(c.klass.extends !== undefined
+        ? { extends: encodeKlassCache(c.klass.extends, codec) }
+        : {}),
+      ...(c.klass.ctorInherited === true ? { ctorInherited: true } : {}),
+    };
+  }
+  if (c.binder !== undefined) out.binder = c.binder;
+  if (c.ref) {
+    out.ref = {
+      name: c.ref.name,
+      ...(c.ref.path !== undefined ? { path: [...c.ref.path] } : {}),
+    };
+  }
+  if (c.deprecation) {
+    out.deprecation = {
+      ...(c.deprecation.reason !== undefined ? { reason: c.deprecation.reason } : {}),
+    };
+  }
+  if (c.relational) {
+    out.relational = {
+      rel: c.relational.rel,
+      term: encodeTerm(c.relational.term),
     };
   }
   if (c.lazy) out.lazy = encodeLazySlot(c, codec);
@@ -562,6 +725,33 @@ export function encodeConstraint(c: NudoConstraint, codec: ConstraintCodec): Enc
 
 /** 可写目标（编解码就地填充；NudoConstraint 的 readonly 在此局部放开） */
 type MutableConstraint = { -readonly [K in keyof NudoConstraint]: NudoConstraint[K] };
+
+/** 解码 `klass` 槽（P2.14：`extends` 递归还原基类 klass）。 */
+function fillKlassConstraint(
+  src: EncodedKlassConstraint,
+  built: NudoConstraint[],
+  nodeBase: number,
+): NudoKlassConstraint {
+  const instance: MutableConstraint = { __nudoConstraint: true, preds: [] };
+  fillConstraint(instance, src.instance, built, nodeBase);
+  const ctor = fillFnConstraint(src.ctor, built, nodeBase);
+  const statics: Record<string, NudoConstraint> = Object.create(null);
+  for (const [name, stat] of Object.entries(src.statics ?? {})) {
+    const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(nested, stat, built, nodeBase);
+    statics[name] = nested;
+  }
+  return {
+    name: src.name,
+    instance,
+    ctor,
+    ...(Object.keys(statics).length > 0 ? { statics } : {}),
+    ...(src.extends !== undefined
+      ? { extends: fillKlassConstraint(src.extends, built, nodeBase) }
+      : {}),
+    ...(src.ctorInherited === true ? { ctorInherited: true } : {}),
+  };
+}
 
 /**
  * 就地填充一个约束节点：`lazy` 槽按节点表下标**重建 thunk**
@@ -582,10 +772,22 @@ function fillConstraint(
     for (const [k, f] of Object.entries(src.fields)) {
       const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
       fillConstraint(nested, f.constraint, built, nodeBase);
-      fields[k] = { constraint: nested, ...(f.optional ? { optional: true } : {}) };
+      fields[k] = {
+        constraint: nested,
+        ...(f.optional ? { optional: true } : {}),
+        ...(f.readonly ? { readonly: true } : {}),
+      };
     }
     dst.fields = fields;
   }
+  if (src.index !== undefined) {
+    const key: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(key, src.index.key, built, nodeBase);
+    const value: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(value, src.index.value, built, nodeBase);
+    dst.index = { key, value };
+  }
+  if (src.readonly === true) dst.readonly = true;
   if (src.element !== undefined) {
     const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
     fillConstraint(nested, src.element, built, nodeBase);
@@ -601,25 +803,56 @@ function fillConstraint(
     });
   }
   if (src.fn) {
-    // 形参表无原型：__proto__ 键不落原型 setter
-    const params: Record<string, NudoConstraint> = Object.create(null);
-    for (const [k, v] of Object.entries(src.fn.params)) {
+    dst.fn = fillFnConstraint(src.fn, built, nodeBase);
+  }
+  if (src.tuple !== undefined) {
+    const elements = src.tuple.elements.map((el) => {
       const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, v, built, nodeBase);
-      params[k] = nested;
-    }
-    const fnSlot: NudoFnConstraint = { params };
-    if (src.fn.returns !== undefined) {
+      fillConstraint(nested, el, built, nodeBase);
+      return nested as NudoConstraint;
+    });
+    let rest: NudoConstraint | undefined;
+    if (src.tuple.rest !== undefined) {
       const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, src.fn.returns, built, nodeBase);
-      fnSlot.returns = nested;
+      fillConstraint(nested, src.tuple.rest, built, nodeBase);
+      rest = nested;
     }
-    if (src.fn.throws !== undefined) {
-      const nested: MutableConstraint = { __nudoConstraint: true, preds: [] };
-      fillConstraint(nested, src.fn.throws, built, nodeBase);
-      fnSlot.throws = nested;
-    }
-    dst.fn = fnSlot;
+    dst.tuple = {
+      elements,
+      ...(rest !== undefined ? { rest } : {}),
+      ...(src.tuple.holes !== undefined ? { holes: [...src.tuple.holes] } : {}),
+    };
+  }
+  if (src.brand !== undefined) {
+    const shape: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(shape, src.brand.shape, built, nodeBase);
+    dst.brand = { name: src.brand.name, shape };
+  }
+  if (src.eff !== undefined) {
+    const inner: MutableConstraint = { __nudoConstraint: true, preds: [] };
+    fillConstraint(inner, src.eff.inner, built, nodeBase);
+    dst.eff = { kind: src.eff.kind, inner };
+  }
+  if (src.klass !== undefined) {
+    dst.klass = fillKlassConstraint(src.klass, built, nodeBase);
+  }
+  if (src.binder !== undefined) dst.binder = src.binder;
+  if (src.ref !== undefined) {
+    dst.ref = {
+      name: src.ref.name,
+      ...(src.ref.path !== undefined ? { path: [...src.ref.path] } : {}),
+    };
+  }
+  if (src.deprecation !== undefined) {
+    dst.deprecation = {
+      ...(src.deprecation.reason !== undefined ? { reason: src.deprecation.reason } : {}),
+    };
+  }
+  if (src.relational !== undefined) {
+    dst.relational = {
+      rel: src.relational.rel,
+      term: decodeTerm(src.relational.term),
+    };
   }
   if (src.lazy !== undefined) {
     const target = built[src.lazy + nodeBase];
@@ -665,6 +898,14 @@ type CachedEffectiveContract = {
    * 的打印面分裂（冷跑印 `[skip]`、热跑不印）。
    */
   escape?: { kind: "skip" | "opaque"; returns?: { constraint: EncodedConstraint } };
+  /** Sidecar overload arms (declaration order); canonical params/returns remain union face. */
+  overloads?: EncodedFnConstraint[];
+  /** Cross-slot binders (`bind(...)` table), including implicit class-instance `This`. */
+  binders?: Record<string, EncodedConstraint>;
+  /** Export-root deprecation metadata (`EffectiveContract.deprecation`). */
+  deprecation?: { reason?: string };
+  /** P2.13 class value contract (`EffectiveContract.klass`). */
+  klass?: EncodedKlassConstraint;
 };
 
 /**
@@ -678,8 +919,38 @@ type CachedEffectiveContract = {
  *
  * v5（2026-12-13）：行里新增 `escape`（侧车逃生标记）；旧表没有该字段，
  * 命中会把标记条目读回成普通契约 ⇒ 整层 miss。
+ *
+ * v6（2026-12-21 · P1）：约束编码新增 `tuple` / `brand` / `eff` 三shape槽
+ * （P1 契约首片）；旧表缺这些字段 ⇒ 命中会读回成缺义务的普通约束 ⇒ 整层 miss。
+ *
+ * v7（2026-12-21 · P1.2.1）：约束编码新增 `index`（record）与 `readonly`
+ * 字段修饰/节点标志 ⇒ 旧表必须整层 miss。
+ *
+ * v8（2026-12-21 · P1.2.2）：约束/有效契约编码新增 fn `overloads` 重载臂
+ * 与可选/剩余形参派生布局 ⇒ 旧表必须整层 miss。
+ *
+ * v9（2026-12-21 · P1.2.4）：约束编码补齐 `binder` / `ref` / `relational`
+ * 槽且有效契约编码新增 `binders`（含实例方法隐式 `This`）⇒ 旧表命中会
+ * 静默丢 bind/ref 变 any ⇒ 整层 miss。
+ *
+ * v10（2026-12-21 · P2.4）：约束/有效契约编码新增导出级 `deprecation`
+ * （`.deprecated(reason?)`）⇒ 旧表命中会静默丢 `@deprecated` 元数据 ⇒ 整层 miss。
+ *
+ * v11（2026-12-22 · P2.7）：escape marker `{ skip/opaque, deprecated }` 也
+ * 进入 `EffectiveContract.deprecation` ⇒ v10 旧表会丢标记条目的弃用元数据 ⇒ 整层 miss。
+ *
+ * v12（2026-12-22 · P2.13）：约束/有效契约编码新增 `klass`（类值/构造器契约）
+ * ⇒ 旧表命中会静默丢类契约（退化成 implicit/any）⇒ 整层 miss。
+ *
+ * v13（2026-12-22 · P1.2.7）：readonly 数组/tuple 语义生效（`arr`/`tuple` 形状的
+ * `readonly` 标记进入 Abs 语义）⇒ 旧表整层 miss。
+ *
+ * v14（2026-12-22 · P1.2.8）：Pred 新增 `startsWith`/`endsWith` ⇒ 旧表整层 miss。
+ *
+ * v15（2026-12-22 · P2.14）：`klass` 新增 `extends` / `ctorInherited`（单继承）
+ * ⇒ 旧表整层 miss。
  */
-const IFACE_TABLE_VERSION = 5;
+const IFACE_TABLE_VERSION = 15;
 
 /** null = implicit 负缓存 */
 type ContractTableJson = {
@@ -688,6 +959,55 @@ type ContractTableJson = {
   /** lazy thunk 展开表：下标 → 约束节点（lazy 槽按下标回指） */
   nodes?: EncodedConstraint[];
 };
+
+function encodeKlassCache(
+  k: NudoKlassConstraint,
+  codec: ConstraintCodec,
+): EncodedKlassConstraint {
+  return {
+    name: k.name,
+    instance: encodeConstraint(k.instance, codec),
+    ctor: encodeFnConstraint(k.ctor, codec),
+    ...(k.statics !== undefined
+      ? {
+          statics: Object.fromEntries(
+            Object.entries(k.statics).map(([name, c]) => [name, encodeConstraint(c, codec)]),
+          ),
+        }
+      : {}),
+    ...(k.extends !== undefined ? { extends: encodeKlassCache(k.extends, codec) } : {}),
+    ...(k.ctorInherited === true ? { ctorInherited: true } : {}),
+  };
+}
+
+function decodeKlassCache(
+  src: EncodedKlassConstraint,
+  nodes: EncodedConstraint[],
+): NudoKlassConstraint {
+  const instance = decodeConstraint(src.instance, nodes);
+  const ctorConstraint = decodeConstraint(
+    { __nudoConstraint: true, preds: [], fn: src.ctor },
+    nodes,
+  );
+  const ctor = ctorConstraint.fn;
+  if (ctor === undefined) {
+    throw new Error("nudo: corrupted contract cache (klass ctor missing)");
+  }
+  const statics =
+    src.statics !== undefined
+      ? Object.fromEntries(
+          Object.entries(src.statics).map(([name, c]) => [name, decodeConstraint(c, nodes)]),
+        )
+      : undefined;
+  return {
+    name: src.name,
+    instance,
+    ctor,
+    ...(statics !== undefined ? { statics } : {}),
+    ...(src.extends !== undefined ? { extends: decodeKlassCache(src.extends, nodes) } : {}),
+    ...(src.ctorInherited === true ? { ctorInherited: true } : {}),
+  };
+}
 
 /** 约束 → 缓存 JSON（无损：lazy 槽 / bigint 等字面量皆可还原） */
 function constraintToJson(
@@ -712,6 +1032,31 @@ function cachedToEffective(
       ? { returns: { constraint: decodeConstraint(e.returns.constraint, nodes) } }
       : {}),
     source: e.source,
+    ...(e.binders
+      ? {
+          binders: Object.fromEntries(
+            Object.entries(e.binders).map(([name, c]) => [
+              name,
+              decodeConstraint(c, nodes),
+            ]),
+          ),
+        }
+      : {}),
+    ...(e.overloads
+      ? {
+          overloads: e.overloads.map(
+            (arm) => decodeConstraint({ __nudoConstraint: true, fn: arm }, nodes).fn!,
+          ),
+        }
+      : {}),
+    ...(e.deprecation
+      ? {
+          deprecation: {
+            ...(e.deprecation.reason !== undefined ? { reason: e.deprecation.reason } : {}),
+          },
+        }
+      : {}),
+    ...(e.klass ? { klass: decodeKlassCache(e.klass, nodes) } : {}),
     ...(e.conflict ? { conflict: e.conflict } : {}),
     ...(e.undecidable ? { undecidable: e.undecidable } : {}),
     ...(e.escape
@@ -870,6 +1215,31 @@ async function contractSurfaceInSession(
               : {}),
             // 磁盘表保留真实分档；implicit 也可序列化（展示层用）
             source: eff.source,
+            ...(eff.binders && Object.keys(eff.binders).length > 0
+              ? {
+                  binders: Object.fromEntries(
+                    Object.entries(eff.binders).map(([name, c]) => [
+                      name,
+                      constraintToJson(c, codec),
+                    ]),
+                  ),
+                }
+              : {}),
+            ...(eff.overloads
+              ? {
+                  overloads: eff.overloads.map((arm) => encodeFnConstraint(arm, codec)),
+                }
+              : {}),
+            ...(eff.deprecation
+              ? {
+                  deprecation: {
+                    ...(eff.deprecation.reason !== undefined
+                      ? { reason: eff.deprecation.reason }
+                      : {}),
+                  },
+                }
+              : {}),
+            ...(eff.klass ? { klass: encodeKlassCache(eff.klass, codec) } : {}),
             ...(eff.conflict ? { conflict: eff.conflict } : {}),
             ...(eff.undecidable ? { undecidable: eff.undecidable } : {}),
             ...(eff.escape

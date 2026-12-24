@@ -470,7 +470,7 @@ module.exports = { m() {}, f: function () {}, g: () => 1, n: 1, get acc() {}, "s
 exports.slot = function () {};
 module.exports.greet = boom;`;
     expect([...indexOf(src).cjsObjectExportMembers].sort()).toEqual([
-      "7", "computed", "f", "g", "m", "s", "str", "tpl",
+      "7", "acc", "computed", "f", "g", "m", "s", "str", "tpl",
     ]);
   });
 
@@ -567,6 +567,7 @@ module.exports = { ...base, [key]: function () {}, [k]: function () {} };`;
     expect(idx.unnamedExportMembers.map(describe)).toEqual([
       ["default", "k", "ObjectProperty"],
       ["default", 'k + "x"', "ObjectProperty"],
+      ["default", "k", "ObjectMethod"],
       ["default", "k", "ObjectProperty"],
       ["default", "k", "ObjectProperty"],
     ]);
@@ -610,13 +611,15 @@ if (process.env.X) module.exports = { [k]: function () {} };`;
     ]);
   });
 
-  it("unnamedExportMembers 负控制：非函数成员 / 访问器 / 未导出对象 / namespace 体内 / 类字段不是入口口径，不记", () => {
+  it("unnamedExportMembers：动态键 getter 是入口口径（无名也报）；setter / 非函数成员 / 未导出对象 / namespace 体内 / 类字段不记", () => {
     const src = `const k = process.env.X;
 module.exports = { [k]: 42, get [k]() { return 1; }, set [k](v) {}, m() {} };
 const hidden = { [k]: function () {} };
 export class C { [k] = function () {}; static [k] = () => 1; m() {} }
 export namespace N { export const o = { [k]: function () {} }; export class K { [k]() {} } }`;
-    expect(indexOf(src).unnamedExportMembers).toEqual([]);
+    expect(indexOf(src).unnamedExportMembers.map((u) => [u.owner, u.node.type])).toEqual([
+      ["default", "ObjectMethod"],
+    ]);
     // 类字段不是入口口径（即便静态键 + 函数值也不登记）⇒ 动态键的类字段同样不记
     expect(indexOf(`export class C { f = function () {}; }`).entries).toEqual(["C"]);
   });
@@ -668,6 +671,24 @@ export const api = { [Symbol.iterator]() {}, size() {} };`;
       .toEqual(["C", "C.@@iterator"]);
     expect(indexOf(`export class C { [Symbol.iterator] = 1; set [Symbol.iterator](v) {} }`).entries)
       .toEqual(["C"]);
+  });
+
+  it("well-known symbol 方法键补齐 ES2025 / decorators：dispose / asyncDispose / metadata 同样按 `@@X` 投影定名", () => {
+    const src = `export class Res {
+  [Symbol.dispose]() { return 1; }
+  [Symbol.asyncDispose]() { return 2; }
+  [Symbol.metadata]() { return 3; }
+}`;
+    const idx = indexOf(src);
+    expect(idx.entries).toEqual([
+      "Res", "Res.@@dispose", "Res.@@asyncDispose", "Res.@@metadata",
+    ]);
+    expect(idx.entryInfos.filter((e) => e.name.includes("@@")).map((e) => `${e.name}:${e.form}`))
+      .toEqual([
+        "Res.@@dispose:class-method",
+        "Res.@@asyncDispose:class-method",
+        "Res.@@metadata:class-method",
+      ]);
   });
 
   it("无体 overload 声明（类型层语句）在索引之前已被剥除：实现函数 / 实现方法是入口节点，声明不成为入口；导出事实来自实现自己的 export（TS2383：重载签名与实现同导出性）", () => {

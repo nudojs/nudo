@@ -115,7 +115,7 @@ Prefer call sites or a contract over a mock when the obligation is on *your* API
 
 ### Mock boundary checklist
 
-Source: [env / Node coverage baseline](https://github.com/nudojs/nudo/blob/main/docs/reports/env-coverage-baseline.md) (resolution rate is **not** a soundness guarantee). These leaves stay thin or mock-required today — mock them when analysis quality matters:
+Source: `pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md` (resolution rate is **not** a soundness guarantee). These leaves stay thin or mock-required today — mock them when analysis quality matters:
 
 | Category / probe | Why it is thin | What to do |
 |---|---|---|
@@ -123,7 +123,7 @@ Source: [env / Node coverage baseline](https://github.com/nudojs/nudo/blob/main/
 | Stream machine callbacks (Transform internals) | `data` / `error` events are machine-driven ([limits](../concepts/limits.md)) | Mock the payloads you depend on |
 | Dynamic `require` / computed module graphs | Module graph is not static | `@nudo:mock-module` or a path `/// @nudo:env` |
 | Native addons / bindings | Not evaluated | Mock the binding surface |
-| Dual-entry browser/node variants | Call-site records do not cross files | Mock the other entry, or analyze each side separately |
+| Dual-entry browser/node variants | Call-site records do not cross files | Add `/// @nudo:env web` (browser entry) / `/// @nudo:env node` (node entry) or project `nudo.env`; mock the other, or analyze each side separately |
 | Signature-level `any` leaves (`util.format`, `util.inspect`, `util.types.isDate`, `assert.*`) | Resolved, but the format still mentions `any` | Accept the leaf, or mock for a tighter face |
 
 ## Next

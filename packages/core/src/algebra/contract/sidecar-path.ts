@@ -5,7 +5,7 @@
 import { tsSourceCandidatesOf } from "./module-specifier.ts";
 
 export function normPath(p: string): string {
-  return p.replace(/\\/g, "/");
+  return p.includes("\\") ? p.replace(/\\/g, "/") : p;
 }
 
 /**
@@ -26,12 +26,28 @@ export function stablePathKey(p: string): string {
       /* 非法 percent-escape：保留原样 */
     }
   }
-  fp = normPath(fp);
+  if (fp.includes("\\")) fp = fp.replace(/\\/g, "/");
   // uriToFilePath / path.resolve 会留下 `/c:/x` 前导斜杠——剥掉才是盘符绝对
-  const drive = /^\/([A-Za-z]:)(.*)$/.exec(fp);
-  if (drive) fp = `${drive[1]}${drive[2]}`;
+  // （POSIX paths start with `/` followed by a non-letter; avoid a regex there）
+  if (
+    fp.length >= 3 &&
+    fp.charCodeAt(0) === 47 &&
+    ((fp.charCodeAt(1) >= 65 && fp.charCodeAt(1) <= 90) ||
+      (fp.charCodeAt(1) >= 97 && fp.charCodeAt(1) <= 122)) &&
+    fp.charCodeAt(2) === 58
+  ) {
+    fp = fp.slice(1);
+  }
   // 盘符大小写在 Windows 不敏感：统一小写，避免 C:/ 与 c:/ 撞成两个键
-  if (/^[A-Za-z]:\//.test(fp)) return fp[0]!.toLowerCase() + fp.slice(1);
+  if (
+    fp.length >= 3 &&
+    ((fp.charCodeAt(0) >= 65 && fp.charCodeAt(0) <= 90) ||
+      (fp.charCodeAt(0) >= 97 && fp.charCodeAt(0) <= 122)) &&
+    fp.charCodeAt(1) === 58 &&
+    fp.charCodeAt(2) === 47
+  ) {
+    return String.fromCharCode(fp.charCodeAt(0) | 32) + fp.slice(1);
+  }
   return fp;
 }
 
@@ -117,6 +133,10 @@ export function sidecarPathOf(file: string): string {
   if (f.endsWith(".js")) return withExt(f.slice(0, -3), ".nudo.js");
   if (f.endsWith(".mts")) return declBase(f.slice(0, -4)) + ".nudo.ts";
   if (f.endsWith(".ts")) return declBase(f.slice(0, -3)) + ".nudo.ts";
+  // `.d.cts`（声明文件）同样剥掉 `.d`：`api.d.cts` ⇒ `api.nudo.ts`，
+  // 草稿面 ⇒ `api.nudo.draft.ts`（basename 不含 `.d.`）。`.cts` 源本身保持
+  // 既有 `api.cts.nudo.js` 约定（见 sidecar-load 测试）。
+  if (f.endsWith(".d.cts")) return declBase(f.slice(0, -6)) + ".nudo.ts";
   return withExt(f, ".nudo.js");
 }
 

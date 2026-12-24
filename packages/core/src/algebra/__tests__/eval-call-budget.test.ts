@@ -59,6 +59,28 @@ describe("B call budget (recursion)", () => {
     const r = callFn(src, "down", [abs(num().shape, undefined, undefined, "path")]);
     expect(r.result.conf === "opaque" || r.result.conf === "partial").toBe(true);
   });
+
+  it("class instance/static mutual recursion truncates through the call budget instead of overflowing the JS stack", () => {
+    const src = `export class A {
+  m() { return this.n(); }
+  n() { return this.m(); }
+  static sm() { return A.sm(); }
+}
+export function inst() { return new A().m(); }
+export function stat() { return A.sm(); }`;
+    const seen: string[] = [];
+    setAbsTruncationCollector((l: string) => seen.push(l));
+    try {
+      const inst = callFn(src, "inst", []);
+      const stat = callFn(src, "stat", []);
+      expect(inst.result.conf).toBe("opaque");
+      expect(stat.result.conf).toBe("opaque");
+      expect(seen).toContain("A.m");
+      expect(seen).toContain("A.sm");
+    } finally {
+      setAbsTruncationCollector(null);
+    }
+  });
 });
 
 function absFunctionStub() {

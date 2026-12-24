@@ -146,6 +146,14 @@ export type AbsFacetsFor<A> = {
    * 缺省 = 旧行为（闭对象精确缺失）。进 `absKey`（`props-methods` kind）。
    */
   hostSurface?: PropsMethodsFacet;
+  /**
+   * P2.13 (approved Option A): constructor signature projection for contract
+   * class values (`klass(name, instance, ctor?, statics?)` lowering produces a
+   * class-value brand with `ctor: true` plus this abs-ref to the constructor
+   * `fn` Abs whose `returnType` is the instance brand). Read-only projection
+   * facet; absent on ordinary Abs, so old Abs keys/leq are unchanged.
+   */
+  ctorSig?: A;
 };
 
 /**
@@ -167,6 +175,7 @@ export const FACET_SPECS = {
   frozen: { kind: "flag", prefix: "fr" },
   objKind: { kind: "string", prefix: "ok" },
   hostSurface: { kind: "props-methods", prefix: "hs" },
+  ctorSig: { kind: "abs-ref", prefix: "cs" },
 } satisfies Record<keyof AbsFacetsFor<unknown>, FacetSpec>;
 
 /**

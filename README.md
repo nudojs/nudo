@@ -13,6 +13,8 @@ Nudo does not restrict how you write JavaScript. It executes your code on Abs (`
 
 TypeScript sources are also accepted: annotations are stripped and **ignored** by analysis (no annotation-derived entry/return domains, local/class-field widening, assertions, or optional `?` — a `.ts` file behaves like the equivalent stripped `.js`); they are only read on explicit paths (`contract --from-dts` drafts, tsc declaration authority for `export --format dts`, editor display). Use `nudo export --format dts` to publish `.d.ts` declarations for consumers (default); `--format guard|schema|standard` projects runtime validators from the same semantic layer.
 
+**Positioning.** Nudo is a **JS + explicit-contracts ecosystem designed to progressively replace TypeScript on JS/contract-owned paths** — not a drop-in replacement for the TypeScript type ecosystem, and not a claim of complete TypeScript type coverage. Existing TS code is not semantically typechecked by Nudo; TS type-level features (generic conditional/mapped/`infer` programming, declaration merging, project references, full assignability) are not reconstructed, and unsupported syntax can degrade locally to `unknown`/warning. Use `nudo check` as the gate for JS/contract-owned paths; keep `tsc` as the gate for TS type-language-heavy packages until explicit contracts cover their API. Dual gates are a transitional coexistence layout, not an end-state claim. Dependency package contracts default to a restricted declarative subset; full trusted-JS sidecar execution requires explicit consumer trust (`nudo.packageContractTrust`).
+
 ## Why Nudo?
 
 | | TypeScript | Nudo |
@@ -20,9 +22,9 @@ TypeScript sources are also accepted: annotations are stripped and **ignored** b
 | Type annotations | Required everywhere | Optional — `*.nudo.js` contracts / `@nudo:contract` when you want obligations; call-site facts otherwise |
 | Separate type system | Yes (structural) | No — types derived from execution |
 | Build step | `tsc` compilation | None — works on plain `.js` |
-| Type accuracy | Depends on annotations | Follows actual runtime semantics |
+| Type accuracy | Depends on annotations | Observes runtime semantics where modeled; honest `unknown`/warning where not |
 | Structure without interface | Needs `interface` | Explicit shape contract (`shape({…})`); **no** body-AST slot invention |
-| CI gate | `tsc --noEmit` | `nudo check` (prints signatures even on success) |
+| CI gate | `tsc --noEmit` | `nudo check` for JS/contract-owned paths (prints signatures even on success); `tsc` remains the gate for TS type-language-heavy packages |
 
 Beyond what TypeScript can express: `"0x" + id` → `` `0x${string}` ``, `"a,b,c".split(",")` → `["a", "b", "c"]`, loop sums stay literal — same Abs algebra powers `nudo check`.
 
@@ -297,7 +299,7 @@ Nudo's analysis **executes** the code it is given: the evaluator evaluator trans
 
 This is not a sandbox: Nudo does not isolate the evaluation process. Analysis budgets only stop runaway inference; they are not a security boundary.
 
-**Scope.** `nudo check` targets **trusted** pure-JS / light-TS codebases with enumerable call sites and an API surface covered by built-in envs or mocks. Outside that scope it is a complement to `tsc`, not a drop-in replacement: native callbacks, dynamic `require` and uncovered builtins keep honest `unknown` bounds. See [`docs/design/limitations.md`](./docs/design/limitations.md) §5 for the claim boundary and [`benchmark/README.md`](./benchmark/README.md) for the only three externally quotable metrics.
+**Scope.** `nudo check` targets **trusted** pure-JS / light-TS codebases with enumerable call sites and an API surface covered by built-in envs or mocks. For JS/contract-owned paths, `nudo check` can be the single gate; for TS type-language-heavy packages, `tsc` remains the gate, and running both is transitional coexistence rather than a permanent end state. Outside Nudo's scope, keep `tsc`; Nudo is not a drop-in replacement: native callbacks, dynamic `require` and uncovered builtins keep honest `unknown` bounds. See [`docs/design/limitations.md`](./docs/design/limitations.md) §1.4 / §5 for the claim boundary and [`benchmark/README.md`](./benchmark/README.md) for the only three externally quotable metrics.
 
 Execution model & trust boundary (source of truth): [`docs/design/kernel-merge.md`](./docs/design/kernel-merge.md)「执行模型与信任边界」.
 

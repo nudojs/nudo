@@ -38,6 +38,11 @@ export function noteEnvPathDeps(sourcePath: string, source: string): void {
   const src = stablePathKey(sourcePath);
   // 先清掉该源文件旧登记，避免 stale reverse edges
   for (const set of envDependents.values()) set.delete(src);
+  // Relative/absolute load specs need a `.` (for `.`/`..`) or a path separator.
+  // Without any of them extractAllLoadSpecs cannot yield a path-based spec.
+  if (!source.includes(".") && !source.includes("/") && !source.includes("\\")) {
+    return;
+  }
   let specs: string[] = [];
   try {
     specs = extractAllLoadSpecs(source);

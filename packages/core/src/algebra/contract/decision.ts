@@ -37,6 +37,8 @@ export type ContractDecisionView = {
   params: ReadonlyArray<{ param: string; constraint: NudoConstraint }>;
   returns?: { constraint: NudoConstraint };
   conflict?: { params: ReadonlyArray<string>; returns?: boolean };
+  /** 依赖包契约：简单形参按声明顺序映射到实现形参位（不按名匹配）。 */
+  positionalParams?: boolean;
 };
 
 /**
@@ -179,9 +181,19 @@ export function contractParamBindings<T extends ContractDecisionView>(
   opts: ContractParamBindingsOpts = {},
 ): ContractParamBinding[] {
   const entries: ContractParamBinding[] = [];
+  const positional = eff?.positionalParams === true;
+  let positionalIndex = 0;
   for (const { param, constraint } of enforcedContractParams(eff)) {
     if (!param) continue;
-    const slot = locateContractParamSlot(param, paramNames, formals);
+    const simple = !param.includes(".") && !param.startsWith("...");
+    const positionalSlot =
+      positional && simple && positionalIndex < paramNames.length
+        ? ({ index: positionalIndex, direct: true } as ContractParamSlot)
+        : undefined;
+    if (positional && simple) positionalIndex++;
+    const slot =
+      positionalSlot ??
+      (positional && simple ? undefined : locateContractParamSlot(param, paramNames, formals));
     if (!slot) continue;
     const fieldPath =
       slot.fieldPath ??

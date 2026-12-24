@@ -23,6 +23,8 @@ export {
   type BindingInfo,
   type CaseHint,
   type AnalysisResult,
+  type PreparedCheckAnalysis,
+  type RootEvalCapture,
   type CompletionItem,
   type SymbolInfo,
   type ReferenceInfo,
@@ -88,6 +90,7 @@ export {
 export {
   collectEnvNames,
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   analyzeFile,
   collectCallRecords,
   analyzeFileWithEvalFailures,

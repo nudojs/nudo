@@ -20,7 +20,13 @@ import {
   type FnContractFaces,
 } from "../contract/contract-face.ts";
 import { resolveDepPath } from "../contract/sidecar-path.ts";
-import { resolveEffectiveContract } from "../contract/session.ts";
+import {
+  autoBindIdentityKey,
+  resolveEffectiveContract,
+  resolveEffectiveContractWithDiags,
+} from "../contract/session.ts";
+import { hashSource } from "../key/hash-source.ts";
+import { loadModuleId } from "../key/memo-identity.ts";
 import { extractFn } from "../generalize.ts";
 import {
   contractParamNameSet,
@@ -31,6 +37,51 @@ import type { CheckIssue } from "./check-report.ts";
 import type { CheckOptions } from "./check-types.ts";
 
 type ParsedFile = ReturnType<typeof parse>;
+
+type DepFnFaceEntry = {
+  paramNames: string[];
+  formals: FormalParam[];
+  faces: FnContractFaces | undefined;
+  eff: EffectiveContract | undefined;
+};
+
+/**
+ * Batch-scoped memo for resolved dependency contract faces. A read-only multi-file
+ * check batch sees the same dependency package from every application file; each
+ * checkSource opens a fresh contract session, so without this outer memo every
+ * file re-resolves the same manifest contract and re-extracts the same params.
+ * Only successful, diagnostic-free resolutions are stored; writes in the host
+ * must end the epoch first (same discipline as the dep-fingerprint epoch).
+ */
+let depFaceEpoch: Map<string, DepFnFaceEntry> | null = null;
+const depFaceEpochStack: Array<Map<string, DepFnFaceEntry> | null> = [];
+
+export function beginCheckFaceEpoch(): void {
+  depFaceEpochStack.push(depFaceEpoch);
+  if (depFaceEpoch === null) depFaceEpoch = new Map();
+}
+
+export function endCheckFaceEpoch(): void {
+  depFaceEpoch =
+    depFaceEpochStack.length > 0 ? depFaceEpochStack.pop() ?? null : null;
+}
+
+function loaderResolvedPath(
+  load: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  spec: string,
+  fromFile: string,
+): string {
+  const resolvePath = (load as unknown as { resolvePath?: (spec: string, fromFile: string) => string | undefined } | undefined)?.resolvePath;
+  if (resolvePath) {
+    try {
+      const hit = resolvePath(spec, fromFile);
+      if (hit) return hit;
+    } catch {
+      /* fall through to virtual path */
+    }
+  }
+  return resolveDepPath(fromFile, spec);
+}
 
 /**
  * 被分析文件自身的同名契约 → 位置化契约面（按名 memo）。$callNamed 在
@@ -228,27 +279,70 @@ export function attachCrossModuleContractFaces(
   const autoBind = opts.autoBind;
   const projectDir = opts.projectDir;
   const mismatchIssues: CheckIssue[] = [];
-  const facesFor = (
+  const loaderKey = loadModuleId(loadModule);
+  const autoBindKey = autoBindIdentityKey(autoBind);
+  const resolveDepFn = (
     depSource: string,
     depPath: string,
     name: string,
-    paramNames: string[],
-  ): { faces: FnContractFaces | undefined; eff: EffectiveContract | undefined } => {
+  ): DepFnFaceEntry => {
+    const epoch = depFaceEpoch;
+    const cacheKey = epoch
+      ? [
+          depPath,
+          hashSource(depSource),
+          name,
+          String(loaderKey),
+          autoBindKey,
+          projectDir ?? "-",
+        ].join("\u0000")
+      : undefined;
+    if (epoch && cacheKey !== undefined) {
+      const hit = epoch.get(cacheKey);
+      if (hit !== undefined) return hit;
+    }
+    let paramNames: string[] = [];
+    let formals: FormalParam[] = [];
+    let extractOk = true;
+    try {
+      const meta = extractFn(depSource, name);
+      paramNames = meta?.params ?? [];
+      formals = meta?.formals ?? [];
+    } catch {
+      paramNames = [];
+      formals = [];
+      extractOk = false;
+    }
     let faces: FnContractFaces | undefined;
     let eff: EffectiveContract | undefined;
+    let diagFree = true;
     try {
-      eff = resolveEffectiveContract(depSource, name, {
+      const resolution = resolveEffectiveContractWithDiags(depSource, name, {
         loadModule,
         fromFile: depPath,
         ...(autoBind !== undefined ? { autoBind } : {}),
         ...(projectDir !== undefined ? { projectDir } : {}),
       });
-      if (eff) faces = contractFacesFromEffectiveContract(eff, paramNames);
+      eff = resolution.eff;
+      diagFree = resolution.diags.length === 0;
+      if (eff) {
+        if (eff.positionalParams === true && paramNames.length === 0) {
+          paramNames = eff.params
+            .filter((p) => p.param && !p.param.includes(".") && !p.param.startsWith("..."))
+            .map((p) => p.param);
+        }
+        faces = contractFacesFromEffectiveContract(eff, paramNames);
+      }
     } catch {
       faces = undefined;
       eff = undefined;
+      diagFree = false;
     }
-    return { faces, eff };
+    const entry: DepFnFaceEntry = { paramNames, formals, faces, eff };
+    if (epoch && cacheKey !== undefined && extractOk && diagFree) {
+      epoch.set(cacheKey, entry);
+    }
+    return entry;
   };
   const attachFnAbs = (v: unknown, depSource: string, depPath: string, name: string): void => {
     if (!v || typeof v !== "object" || !("shape" in (v as object))) return;
@@ -258,20 +352,10 @@ export function attachCrossModuleContractFaces(
     // `export function` 声明回退 argN（topLevelFnParams 的既有行为）。
     // 名锚定契约（a/b）对不上位时**报 param-mismatch**（同文件路径同口径），
     // 不再静默丢参数面。
-    let paramNames: string[] = [];
-    let formals: FormalParam[] = [];
-    try {
-      const meta = extractFn(depSource, name);
-      paramNames = meta?.params ?? [];
-      formals = meta?.formals ?? [];
-    } catch {
-      paramNames = [];
-      formals = [];
-    }
-    const { faces, eff } = facesFor(depSource, depPath, name, paramNames);
+    const { paramNames, formals, faces, eff } = resolveDepFn(depSource, depPath, name);
     if (faces) attachContractFaces(v as object, faces);
     else clearContractFaces(v as object);
-    if (isEnforcedContract(eff)) {
+    if (isEnforcedContract(eff) && eff.positionalParams !== true) {
       const unknownParams = unmatchedContractParams(eff, paramNames, formals);
       if (unknownParams.length > 0) {
         mismatchIssues.push(
@@ -288,11 +372,22 @@ export function attachCrossModuleContractFaces(
       let depSource: string | undefined;
       try {
         depSource = loadModule(spec, fromFile);
+        if (
+          depSource === undefined &&
+          !spec.startsWith(".") &&
+          !spec.startsWith("/") &&
+          !spec.startsWith("node:")
+        ) {
+          const ext = (loadModule as unknown as {
+            loadExternalModule?: (spec: string, fromFile: string) => string | undefined;
+          }).loadExternalModule;
+          if (ext) depSource = ext(spec, fromFile);
+        }
       } catch {
         depSource = undefined;
       }
       if (!depSource) continue;
-      const depPath = resolveDepPath(fromFile, spec);
+      const depPath = loaderResolvedPath(loadModule, spec, fromFile);
       for (const [name, v] of Object.entries(named)) {
         attachFnAbs(v, depSource, depPath, name);
       }

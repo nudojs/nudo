@@ -82,10 +82,12 @@ Each `issues[]` entry may carry **`actions[]`** (AI1) — prefer these over pars
   "actions": [
     { "kind": "callsite", "label": "use a value satisfying the constraint", "hint": "ms > 0" },
     { "kind": "relax", "label": "relax the precondition (edit *.nudo.js / @nudo:contract)" },
-    { "kind": "draft", "command": "nudo contract --draft", "label": "emit a sidecar draft you can edit" }
+    { "kind": "draft", "command": "nudo contract --draft file.js", "label": "emit a sidecar draft you can edit" }
   ]
 }
 ```
+
+Commands are targeted at the envelope's file whenever the action takes one, so they run as-is. Contract-family codes (`nudo:contract-load`, `-param-mismatch`, `-conflict`, `-deprecated`, `-lint`, `-missing`, `-version-mismatch`, …) use the same vocabulary in `check --json`, `test --json`, and `contract --lint / --coverage / --health --json`; the per-code table lives in the [Agent API](../api/agent.md#nudo-check).
 
 ## Few-shot fix pairs (do this, not that)
 

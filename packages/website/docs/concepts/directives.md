@@ -252,6 +252,7 @@ import { number } from "@nudojs/core";
 export const f = { skip: true };
 export const g = { opaque: true };
 export const h = { skip: true, returns: number() };
+export const old = { skip: true, deprecated: "use /v2" };
 ```
 
 | Marker | Effect | Default published return |
@@ -259,8 +260,10 @@ export const h = { skip: true, returns: number() };
 | `{ skip: true }` | The declaration keeps its obligations (parameters, call surface); its body is not analyzed for this declaration | `any` |
 | `{ opaque: true }` | The whole declaration is replaced by the declared value at transpile time; the original body never runs | `unknown` |
 | `returns: <constraint>` | Declares the published return for either marker | (the marker default) |
+| `deprecated: true \| "<reason>"` | Marks the export deprecated (trimmed reason ≤ 512 chars; empty string = no reason) | — |
 
 - `skip` and `opaque` are mutually exclusive on one binding: `{ skip: true, opaque: true }` fails the contract load with `skip and opaque are mutually exclusive — use { skip: true } / { opaque: true }, optionally with returns: <constraint>` (`nudo:contract-load`).
+- `deprecated` accepts only `true` or a string reason; `false`, numbers, objects and reasons over 512 characters fail closed with `nudo:contract-load`. The root `fn(..., { deprecated })` option is equivalent to chaining `.deprecated(reason?)`. Marked exports print a `[deprecated]` / `[deprecated: reason]` suffix, emit `@deprecated` JSDoc in `.d.ts`, include the marker in package API hashes, and trigger non-gating `nudo:contract-deprecated` check warnings at call sites.
 - Class methods are marked through the class binding: `export const C = { m: { skip: true } }`.
 
 `nudo contract` prints the escape next to the binding layer, and `--json` entries carry `"escape": "skip"` / `"escape": "opaque"`:
@@ -349,6 +352,7 @@ Sidecars are real JS modules: they may import builders from `@nudojs/core` and c
 | `.gt(n)` `.ge(n)` `.lt(n)` `.le(n)` `.int()` | numeric bounds (chained) | `number().gt(0).int()` |
 | `.min(n)` `.max(n)` | length bounds — `length(s)` pred (strings/arrays) | `string().min(1)` |
 | `.length(n)` | length equality bound (`length(s) = n`) | `string().length(3)` |
+| `.startsWith(s)` `.endsWith(s)` | string prefix/suffix predicate (check decides literals and tighter patterns; dts emits template literal types like `` `on${string}` ``; runtime validators ignore the predicate and check only the `string` domain) | `string().startsWith("on")` |
 | `.shift(n)` | translate every constant bound by `+n` | `positive.shift(1)` |
 | `and(...cs)` | scalar conjunction (top-level function, not a chained method) | `and(positive, number().lt(10))` |
 | `partial(c)` / `pick(c, keys)` / `omit(c, keys)` | shape utilities | `partial(user)` |
@@ -358,7 +362,7 @@ Sidecars are real JS modules: they may import builders from `@nudojs/core` and c
 
 **Auto-binding rules:**
 
-- Binds only **same-name local named exports** of the source file (`export function` / `export const`). Re-exports, `export default`, and CJS are out of scope.
+- Binds **local exports** of the source file: same-name named exports (`export function` / `export const`), local export lists/aliases, named `export default` (registered under both its local name and `default`), and static CJS `module.exports` / `exports.x`. Re-exports/barrels are not bound here (the contract follows the defining file); dependency package contracts use explicit manifest resolution instead.
 - Inside `fn({ ... })`, keys bind by parameter name: plain identifiers, destructured binding names, or **dot-path keys** for nested destructuring. The outer key of a nested pattern stays bindable as a whole-object `shape(...)`; array elements have no path form. Flat names always win over a dotted key that would spell the same string.
 
 ```javascript
@@ -375,7 +379,7 @@ import { fn, string } from "@nudojs/core";
 export const nested = fn({ "card.grade": string() }, string());
 ```
 
-- Sidecars under `node_modules/` are never auto-loaded.
+- Sidecars under `node_modules/` are never loaded by local auto-binding. Dependency package contracts are resolved only through the explicit package contract manifest (`nudo.contracts` / `exports.nudo`) and the default restricted runtime; a consumer may explicitly opt a package into trusted host JS via `package.json#nudo.packageContractTrust` (protocol: `docs/design/package-contract-protocol.md`).
 - Same-parameter annotations from source and sidecar are **conjoined**; a contradictory conjunction (e.g. `x > 0` ∧ `x < 0`) reports `nudo:contract-conflict`.
 - A sidecar binding wins over nothing else — merge order is: handwritten (source annotation ∪ sidecar binding) > generated segment > implicit inference. The layer is shown by `nudo contract` (`[handwritten]` / `[generated]` / `[implicit]`).
 
@@ -390,7 +394,8 @@ export const nested = fn({ "card.grade": string() }, string());
 - **param** — Parameter name, or the literal `return` for the postcondition
 - **constraint** — Name exported from a `*.nudo.js` module, imported via `/// @nudo:import`
 - **`return <rel> <expr>`** — a **dependent return** obligation on the return term (`return >= x`, `return > x + 1`). `>=` / `<=` on `x ± c` are IEEE-provably monotone (`round(b + c) >= b` for `c >= 0`); strict `>` / `<` on unbounded operands stay honestly unprovable (`2^53 + 1 = 2^53`), reported as `nudo:unproven-return`, never as a violation.
-- **Contract-internal binders (sidecar)** — `bind("a", constraint)` names a slot's domain inside one constraint tree; `ref("a")` reuses it and `ref("a").at("field")` projects a field. Scope = the single sidecar export; an unbound `ref` fails closed (`nudo:contract-load`) and never degrades to `any()`. Cross-slot form: `fn({ items: array(bind("a", any())), transform: fn({ x: ref("a") }, bind("b", any())) }, array(ref("b")))` projects as `<A, B>(items: A[], transform: (x: A) => B) => B[]`. The sidecar form of a dependent return is `rel(">", "x")`.
+- **Contract-internal binders (sidecar)** — `bind("a", constraint)` names a slot's domain inside one constraint tree; `ref("a")` reuses it and `ref("a").at("field")` projects a field. Scope = the single sidecar export; an unbound `ref` fails closed (`nudo:contract-load`) and never degrades to `any()`. Cross-slot form: `fn({ items: array(bind("a", any())), transform: fn({ x: ref("a") }, bind("b", any())) }, array(ref("b")))` projects as `<A, B>(items: A[], transform: (x: A) => B) => B[]`. The sidecar form of a dependent return is `rel(">", "x")`. `rel` is a check-only obligation (enforced at the definition as `nudo:unproven-return`); runtime projections fail closed: guard/schema/standard reject entries whose contract carries `rel` instead of validating only the `number` domain, and `.d.ts` emits the domain plus the `Contract:` comment.
+- **Class instances, methods and `this` (sidecar)** — describe an instance with `brand(ClassName, shape({ fields, methods }))`; methods are `fn(...)` fields and fluent `this` returns can use `ref("This")`. For an instance class method sidecar binding, an unbound `ref("This")` auto-binds to the class instance brand; static methods and ordinary functions are not auto-bound and remain `nudo:contract-load`. `ref(...).at(path)` can project brand fields and index entries. Class values / constructor signatures are supported via the export-root `klass(name, instance, ctor?, statics?)` contract (approved `ctorSig` Abs facet): it lowers to a class-value brand plus a constructor signature, enforces constructor/instance/static member contracts (including `new`-only calls), and projects to `declare class`. `klass` supports single inheritance via `klass(name, instance, ctor?, statics?, { extends: Base })`: base instance/static members are merged at load (overrides must remain compatible; optional/readonly/field-vs-method modifiers must match), an omitted constructor inherits the base constructor, and the package `.d.ts` projection emits `class D extends B` without repeating base members (Base must be another exported `klass` in the same module). `klass` is export-root only (`extends` is the only nested `klass` slot); mixins/multiple inheritance, constructor return declarations/overloads, static `ref("This")`, and class values in guard/schema/standard projections fail closed. Plain object bags project as object values and are never guessed to be classes; generic conditionals remain unsupported: `when(...)` fails closed with `conditional not statically decidable` for unresolved `ref`, free `bind`, `any`/`unknown`, or partial overlap.
 
 ### Examples
 
@@ -485,15 +490,12 @@ export const sim = fn(
 
 ```text
 $ nudo check sim.js
-OK
-  0 error · 0 warning · 1 info · 1 fn
-
+nudo check  sim.js  OK  0 error · 0 warning · 1 info · 1 fn
 signatures
   sim(d: number, max: number) => number
-
 issues
   [INFO sim] sim: return contract proved via @nudo:assume d <= max  (nudo:assume-relied)
-      → @nudo:assume is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
+    → @nudo:assume is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
 ```
 
 Remove the `@nudo:assume` line and the same file + sidecar stays **honestly unproven** — warning `nudo:unproven-return`:
@@ -613,15 +615,12 @@ export const levenshtein = fn(
 
 ```text
 $ nudo check levenshtein.js --ignore-throws RangeError
-OK
-  0 error · 0 warning · 1 info · 1 fn
-
+nudo check  levenshtein.js  OK  0 error · 0 warning · 1 info · 1 fn
 signatures
   levenshtein(a: string, b: string) => 0 | number  throws RangeError
-
 issues
   [INFO levenshtein] levenshtein: return contract proved via @nudo:invariant dp[*][*] >= 0  (nudo:invariant-relied)
-      → @nudo:invariant is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
+    → @nudo:invariant is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
 ```
 
 The `--ignore-throws RangeError` splits the L2 expectation for the legitimate `Array.from({ length: m + 1 })` array-like-length may-throw (an abstract length cannot be capped, and native `{ length: 2 ** 32 }` does throw) — the signature face keeps the honest `throws RangeError`.
@@ -668,33 +667,24 @@ export function clampPercent(n) {
 **Inferred output (`nudo check`):**
 
 ```text
-nudo check  clamp.js
-OK
-  0 error · 0 warning · 0 info · 1 fn
-
+nudo check  clamp.js  OK  0 error · 0 warning · 0 info · 1 fn
 signatures
   clampPercent(n: any) => any  throws RangeError
-
 (no issues)
 ```
 
 Without the declaration, the same function fails L2 — the `throw RangeError` is undigested:
 
 ```text
-nudo check  clamp.js
-FAILED
-  1 error · 0 warning · 0 info · 1 fn
-
+nudo check  clamp.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 signatures
   clampPercent(n: any) => any  throws RangeError
-
 issues
   [ERROR L1 clampPercent] clampPercent (export): may throw RangeError  (nudo:entry-may-throw)
-      actual:   clampPercent(n: any) => any    throws RangeError
-      expected: entry total, or @nudo:throws / try-catch
-      → throw RangeError → @nudo:throws RangeError / refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   clampPercent(n: any) => any    throws RangeError
+    expected: entry total, or @nudo:throws / try-catch
+    → throw RangeError → @nudo:throws RangeError / refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 docs
   nudo:entry-may-throw → https://nudojs.github.io/nudo/docs/reference/diagnostics#nudo-entry-may-throw
 ```

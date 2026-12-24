@@ -37,6 +37,7 @@ describe("sidecarPathOf", () => {
     expect(sidecarPathOf("/t/a.mjs")).toBe("/t/a.nudo.js");
     expect(sidecarPathOf("/t/a.ts")).toBe("/t/a.nudo.ts");
     expect(sidecarPathOf("/t/a.mts")).toBe("/t/a.nudo.ts");
+    expect(sidecarPathOf("/t/a.d.cts")).toBe("/t/a.nudo.ts");
   });
 
   it("relative node_modules path is blocked by autoBind (no leading-slash bypass)", () => {
@@ -111,14 +112,14 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["export-list-let-class-expr", "let C = class D { m() {} }; export { C };", ["C", "C.m"]],
   ["const-object-callable", "export const api = { m(a) {}, n: function (a) {}, arrow: (a) => a };", ["api", "arrow", "m", "n"]],
   ["const-object-noncallable", "export const pkg = { version: \"1.0\", name: \"x\", nested: { y: 1 } };", ["name", "nested", "pkg", "version"]],
-  ["const-object-accessors", "export const api = { get g() { return 1; }, set s(v) {}, m() {} };", ["api", "m"]],
+  ["const-object-accessors", "export const api = { get g() { return 1; }, set s(v) {}, m() {} };", ["api", "g", "m"]],
   ["const-object-numeric-template-keys", "export const api = { 1: () => 1, [`t`]: () => 2, 'a-b': () => 3 };", ["1", "a-b", "api", "t"]],
   ["const-object-computed-const-key", "const k = \"dyn\"; export const api = { [k]: () => 1 };", ["api", "dyn"]],
   ["const-object-computed-dynamic-key", "let k = \"dyn\"; export const api = { [k]: () => 1 };", ["api"]],
   ["const-object-spread-const", "const base = { bm() {}, bv: 1 }; export const api = { ...base, m() {} };", ["api", "bm", "bv", "m"]],
   ["const-object-spread-let", "let base = { stale() {} }; export const api = { ...base, m() {} };", ["api", "m"]],
   ["const-object-spread-inline", "export const api = { ...{ bm() {}, bv: 1 }, m() {} };", ["api", "bm", "bv", "m"]],
-  ["const-object-last-wins", "const base = { m() {} }; export const api = { ...base, get m() { return 1; } };", ["api"]],
+  ["const-object-last-wins", "const base = { m() {} }; export const api = { ...base, get m() { return 1; } };", ["api", "m"]],
   ["const-object-last-wins-reverse", "const base = { get m() { return 1; } }; export const api = { ...base, m() {} };", ["api", "m"]],
   ["const-object-collision", "function greet() {} export const api = { greet };", ["api", "greet"]],
   ["const-object-dynamic-key", "let k = \"dyn\"; export const api = { [k]: () => 1, m() {} };", ["api", "m"]],
@@ -166,7 +167,7 @@ const EXPORT_FORMS: ReadonlyArray<readonly [string, string, string[]]> = [
   ["default-ident-object", "const api = { m() {} }; export default api;", ["api", "default", "m"]],
   ["default-ident-object-noncallable", "const pkg = { version: \"1\" }; export default pkg;", ["default", "pkg", "version"]],
   ["default-ident-imported", "import x from \"m\"; export default x;", ["default"]],
-  ["default-object", "export default { m() {}, version: \"1\", get g() { return 1; } };", ["default", "m", "version"]],
+  ["default-object", "export default { m() {}, version: \"1\", get g() { return 1; } };", ["default", "g", "m", "version"]],
   ["default-object-spread", "const base = { bm() {}, bv: 1 }; export default { ...base, m() {} };", ["bm", "bv", "default", "m"]],
   ["default-object-collision", "function greet() {} export default { greet };", ["default", "greet"]],
   ["default-object-computed-const-key", "const k = \"dyn\"; export default { [k]: () => 1 };", ["default", "dyn"]],
@@ -416,6 +417,7 @@ exports.num = n;
     const report = checkSource("/t/cjs-num-alias.ts", src, pTrue, {});
     expect(report.signatures).toEqual([]);
     expect(report.summary.functions).toBe(0);
+    expect(report.issues.filter((i) => i.code === "nudo:no-signature")).toEqual([]);
   });
 
   it("槽表与入口表同源：导出事实为真的入口名集合 = 导出槽名集合", () => {

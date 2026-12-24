@@ -68,6 +68,16 @@ describe("dts 类型 IR 快照", () => {
     );
     expect(ir(withHole)).toMatchSnapshot();
 
+    // Hole positions publish as undefined regardless of the element Abs stored
+    // at that index (core formatShape / runtime validators use the same rule).
+    const typedHole = abs(
+      { k: "tuple", elements: [num(), str(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(ir(typedHole)).toBe("[number, undefined, number]");
+
     const withRest = abs(
       {
         k: "tuple",

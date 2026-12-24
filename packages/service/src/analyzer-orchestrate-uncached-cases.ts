@@ -39,6 +39,10 @@ import {
   $invoke,
   $get,
   $new,
+  isAbsVal,
+  isNudoThrow,
+  joinAbs,
+  lookupObjAccessor,
   getEvalClass,
   contractDiagCount,
   type ContractDiag,
@@ -112,6 +116,7 @@ import {
   resolveFunctionNode,
   classNodeOfName,
   classConstructorNodeOf,
+  objectAccessorGetterEntryOf,
 } from "./analyzer-ast.ts";
 import type {
   AnalyzeLoadModule,
@@ -131,6 +136,8 @@ export type UncachedCaseEnv = {
   source: string;
   filePath: string;
   envNames: string[];
+  /** 本次分析上下文 env 全局（envNames → Abs；无 env 为空对象） */
+  envGlobals: Record<string, Abs>;
   seeds: AbsMockSeeds;
   loadModule?: AnalyzeLoadModule;
   /** dep 内容指纹段（evaluator 缓存键；模块图组装产物） */
@@ -599,6 +606,10 @@ function renderExpectedPred(p: Pred, selfIds: Set<string>): string | undefined {
     }
     case "typeof":
       return `typeof = "${p.type}"`;
+    case "startsWith":
+      return `startsWith ${JSON.stringify(p.prefix)}`;
+    case "endsWith":
+      return `endsWith ${JSON.stringify(p.suffix)}`;
     case "and": {
       const parts = p.args.map((a) => renderExpectedPred(a, selfIds)).filter(Boolean);
       return parts.length > 0 ? parts.join(" ∧ ") : undefined;
@@ -679,9 +690,12 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
     entry.settledAtRecordCount = env.callRecords.length;
     // 只处理**导出**函数：调用点域丢失的缺陷面是「导出函数没有调用点域
     // ⇒ 误报 entry-only / 无法固化」；本地非导出函数的入口面保持原样。
-    exportNames ??= localNamedExports(env.source);
+    exportNames ??= localNamedExports(env.source, env.filePath);
     if (!exportNames.has(name)) continue;
-    const routes = { defaultExportName: defaultExportLocalName(env.source) ?? undefined };
+    const routes = {
+      defaultExportName:
+        defaultExportLocalName(env.source, undefined, env.filePath) ?? undefined,
+    };
     const records = dedupeCallRecords(
       env.callRecords.filter(
         (r) => !isLeakedCallRecord(r) && recordMatchesCandidate(r, name, currentModulePath, routes),
@@ -1145,7 +1159,9 @@ function evalClassMethodWitness(
   const dot = dottedName.indexOf(".");
   if (dot <= 0) return undefined;
   const clsName = dottedName.slice(0, dot);
-  const methodName = dottedName.slice(dot + 1);
+  const memberPath = dottedName.slice(dot + 1);
+  const explicitStatic = memberPath.startsWith("static.");
+  const methodName = explicitStatic ? memberPath.slice("static.".length) : memberPath;
   if (!methodName) return undefined;
   let clsAbs: Abs | undefined;
   try {
@@ -1208,6 +1224,7 @@ function evalClassMethodWitness(
   // 静态成员在实例接收者上读成 `undefined`，两面不同源）。
   const staticOwn = has((s) => Boolean(s.staticMethods?.[methodName]) || Boolean(s.staticAccessors?.[methodName]?.get));
   const instanceOwn = has((s) => Boolean(s.methods?.[methodName]) || Boolean(s.accessors?.[methodName]?.get));
+  if (explicitStatic) return dispatch(clsAbs);
   if (staticOwn && !instanceOwn) return dispatch(clsAbs);
   // 实例方法：类 Abs → $new → 原型方法槽。构造实参 = 构造器形参的声明域；
   // 类节点查不到时按元数回落 any 播种。
@@ -1222,6 +1239,78 @@ function evalClassMethodWitness(
   }
   // 静态方法兜底（注册表未登记 / 同名歧义）。
   return dispatch(clsAbs);
+}
+
+/**
+ * 对象字面量 getter 入口的见证派发：源码里没有名为 member 的可调用表达式
+ * （`api.double` 是属性读，不是函数调用）⇒ `tryEvalCallFull` 按名求值落空。
+ * 按求值导出表找持有该访问器的对象 Abs，以 `$get` 读属性（getter 体的接收者
+ * 即宿主对象，与对象方法 this 同口径）。
+ */
+function evalObjectAccessorWitness(
+  source: string,
+  filePath: string,
+  fnName: string,
+  opts: {
+    envNames?: string[];
+    mocks?: Record<string, Abs>;
+    loadModule?: AnalyzeLoadModule;
+    depKey?: string | null;
+  },
+): Abs | undefined {
+  try {
+    const run = tryRunEval(source, filePath, {
+      envNames: opts.envNames,
+      ...(opts.mocks ? { mocks: mockScopeSelected(opts.mocks, fnName) } : {}),
+      ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
+      ...(opts.depKey !== undefined ? { depKey: opts.depKey } : {}),
+    });
+    const exports = run?.exports;
+    if (!exports) return undefined;
+    const receivers: Abs[] = [];
+    const seen = new Set<Abs>();
+    for (const v of Object.values(exports)) {
+      if (!isAbsVal(v)) continue;
+      const recv = v as Abs;
+      if (recv.shape.k !== "obj" || seen.has(recv)) continue;
+      if (lookupObjAccessor(recv, fnName)?.get === undefined) continue;
+      seen.add(recv);
+      receivers.push(recv);
+    }
+    if (receivers.length === 0) return undefined;
+    const results: Abs[] = [];
+    for (const recv of receivers) {
+      try {
+        const r = $get(recv, fnName);
+        if (r.shape.k === "never") return neverAbs;
+        if (r.shape.k === "unknown" && !r.term) continue;
+        results.push(r);
+      } catch (e) {
+        if (isNudoThrow(e)) return neverAbs;
+      }
+    }
+    if (results.length === 0) return undefined;
+    return results.length === 1 ? results[0]! : results.reduce((acc, r) => joinAbs(acc, r));
+  } catch {
+    return undefined;
+  }
+}
+
+/** 入口 / case 见证求值：对象 getter 入口优先走 `$get`（不是 `$invoke`）。 */
+function objectGetterWitnessOf(
+  source: string,
+  filePath: string | undefined,
+  fnName: string,
+  opts: {
+    envNames?: string[];
+    mocks?: Record<string, Abs>;
+    loadModule?: AnalyzeLoadModule;
+    depKey?: string | null;
+  },
+): Abs | undefined {
+  if (!filePath) return undefined;
+  if (!objectAccessorGetterEntryOf(parseSource(source), fnName)) return undefined;
+  return evalObjectAccessorWitness(source, filePath, fnName, opts);
 }
 
 /**
@@ -1311,6 +1400,7 @@ export function evaluateCaseDirectives(
     source,
     filePath,
     envNames,
+    envGlobals,
     seeds,
     loadModule,
     fnDepSeg,
@@ -1330,6 +1420,19 @@ export function evaluateCaseDirectives(
       let caseThrowLoc: SourceLocation | undefined;
 
       if (filePath) {
+        const caseArgsAbs = directive.argsAbs;
+        const getterAbs = objectGetterWitnessOf(source, filePath, fn.name, {
+          envNames,
+          mocks: mockSeedsToAbsMocks(seeds),
+          ...(loadModule ? { loadModule } : {}),
+          depKey: fnDepSeg,
+        });
+        if (getterAbs) {
+          caseAbs = getterAbs;
+          caseThrowsAbs = neverAbs;
+        }
+      }
+      if (filePath && !caseAbs) {
         const caseArgsAbs = directive.argsAbs;
         const evalFull = tryEvalCallFull(
           source,
@@ -1393,6 +1496,7 @@ export function evaluateCaseDirectives(
             mockSeedsToAbsMocks(seeds),
             undefined,
             loadModule,
+            envNames,
           );
           const weak = !!absFull && isWeakUnknownAbs(absFull.result);
           const absOk =
@@ -1438,7 +1542,7 @@ export function evaluateCaseDirectives(
       // 求值结束后才补全 ⇒ 由这个值派生的落账面（无损 Abs 文本 / 见证标签 /
       // 期望判定）先按现值落账，补全后重算
       const pendingTrial = registerFnReturnTrials(caseAbs, env);
-      tryAttachIntension(caseEntry, source, fn.name);
+      tryAttachIntension(caseEntry, source, fn.name, envGlobals);
       attachAbsToIntension(caseEntry, caseAbs, fn.name);
       if (pendingTrial) {
         deferUntilFnReturnTrials(env, analysis, undefined, () =>
@@ -1565,7 +1669,8 @@ function synthesizeFrozenCallSiteCases(env: UncachedCaseEnv, fn: CaseDirectiveTa
         !isLeakedCallRecord(r) &&
         (normalizeModulePath(r.fnModule ?? r.targetModule ?? "") === currentModulePath) &&
         recordMatchesCandidate(r, fn.name, currentModulePath, {
-          defaultExportName: defaultExportLocalName(env.source) ?? undefined,
+          defaultExportName:
+            defaultExportLocalName(env.source, undefined, filePath) ?? undefined,
         }),
     ),
   );
@@ -1604,7 +1709,7 @@ export function synthesizeCallSiteCases(
   records: CallRecord[],
   callSiteBudget: number,
 ): void {
-  const { source, filePath, envNames, seeds, loadModule, fnDepSeg, evalHosted } = env;
+  const { source, filePath, envNames, envGlobals, seeds, loadModule, fnDepSeg, evalHosted } = env;
       // 案例选择偏好：结果有信息量的记录优先（精确/字面量/结构化），
       // unknown 结果的排后——收集顺序里错误路径或 undefined 形态的测试
       // 常排在前面，slice 截断会把 concrete-precise 记录挤掉（hoek clone
@@ -1651,7 +1756,7 @@ export function synthesizeCallSiteCases(
         let absRaw: Abs | undefined;
         let absResult: Abs | undefined;
         if (rec.resultAbs.shape.k !== "never" && rec.argAbs.length > 0) {
-          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds), undefined, loadModule);
+          absRaw = tryEvalAbsRaw(source, candidate.name, rec.argAbs, filePath, mockSeedsToAbsMocks(seeds), undefined, loadModule, envNames);
           if (absRaw) {
             if (absIsBetter(absRaw, rec.resultAbs)) {
               absResult = absRaw;
@@ -1676,7 +1781,7 @@ export function synthesizeCallSiteCases(
           throwsAbs: rec.throwsAbs,
           source: "callsite",
         };
-        tryAttachIntension(caseResult, source, candidate.name);
+        tryAttachIntension(caseResult, source, candidate.name, envGlobals);
         // 挂**闸门后**的值（caseAbs），不挂重求值原值：后者会在闸门判定
         // 「观测值已足够精确」时用**目标语境**的值覆盖**现场语境**的观测值
         // （模块状态不同时值不同 ⇒ 报告出的调用点真值与实际调用结果矛盾）。
@@ -1736,6 +1841,7 @@ export function synthesizeCallSiteCases(
             mockSeedsToAbsMocks(seeds),
             undefined,
             loadModule,
+            envNames,
           );
           const weak = !!absTry && isWeakUnknownAbs(absTry);
           if (absTry && !weak && absTry.shape.k !== "never" && absTry.conf !== "opaque") {
@@ -1754,7 +1860,7 @@ export function synthesizeCallSiteCases(
           source: "callsite",
           aggregatedFrom: remaining.length,
         };
-        tryAttachIntension(symCase, source, candidate.name);
+        tryAttachIntension(symCase, source, candidate.name, envGlobals);
         if (symAbs) attachAbsToIntension(symCase, symAbs, candidate.name);
         if (pendingTrial && symAbs) {
           deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
@@ -1808,6 +1914,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     source,
     filePath,
     envNames,
+    envGlobals,
     seeds,
     loadModule,
     fnDepSeg,
@@ -1840,6 +1947,18 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     setMayThrowCollector((e) => entryEffects.push(e));
     try {
       if (filePath) {
+        const getterAbs = objectGetterWitnessOf(source, filePath, candidate.analysis.name, {
+          envNames,
+          mocks: mockSeedsToAbsMocks(seeds),
+          ...(loadModule ? { loadModule } : {}),
+          depKey: fnDepSeg,
+        });
+        if (getterAbs) {
+          entryAbs = getterAbs;
+          entryThrowsAbs = makeAbsVal({ k: "never" }, undefined, undefined, "exact");
+        }
+      }
+      if (filePath && !entryAbs) {
         const evalEntryFull =
           tryEvalCallFull(
             source,
@@ -1921,7 +2040,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
           entryAbs = absUnknown;
           entryThrowsAbs = makeAbsVal({ k: "never" }, undefined, undefined, "exact");
         } else {
-          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName, loadModule);
+          const absEntry = tryEvalEntryAbs(source, candidate.analysis.name, argAbsEntry, filePath, seeds.seedVars, candidate.assignedName, loadModule, envNames);
           if (absEntry) {
             // 任何成功求值（含 any 入参透传）都不回落 unknown（design §2）
             entryAbs = absEntry;
@@ -1979,7 +2098,7 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
       throwsAbs: entryThrowsAbs,
     };
     // display 来自 generalize；attachAbs 补无损 abs 字段（后写覆盖 abs/conf）
-    tryAttachIntension(caseResult, source, candidate.analysis.name);
+    tryAttachIntension(caseResult, source, candidate.analysis.name, envGlobals);
     attachAbsToIntension(caseResult, entryWitnessAbs, candidate.analysis.name);
     if (pendingTrial) {
       deferUntilFnReturnTrials(env, candidate.analysis, undefined, () =>
@@ -1989,14 +2108,14 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
     candidate.analysis.cases.push(caseResult);
     candidate.analysis.entryOnly = true;
     candidate.analysis.combinedAbs = entryWitnessAbs;
-    attachHofSnapshot(candidate.analysis, source);
+    attachHofSnapshot(candidate.analysis, source, envGlobals);
     // 登记为「已回落 entry@」：调用点证据可能**稍后**才出现（调用点在
     // 别的函数体内 ⇒ 被调方先于调用方被处理）——见 settleEntryOnlyCandidates。
     env.entryOnlyCandidates ??= new Map();
     env.entryOnlyCandidates.set(candidate.analysis.name, { candidate, entryCase: caseResult });
     // nudo:contract-entry-only：导出无根且无域（无手写/生成契约 + 无调用点证据）
     try {
-      const exportNames = localNamedExports(source);
+      const exportNames = localNamedExports(source, filePath);
       const isEntry =
         exportNames.has(candidate.analysis.name) ||
         (candidate.assignedName !== undefined && exportNames.has(candidate.assignedName));

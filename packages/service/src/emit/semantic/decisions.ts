@@ -103,6 +103,25 @@ export function isEmptyTupleShape(shape: {
   );
 }
 
+/**
+ * Normalize tuple hole indices to sorted unique valid fixed-prefix positions.
+ * Out-of-range or malformed indices are ignored: holes only live in the fixed
+ * tuple prefix (rest elements are validated unchanged). Shared by every
+ * projection face (dts / guard / schema / standard) so holes are interpreted
+ * once in the semantic layer.
+ */
+export function normalizeProjectionTupleHoles(
+  holes: readonly number[] | undefined,
+  elementCount: number,
+): number[] {
+  if (!Array.isArray(holes) || holes.length === 0 || elementCount <= 0) return [];
+  const valid = new Set<number>();
+  for (const index of holes) {
+    if (Number.isInteger(index) && index >= 0 && index < elementCount) valid.add(index);
+  }
+  return [...valid].sort((left, right) => left - right);
+}
+
 // ---------------------------------------------------------------------------
 // Optional slot semantics
 // ---------------------------------------------------------------------------
@@ -226,7 +245,16 @@ export function stripSyntheticOobArms(a: Abs): Abs {
   }
   if (a.shape.k === "arr") {
     const element = stripSyntheticOobArms(a.shape.element);
-    return element === a.shape.element ? a : { ...a, shape: { k: "arr", element } };
+    return element === a.shape.element
+      ? a
+      : {
+          ...a,
+          shape: {
+            k: "arr",
+            element,
+            ...(a.shape.readonly === true ? { readonly: true as const } : {}),
+          },
+        };
   }
   if (a.shape.k === "tuple") {
     let changed = false;

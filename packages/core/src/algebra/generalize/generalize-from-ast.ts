@@ -29,6 +29,9 @@ export function generalizeFromAst(
     /** B run 注入包（modules/mocks/envGlobals/replacements/as）——透传
      *  runTranspiled；对象身份进 memo 键（调用方同文件内复用同一对象） */
     inject?: RunTranspiledOptions;
+    /** Caller-verified root run (diagnostics-only analyzer) reused instead of
+     *  transpiling/evaluating the root module again for symbolic analysis. */
+    precomputedEvalRun?: Record<string, unknown>;
   } = {},
 ): PolyFn | undefined {
   // 种子动态域（@nudo:assume / @nudo:invariant）**不进 L0 键**（键只按源码/

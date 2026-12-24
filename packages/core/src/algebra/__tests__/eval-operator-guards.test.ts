@@ -266,6 +266,18 @@ describe("typeof undeclared identifier is total", () => {
     expect(r.effects).not.toContain("ReferenceError");
   });
 
+  it("typeof-guarded if arms do not eagerly read the undeclared identifier (no bindings mutated)", () => {
+    for (const src of [
+      `export function f() { if (typeof window !== "undefined" && window.process) return 1; return 2; }`,
+      `export function f() { if (typeof window !== "undefined" && window.process) { return 1; } return 2; }`,
+      `export function f() { if (typeof window !== "undefined" && window.process) { console.log(1); } return 2; }`,
+    ]) {
+      const r = evalSrc(src, "f", []);
+      expect(r.value, src).toBe("2");
+      expect(r.throws, src).not.toContain("ReferenceError");
+    }
+  });
+
   it("裸读未声明 → 仍 ReferenceError；TDZ typeof → 仍 ReferenceError", () => {
     expect(evalSrc(`export function f() { return undeclaredX; }`, "f", []).throws).toContain("ReferenceError");
     expect(evalSrc(`export function f() { return typeof x; let x = 1; }`, "f", []).throws).toContain("ReferenceError");

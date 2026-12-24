@@ -252,6 +252,7 @@ import { number } from "@nudojs/core";
 export const f = { skip: true };
 export const g = { opaque: true };
 export const h = { skip: true, returns: number() };
+export const old = { skip: true, deprecated: "use /v2" };
 ```
 
 | 标记 | 作用 | 默认发布返回值 |
@@ -259,8 +260,10 @@ export const h = { skip: true, returns: number() };
 | `{ skip: true }` | 声明保留其义务（形参、调用面）；其函数体不针对该声明分析 | `any` |
 | `{ opaque: true }` | 整个声明在转译期被声明值替换；原始函数体永不运行 | `unknown` |
 | `returns: <constraint>` | 为任一标记声明发布返回值 | （该标记的默认值） |
+| `deprecated: true \| "<reason>"` | 标记导出已弃用（reason 会 trim，上限 512 字符；空串等价无 reason） | — |
 
 - 同一绑定上 `skip` 与 `opaque` 互斥：`{ skip: true, opaque: true }` 会让契约加载失败并给出 `skip and opaque are mutually exclusive — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`（`nudo:contract-load`）。
+- `deprecated` 只接受 `true` 或字符串 reason；`false`、数字、对象与超过 512 字符的 reason 一律 fail-closed 为 `nudo:contract-load`。根 `fn(..., { deprecated })` 选项等价于链式 `.deprecated(reason?)`。被标记导出会打印 `[deprecated]` / `[deprecated: reason]` 后缀、在 `.d.ts` 中发射 `@deprecated` JSDoc、进入包 API hash，并在 `nudo check` 调用点触发不挡门禁的 `nudo:contract-deprecated` warning。
 - 类方法通过类绑定标记：`export const C = { m: { skip: true } }`。
 
 `nudo contract` 会把逃生标记印在绑定层旁边，`--json` 条目带 `"escape": "skip"` / `"escape": "opaque"`：
@@ -349,6 +352,7 @@ calc.js
 | `.gt(n)` `.ge(n)` `.lt(n)` `.le(n)` `.int()` | 数值界（链式） | `number().gt(0).int()` |
 | `.min(n)` `.max(n)` | 长度界——`length(s)` pred（字符串/数组） | `string().min(1)` |
 | `.length(n)` | 长度等值界（`length(s) = n`） | `string().length(3)` |
+| `.startsWith(s)` `.endsWith(s)` | 字符串前缀/后缀谓词（check 对字面量与更紧谓词可判定；dts 发射 `` `on${string}` `` 等模板字面量类型；运行时校验器忽略该谓词、只校验 `string` 域） | `string().startsWith("on")` |
 | `.shift(n)` | 每个常数界整体 `+n` 平移 | `positive.shift(1)` |
 | `and(...cs)` | 标量合取（顶层函数，不是链式方法） | `and(positive, number().lt(10))` |
 | `partial(c)` / `pick(c, keys)` / `omit(c, keys)` | 形状工具 | `partial(user)` |
@@ -358,7 +362,7 @@ calc.js
 
 **自动绑定规则：**
 
-- 只绑定源码文件**同名本地 named export**（`export function` / `export const`）。re-export、`export default`、CJS 不参与。
+- 绑定源码文件的**本地导出**：同名 named export（`export function` / `export const`）、本地 export 列表/别名、具名 `export default`（本地名与 `default` 双登记）以及静态 CJS `module.exports` / `exports.x`。re-export/barrel 不在此绑定（契约跟定义文件）；依赖包的公共契约改由显式 manifest 解析。
 - `fn({ ... })` 的键按参数名绑定：普通标识符、解构绑定名，或嵌套解构的**点路径键**。嵌套 pattern 的外层键仍可整体绑定 `shape(...)`；数组元素没有路径形态。平铺名与同拼写的点键冲突时平铺名优先。
 
 ```javascript
@@ -375,7 +379,7 @@ import { fn, string } from "@nudojs/core";
 export const nested = fn({ "card.grade": string() }, string());
 ```
 
-- `node_modules/` 下的侧车永不自动加载。
+- `node_modules/` 下的侧车不会被本地 auto-binding 自动加载。依赖包契约只能通过显式包契约 manifest（`nudo.contracts` / `exports.nudo`）和默认受限运行时解析；消费者可用 `package.json#nudo.packageContractTrust` 显式允许指定包走可信宿主 JS（协议见 `docs/design/package-contract-protocol.md`）。
 - 源码注解与侧车对同参的约束**合取**；矛盾合取（如 `x > 0` ∧ `x < 0`）报 `nudo:contract-conflict`。
 - 合并序：手写（源码注解 ∪ 侧车绑定）> 生成段 > 隐式推导。`nudo contract` 按层标注（`[handwritten]` / `[generated]` / `[implicit]`）。
 
@@ -390,7 +394,8 @@ export const nested = fn({ "card.grade": string() }, string());
 - **param** — 参数名，或字面量 `return` 表示后置
 - **constraint** — 来自 `*.nudo.js` 的导出名，经 `/// @nudo:import` 引入
 - **`return <rel> <expr>`** — **依赖式返回**义务，比较对象是返回项（`return >= x`、`return > x + 1`）。`x ± c` 上的 `>=` / `<=` 可由 IEEE 舍入单调性证明（`c >= 0` 时 `round(b + c) >= b`）；无界操作数上的严格 `>` / `<` 诚实证不出（`2^53 + 1 = 2^53`），报 `nudo:unproven-return`，绝不判违例。
-- **契约内 binder（侧车）** — `bind("a", constraint)` 在单条约束树里给槽位域命名；`ref("a")` 复用，`ref("a").at("field")` 投影字段。作用域 = 单个侧车导出；找不到 binder 的 `ref` fail-closed（`nudo:contract-load`），绝不退化成 `any()`。跨位形态：`fn({ items: array(bind("a", any())), transform: fn({ x: ref("a") }, bind("b", any())) }, array(ref("b")))` 投影为 `<A, B>(items: A[], transform: (x: A) => B) => B[]`。依赖式返回的侧车形态是 `rel(">", "x")`。
+- **契约内 binder（侧车）** — `bind("a", constraint)` 在单条约束树里给槽位域命名；`ref("a")` 复用，`ref("a").at("field")` 投影字段。作用域 = 单个侧车导出；找不到 binder 的 `ref` fail-closed（`nudo:contract-load`），绝不退化成 `any()`。跨位形态：`fn({ items: array(bind("a", any())), transform: fn({ x: ref("a") }, bind("b", any())) }, array(ref("b")))` 投影为 `<A, B>(items: A[], transform: (x: A) => B) => B[]`。依赖式返回的侧车形态是 `rel(">", "x")`。`rel` 是 check 专用义务（在定义处按 `nudo:unproven-return` 执法）；运行时投影 fail-closed：契约带 `rel` 的 entry 在 guard/schema/standard 一律 unsupported，不会只校验 `number` 域；`.d.ts` 发射域类型并保留 `Contract:` 注释。
+- **类实例、方法与 `this`（侧车）** — 用 `brand(ClassName, shape({ fields, methods }))` 描述实例；方法是 `fn(...)` 字段，fluent `this` 返回可用 `ref("This")`。实例类方法侧车绑定中未绑定 `ref("This")` 自动绑定到类实例 brand；静态方法与普通函数不自动绑定，仍报 `nudo:contract-load`。`ref(...).at(path)` 可投影 brand 字段与 index 键。类值 / 构造器签名已通过导出根 `klass(name, instance, ctor?, statics?)` 契约支持（获批准的 `ctorSig` Abs facet）：降级为类值 brand + 构造器签名，执法构造器/实例/静态成员契约（含无 `new` 调用失败），并投影为 `declare class`。`klass` 支持单继承：`klass(name, instance, ctor?, statics?, { extends: Base })` 在加载期合并基类实例/静态成员（override 须保持兼容；optional/readonly 与字段↔方法修饰须一致），省略构造器时继承基类构造器，包 `.d.ts` 投影发射 `class D extends B` 且不重复基类成员（Base 须为同模块另一个导出 `klass`）。`klass` 仅导出根可用（`extends` 是唯一的嵌套 `klass` 槽）；多继承/mixin、构造器返回声明/overloads、静态 `ref("This")` 与 guard/schema/standard 面类值投影均 fail-closed。普通对象袋仅投影为对象值，不会被猜测为类；泛型条件类型仍不支持：`when(...)` 对未解析 `ref`、自由 `bind`、`any`/`unknown` 或部分重叠以 `conditional not statically decidable` fail-closed。
 
 ### 示例
 
@@ -485,15 +490,12 @@ export const sim = fn(
 
 ```text
 $ nudo check sim.js
-OK
-  0 error · 0 warning · 1 info · 1 fn
-
+nudo check  sim.js  OK  0 error · 0 warning · 1 info · 1 fn
 signatures
   sim(d: number, max: number) => number
-
 issues
   [INFO sim] sim: return contract proved via @nudo:assume d <= max  (nudo:assume-relied)
-      → @nudo:assume is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
+    → @nudo:assume is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
 ```
 
 去掉 `@nudo:assume` 行，同一文件 + 侧车**诚实保留为证不出**——warning `nudo:unproven-return`：
@@ -613,15 +615,12 @@ export const levenshtein = fn(
 
 ```text
 $ nudo check levenshtein.js --ignore-throws RangeError
-OK
-  0 error · 0 warning · 1 info · 1 fn
-
+nudo check  levenshtein.js  OK  0 error · 0 warning · 1 info · 1 fn
 signatures
   levenshtein(a: string, b: string) => 0 | number  throws RangeError
-
 issues
   [INFO levenshtein] levenshtein: return contract proved via @nudo:invariant dp[*][*] >= 0  (nudo:invariant-relied)
-      → @nudo:invariant is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
+    → @nudo:invariant is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
 ```
 
 `--ignore-throws RangeError` 为合法的 `Array.from({ length: m + 1 })` array-like 长度 may-throw 拆分 L2 预期（抽象长度上界不可判，native `{ length: 2 ** 32 }` 确实抛）——签名面仍诚实保留 `throws RangeError`。
@@ -668,33 +667,24 @@ export function clampPercent(n) {
 **输出（`nudo check`）：**
 
 ```text
-nudo check  clamp.js
-OK
-  0 error · 0 warning · 0 info · 1 fn
-
+nudo check  clamp.js  OK  0 error · 0 warning · 0 info · 1 fn
 signatures
   clampPercent(n: any) => any  throws RangeError
-
 (no issues)
 ```
 
 去掉申报后，同一函数 L2 失败 —— `throw RangeError` 未消化：
 
 ```text
-nudo check  clamp.js
-FAILED
-  1 error · 0 warning · 0 info · 1 fn
-
+nudo check  clamp.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 signatures
   clampPercent(n: any) => any  throws RangeError
-
 issues
   [ERROR L1 clampPercent] clampPercent (export): may throw RangeError  (nudo:entry-may-throw)
-      actual:   clampPercent(n: any) => any    throws RangeError
-      expected: entry total, or @nudo:throws / try-catch
-      → throw RangeError → @nudo:throws RangeError / refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   clampPercent(n: any) => any    throws RangeError
+    expected: entry total, or @nudo:throws / try-catch
+    → throw RangeError → @nudo:throws RangeError / refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 docs
   nudo:entry-may-throw → https://nudojs.github.io/nudo/docs/reference/diagnostics#nudo-entry-may-throw
 ```

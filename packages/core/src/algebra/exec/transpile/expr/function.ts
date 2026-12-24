@@ -46,13 +46,15 @@ import {
   thisCarrierOf,
   copyConstScope,
 } from "../helpers.ts";
-import { emitStmtWritebackRebinds, emitParamBinding, emitParamBindingFromArgs, withParamIntrinsicShadows, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail } from "../emit.ts";
+import { emitStmtWritebackRebinds, emitParamBinding, emitParamBindingFromArgs, withParamIntrinsicShadows, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail, genLiveTail } from "../emit.ts";
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { transpileFnBodyStmts } from "../stmt/fn-body.ts";
 import { asyncBodyPlan } from "../async-plan.ts";
+import { genBodyPlan } from "../gen-plan.ts";
 import { classSpecOf } from "../class-emit.ts";
 import { noteUnsupported } from "../degrade.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
+import { hasUseStrictDirective } from "../../../format/code-text.ts";
 /** 参数模式名集（var 提升边界扣除）——stmt.ts paramNamesOf 的 expr 侧副本 */
 export function paramNamesOfFn(params: Node[]): ReadonlySet<string> {
   const acc = new Set<string>();
@@ -204,6 +206,9 @@ export function transpileFunctionExprInner(
       // 五个 facet 一次遍历（同节点 memo）；hasParamsThis 是形参默认值面。
       const facets = getFnFacets(fn);
       const hasThis = !isArrow && (facets.hasThis || facets.hasParamsThis);
+      // 函数 strictness = 外层 strict ∨ 自身 "use strict" 指令（箭头沿外层
+      // 词法继承，无自身指令语义）。决定 `$rawThis` 归一与宿主 strict 前缀。
+      const fnStrict = opts.strictMode !== false || hasUseStrictDirective(fn.body);
       // 非箭头且体直接引用 arguments：建独立 tuple 槽。箭头不建槽（沿外层
       // argsBinding；无绑定 → $unknown()，见 Identifier 分支）。
       const hasArgs = !isArrow && facets.hasOwnArguments;
@@ -233,6 +238,7 @@ export function transpileFunctionExprInner(
       const paramShadowedIntrinsics = withParamIntrinsicShadows(fn.params, opts).shadowedIntrinsics;
       const paramOpts: TranspileOptions = {
         ...opts,
+        strictMode: fnStrict,
         // Bug 201：默认参数表达式不是 async 体的生成器段（原生：await 在
         // 默认值里是语法错误）⇒ 归零（保持既有 `$await` 兜底）
         inAsyncBody: false,
@@ -264,8 +270,19 @@ export function transpileFunctionExprInner(
           ? asyncBodyPlan(fn.body, opts.disableAsyncGen)
           : undefined;
       const asyncGen = asyncPlan !== undefined && asyncPlan.hasAwait && asyncPlan.allSafe;
+      // A1 步骤 4：生成器函数表达式体的宿主生成器真挂起可行性。
+      const genLivePlan = fn.generator
+        ? genBodyPlan(fn.body, opts.disableGenLive === true || opts.disableAsyncGen === true)
+        : undefined;
+      const genLive =
+        fn.generator === true &&
+        fn.async !== true &&
+        genLivePlan !== undefined &&
+        genLivePlan.hasYield &&
+        genLivePlan.allSafe;
       const fnBodyOpts: TranspileOptions = {
         ...opts,
+        strictMode: fnStrict,
         // 函数体作用域边界：外层 NaN 守卫别名不继承（形参可同名遮蔽）
         nanAliases: undefined,
         // BUG-1071：本函数形参名统一并进体遮蔽集——块体路径由
@@ -279,6 +296,7 @@ export function transpileFunctionExprInner(
         // Bug 201：async 体的 await 发射 `yield`（真挂起点）；非 async 体
         // 必须归零（嵌套同步函数不是生成器——`yield` 会是语法错误）
         inAsyncBody: asyncGen,
+        inGenLive: genLive,
         ...(asyncGen && asyncPlan ? { asyncForAwaitGates: asyncPlan.forAwaitGates } : {}),
         ...(fnBodyConstNames !== opts.constNames ? { constNames: fnBodyConstNames } : {}),
         ...(hasThis ? { thisParam: thisSlot } : {}),
@@ -354,7 +372,9 @@ export function transpileFunctionExprInner(
       // `<thisSlot> = $set(<thisSlot>, …)` 重绑（构造调用 this 是对象时执行到），
       // const 重绑宿主 TypeError
       // Bug 1160：名字经单元共享分配（`thisCarrierOf`），避开用户标识符。
-      const thisPrologue = hasThis ? [`let ${thisSlot} = $rawThis(this);`] : [];
+      const thisPrologue = hasThis
+        ? [`let ${thisSlot} = $rawThis(this${fnStrict ? "" : ", false"});`]
+        : [];
       let argsSlotPrologue: string[] = [];
       let argsParamParts = paramParts;
       if (useArgsSlot) {
@@ -387,7 +407,7 @@ export function transpileFunctionExprInner(
       // **宿主函数作用域**（生成器体闭包读它们，语义不变）。
       const genHoistPrologue: string[] = [];
       let prologueParts = allPrologue;
-      if (asyncGen && hasThis) {
+      if ((asyncGen || genLive) && hasThis) {
         genHoistPrologue.push(...thisPrologue);
         if (hasArgs) genHoistPrologue.push(...argsSlotPrologue);
         prologueParts = allPrologue.filter((l) => !genHoistPrologue.includes(l));
@@ -413,25 +433,33 @@ export function transpileFunctionExprInner(
           ? genOuterFreeWriteNames(fn.body, paramNamesOfFn(fn.params), opts)
           : [];
         const inner = fn.generator
-          ? `return $gen(() => {\n${genFreeWriteWrap(
-              raw,
-              genNames,
-              "  ",
-              opts,
-            )}\n}${genSuspendTail(genNames, opts, fn.async === true)});`
+          ? genLive
+            ? `return $gen(function* () {\n${raw}\n}${genLiveTail(genNames, opts, fn.async === true)});`
+            : `return $gen(() => {\n${genFreeWriteWrap(
+                raw,
+                genNames,
+                "  ",
+                opts,
+              )}\n}${genSuspendTail(genNames, opts, fn.async === true)});`
           : raw;
         // Bug 93：generator 标记透传 $fnVal opts.kind → impl——member.ts 的
         // fn 分支据此区分「不可构造但有 prototype」（generator 实例原型）
         // 与「无 prototype」（箭头/async/方法）。声明路径走宿主函数分支
         //（isHostGeneratorFn 源形判定），此处是表达式面。
         if (hasThis) {
+          // 函数自身声明了 "use strict" 而模块体是 sloppy：宿主 function 包装
+          // 也必须 strict，否则 `.call(null)` 的宿主 this 被 sloppy 替换成
+          // globalThis，`$rawThis(..., true)` 无法还原 null；且 arguments 别名
+          // 语义不同。模块本就 strict 时无需重复指令（产物逐字不变）。
+          const strictSrc = opts.strictMode === false && fnStrict ? `"use strict";\n` : "";
           // Bug 201：async 体走生成器路径 ⇒ `function*(){…}` + `$asyncGen`
           //（await = 真挂起点）。`this` / `arguments` 槽提到宿主函数作用域。
+          const hoistSrc = genHoistPrologue.length > 0 ? `${genHoistPrologue.join("\n")}\n` : "";
           const wrap = fn.async && !fn.generator
             ? asyncGen
-              ? `function (${argsParamParts.join(", ")}) {\n${genHoistPrologue.join("\n")}\nreturn $asyncGen(function* () {\n${inner}\n});\n}`
-              : `function (${argsParamParts.join(", ")}) { return $async(() => {\n${inner}\n}); }`
-            : `function (${argsParamParts.join(", ")}) {\n${inner}\n}`;
+              ? `function (${argsParamParts.join(", ")}) {\n${strictSrc}${hoistSrc}return $asyncGen(function* () {\n${inner}\n});\n}`
+              : `function (${argsParamParts.join(", ")}) { ${strictSrc}return $async(() => {\n${inner}\n}); }`
+            : `function (${argsParamParts.join(", ")}) {\n${strictSrc}${hoistSrc}${inner}\n}`;
           // Bug 7：hasArgs 时体内已归一缺参——钩子补齐会膨胀 arguments.length
           return `$fnVal(${nameList}, ${wrap}, { ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
         }
@@ -482,9 +510,10 @@ export function transpileFunctionExprInner(
         const inner = [...prologueParts, ...retSeq("  ")].join("\n");
         if (hasThis) {
           // Bug 201：生成器路径——this / arguments 槽提到宿主函数作用域
+          const strictSrc = opts.strictMode === false && fnStrict ? `"use strict";\n` : "";
           const wrap = asyncGen
-            ? `function (${argsParamParts.join(", ")}) {\n${genHoistPrologue.join("\n")}\n${inner}\n}`
-            : `function (${argsParamParts.join(", ")}) {\n${inner}\n}`;
+            ? `function (${argsParamParts.join(", ")}) {\n${strictSrc}${genHoistPrologue.join("\n")}\n${inner}\n}`
+            : `function (${argsParamParts.join(", ")}) {\n${strictSrc}${inner}\n}`;
           // Bug 7：hasArgs 时体内已归一缺参——钩子补齐会膨胀 arguments.length
           return `$fnVal(${nameList}, ${wrap}, { ctor: ${fnCtor}${hasArgs ? ", padArgs: false" : ""}, length: ${fnLen}, effectFree: ${effectFree}, closed: ${closed}${kindSrc}${optionalSrc}${emptyBodySrc} })`;
         }

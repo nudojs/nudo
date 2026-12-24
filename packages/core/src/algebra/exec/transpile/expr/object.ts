@@ -42,13 +42,15 @@ import {
   internalTmpName,
   thisCarrierOf,
 } from "../helpers.ts";
-import { emitParamBindingFromArgs, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail } from "../emit.ts";
+import { emitParamBindingFromArgs, genOuterFreeWriteNames, genFreeWriteWrap, genSuspendTail, genLiveTail } from "../emit.ts";
+import { hasUseStrictDirective } from "../../../format/code-text.ts";
 import { emitTranspileExpression as transpileExpression } from "../transpile-dispatch.ts";
 import { emitFnBlockBody } from "../stmt/fn-body.ts";
 import { emitSetterAccessorThunk } from "../class-emit.ts";
 import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import { paramNamesOfFn } from "./function.ts";
 import { asyncBodyPlan } from "../async-plan.ts";
+import { genBodyPlan } from "../gen-plan.ts";
 
 /**
  * 对象族的引擎内部临时名（**基名**）——实际名经 `internalTmpName` 分配。
@@ -193,12 +195,23 @@ export function transpileObjectExpr(
             (prop as { async?: boolean }).async === true && prop.generator !== true;
           const omPlan = omAsync ? asyncBodyPlan(prop.body, opts.disableAsyncGen) : undefined;
           const omAsyncGen = omPlan !== undefined && omPlan.hasAwait && omPlan.allSafe;
+          // A1 步骤 4：生成器对象方法的宿主生成器真挂起可行性。
+          const omGenPlan = prop.generator
+            ? genBodyPlan(prop.body, opts.disableGenLive === true || opts.disableAsyncGen === true)
+            : undefined;
+          const omGenLive =
+            prop.generator === true &&
+            (prop as { async?: boolean }).async !== true &&
+            omGenPlan !== undefined &&
+            omGenPlan.hasYield &&
+            omGenPlan.allSafe;
           const methodScope =
             prop.computed
               ? undefined
               : (staticKeyOf(prop.key as { type?: string; name?: string; value?: unknown }) ?? undefined);
           const methodOpts: TranspileOptions = {
             ...opts,
+            strictMode: opts.strictMode !== false || hasUseStrictDirective(prop.body),
             ...(methodScope !== undefined ? { unsupportedScopeHint: methodScope } : {}),
             inLoop: 0,
             inTry: 0,
@@ -210,6 +223,7 @@ export function transpileObjectExpr(
             yieldTryCtx: 0,
             // Bug 201：async 方法体的 await 发射 `yield`（真挂起点）
             inAsyncBody: omAsyncGen,
+            inGenLive: omGenLive,
             ...(omAsyncGen && omPlan ? { asyncForAwaitGates: omPlan.forAwaitGates } : {}),
           };
           // get/set 访问器：注册进运行时侧表（$get/$set 派发；展开/assign 时调用）
@@ -249,7 +263,11 @@ export function transpileObjectExpr(
                           implicitReturn: false,
                           varParams: omVarParams,
                         }),
-                    collectForkBindingNamesForEmit([prop.body], withForkShadowNames(opts, omVarParams)).filter((n) => !omVarParams.has(n)),
+                    collectForkBindingNamesForEmit(
+                      [prop.body],
+                      withForkShadowNames(opts, omVarParams),
+                      false,
+                    ).filter((n) => !omVarParams.has(n)),
                     1,
                     [
                       // Bug 151：setter 的 arguments 长度 = 1（原生 setter 形参 1 个）
@@ -325,11 +343,17 @@ export function transpileObjectExpr(
           // $join 折回（methodOpts 继承外层作用域 aliasGroups）。
           if (prop.generator) {
             const genNames = genOuterFreeWriteNames(prop.body, paramNamesOfFn(prop.params as Node[]), methodOpts);
-            mBodyInner = [
-              `return $gen(() => {`,
-              genFreeWriteWrap(mBodyInner, genNames, "  ", methodOpts),
-              `}${genSuspendTail(genNames, methodOpts)});`,
-            ].join("\n");
+            mBodyInner = omGenLive
+              ? [
+                  `return $gen(function* () {`,
+                  mBodyInner,
+                  `}${genLiveTail(genNames, methodOpts, (prop as { async?: boolean }).async === true)});`,
+                ].join("\n")
+              : [
+                  `return $gen(() => {`,
+                  genFreeWriteWrap(mBodyInner, genNames, "  ", methodOpts),
+                  `}${genSuspendTail(genNames, methodOpts)});`,
+                ].join("\n");
           }
           // Bug 70：async 对象方法体包 $async（此前丢 async 修饰——返回裸体
           // 值而非 Promise）；async *m() 双包（$gen 内、$async 外，镜像类
@@ -455,6 +479,7 @@ export function transpileObjectExpr(
               (fn.params as unknown as Node[]).some((p) => (p as { type?: string } | undefined)?.type !== "Identifier");
             const methodOpts: TranspileOptions = {
               ...opts,
+              strictMode: opts.strictMode !== false || hasUseStrictDirective(fn.body),
               inLoop: 0,
               // 方法型函数表达式体是新函数边界：return 不携带外层 if 臂退出信号
               conditionalFlow: 0,

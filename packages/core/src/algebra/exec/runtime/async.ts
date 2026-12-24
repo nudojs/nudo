@@ -25,9 +25,28 @@ import { markFreshInstance } from "../../key/instance-id.ts";
 import { absFunction, getFnImpl } from "../../abs-fn.ts";
 import { NudoThrow, isNudoThrow, undef, litTruth, asAbsVal, $fnVal, noBody, isNudoReturn, isNudoBreak, isNudoContinue, pushThrowExit, takeThrowExits } from "../../state/runtime-state.ts";
 import { pushMayThrowFrame, popMayThrowFrame, flushMayThrowEffects, recordMayThrow, throwPayloadOf, errorTypeAbs, type MayThrowEffect } from "../may-throw.ts";
-import { registerGenElements, registerGenDeferred, registerGenDrain, genDrainViewOf, userIterOf, fireGenTrigger, registerGenTrigger, copyMatchIterTables, notePendingGen, type GenDeferred } from "../../state/match-iter.ts";
+import { registerGenElements, registerGenDeferred, registerGenDrain, registerGenReplay, genDrainViewOf, userIterOf, fireGenTrigger, registerGenTrigger, copyMatchIterTables, notePendingGen, type GenDeferred } from "../../state/match-iter.ts";
+import {
+  registerIterForkState,
+  adoptIterForkState,
+  noteIterTouch,
+  iterForkArmActive,
+  activeIterForkTokens,
+  type IterForkHooks,
+} from "../../state/iter-transaction.ts";
+import { leqAbs } from "../../leq.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { thenableAdoption, queuePromiseMicro, registerPendingPromise, isPendingPromiseShape, onPromiseSettled, flushPromiseWaiters } from "../../builtins/promise.ts";
-import { currentYieldStack, getGenJoinOverride, getGenPathSensitive, type GenYieldCollector, setGenJoinOverride, bumpGenPathSensitive } from "./control.ts";
+import {
+  currentYieldStack,
+  getGenJoinOverride,
+  getGenPathSensitive,
+  pushYieldCollector,
+  popYieldCollector,
+  type GenYieldCollector,
+  setGenJoinOverride,
+  bumpGenPathSensitive,
+} from "./control.ts";
 import { YIELD_TRY_FINALLY, YIELD_TRY_CATCH, YIELD_FINALLY_YIELDS, YIELD_FINALLY_RETURNS, YIELD_FINALLY_THROWS, YIELD_CATCH_YIELDS, YIELD_CATCH_RETHROWS, YIELD_CATCH_THROWS, YIELD_DELEGATED_GEN } from "../yield-bits.ts";
 import { $arr } from "./containers/arr-make.ts";
 import { $yieldStarElems } from "./containers/elems.ts";
@@ -35,7 +54,18 @@ import { $get } from "./containers/guarded-entry.ts";
 export { generatorProtoProtocolMember } from "./generator-proto.ts";
 import { $call } from "../call.ts";
 import { loopExitsAls } from "../../state/runtime-state.ts";
+import { softFrameActiveAls } from "../../state/exit-stacks.ts";
 import { genReturnAtOf, registerGenReturnAt } from "./gen-return-at.ts";
+import {
+  genSuspendFrameOf,
+  installGenSuspendFrame,
+  noteGenSuspendFrameWrite,
+  markGenSuspendFrameIterManaged,
+  type GenSuspendHooks,
+  type GenSuspendFrame,
+} from "../../state/gen-suspend-side.ts";
+
+export type { GenSuspendHooks } from "../../state/gen-suspend-side.ts";
 
 export function wrapPromiseAbs(inner: Abs): Abs {
   inner = asAbsVal(inner);
@@ -304,8 +334,8 @@ export function $asyncGen(genFn: () => Generator): Abs {
   // Bug 1126：体尚未 settle ⇒ promise 处于 **pending**（await 者登记 waiter，
   // 恢复点排到 settle 之后——原生口径）。pending 机制与 `Promise.all` 活通道
   // 聚合共用（`builtins/promise.ts` 的 pendingPromiseWaiters）。
-  registerPendingPromise(shape);
   const promise = markFreshInstance(abs(shape, undefined, undefined, "path"));
+  registerPendingPromise(promise);
   // 体的循环早退臂（loopExits）——与 $async 同口径并入 inner
   const localExits: Abs[] = [];
   // 本帧的 await 拒绝表（未被体内 catch 吸收者 → 结果 promise 的 rejected 通道）
@@ -364,6 +394,7 @@ function scheduleAsyncGenResume(
       // (catch 可吸收)——与 $await 同口径
       if (rejected !== undefined && live.inner.shape.k === "never") {
         if (live.unsettled === true) {
+          noteHeapWrite(promise);
           (promise.shape as LivePromiseShape).unsettled = true;
         }
         stepAsyncGen(it, promise, localExits, rejections, () =>
@@ -380,13 +411,14 @@ function scheduleAsyncGenResume(
       }
       if (live.unsettled === true) {
         // 悬挂：原生可能永不恢复 ⇒ 结果 promise 带 unsettled 面
+        noteHeapWrite(promise);
         (promise.shape as LivePromiseShape).unsettled = true;
       }
       stepAsyncGen(it, promise, localExits, rejections, () => it.next(live.inner));
     };
     if (isPendingPromiseShape(live)) {
       // Bug 1126：被等待的 promise 尚未 settle ⇒ 恢复点排到 **settle 之后**
-      onPromiseSettled(live, resume);
+      onPromiseSettled(operand, resume);
       return;
     }
     queuePromiseMicro(resume);
@@ -479,11 +511,12 @@ function settleAsyncGenValue(
     if (isPendingPromiseShape(vs)) {
       // Bug 1126：被采纳的 promise 尚未 settle ⇒ 本 promise 保持 pending，
       // settle 排到它 settle 之后（原生：async 体 return promise ⇒ 递归采纳）。
-      onPromiseSettled(vs, () =>
+      onPromiseSettled(v, () =>
         settleAsyncGenValue(promise, v, localExits, rejections, pendingJoined),
       );
       return;
     }
+    noteHeapWrite(promise);
     sh.inner = vs.inner;
     const rejected =
       vs.rejected !== undefined && pendingJoined !== undefined
@@ -492,15 +525,16 @@ function settleAsyncGenValue(
     if (rejected !== undefined) sh.rejected = rejected;
     if (vs.unsettled === true) sh.unsettled = true;
     promise.conf = confJoin(vs.inner.conf, "path");
-    flushPromiseWaiters(sh);
+    flushPromiseWaiters(promise);
     return;
   }
   const joined =
     localExits.length > 0 ? localExits.reduce((a, b) => joinAbs(a, b), v) : v;
+  noteHeapWrite(promise);
   sh.inner = joined;
   if (pendingJoined !== undefined) sh.rejected = pendingJoined;
   promise.conf = confJoin(joined.conf, "path");
-  flushPromiseWaiters(sh);
+  flushPromiseWaiters(promise);
 }
 
 /**
@@ -534,6 +568,7 @@ function settleAsyncGen(
 ): void {
   const sh = promise.shape as LivePromiseShape;
   if (isNudoThrow(e)) {
+    noteHeapWrite(promise);
     sh.inner = never;
     const pending = takePendingAsyncGenRejections(rejections);
     sh.rejected =
@@ -542,7 +577,7 @@ function settleAsyncGen(
         : e.absValue;
     promise.conf = "path";
     // Bug 1126：settle ⇒ 冲刷 waiter（await 恢复点排到 settle 之后）
-    flushPromiseWaiters(sh);
+    flushPromiseWaiters(promise);
     return;
   }
   if (isNudoReturn(e)) {
@@ -552,7 +587,7 @@ function settleAsyncGen(
   // 宿主异常（引擎自身缺陷）：promise 不 settle（内层仍是占位符 unknown ⇒
   // fail-closed）。但**冲刷 waiter**——否则等待者永久悬挂（引擎不该因自身
   // 缺陷把整条 await 链挂死）；恢复者读到的是占位符 unknown（保守值）。
-  flushPromiseWaiters(sh);
+  flushPromiseWaiters(promise);
   throw e;
 }
 
@@ -746,8 +781,10 @@ const genDelegationStack: GenDelegation[][] = [];
  * 个 yield 时把绑定回放到 `timeline[k-1]` ⇒ native 的「首个 yield 之后
  * 的写尚未发生」在**值面**精确复现（Bug 212 c3/c4 的 `1` / `"a"`）。
  *
- * 转译侧（`genSuspendTail`）传入 capture/restore 两个闭包；捕获用 `$copy`
- * 共享 memo ⇒ 容器深拷贝、const 别名组身份不分裂。`timeline[k-1]` 是第 k
+ * 转译侧（`genSuspendTail`）传入 capture/restore 两个闭包；Phase 2 起捕获用
+ * `$snap`（惰性 COW，写屏障在可达写前物化）共享 memo，restore 用共享 memo
+ * `$copy` 写回活绑定（时间轴快照保持不可变、const 别名组身份不分裂）。
+ * `timeline[k-1]` 是第 k
  * 个挂起点，**最后一格是终态**（体跑完、步骤 1 的 finally join 已折回）
  * ⇒ `next()` 耗尽 / 迭代 drain 推进到 `full.length + 1`，不会把「最后一个
  * yield 之后的写」wrong-exact 抹掉。回放是**单调推进**（`lastApplied`）；
@@ -757,18 +794,6 @@ const genDelegationStack: GenDelegation[][] = [];
  * `yield*` 委托三类形态下整帧 `enabled = false` ⇒ 严格回退到步骤 1 的
  * `join(事前, 事后)` 过近似，不产「自信的错值」。
  */
-export interface GenSuspendHooks {
-  /** 读取此刻全部外层自由写绑定的 Abs 快照（同一次捕获共享 memo） */
-  capture: () => Abs[];
-  /** 把某个挂起点的快照写回外层绑定 */
-  restore: (values: Abs[]) => void;
-}
-interface GenSuspendFrame {
-  hooks: GenSuspendHooks;
-  timeline: Abs[][];
-  enabled: boolean;
-  lastApplied: number;
-}
 /**
  * 体执行期间的帧栈（同步配对）。**每次 `collectGenBody` 都必须压一格**，
  * 无钩子时压 `undefined` 作隔离哨兵——否则嵌在外层生成器体里创建并消费的
@@ -776,13 +801,69 @@ interface GenSuspendFrame {
  * （`exec-generator-consumption` 的 inner `.return(77)` 钉住过该污染）。
  */
 const genSuspendStack: Array<GenSuspendFrame | undefined> = [];
-/** 生成器对象 → 帧（fresh 与全部别名共享同一帧） */
-const genSuspendTables = new WeakMap<object, GenSuspendFrame>();
+
+/**
+ * A1 步骤 4 真挂起：宿主生成器 live 驱动的共享状态。
+ * 协议方法闭包与触发器共享同一份状态；`finalize`/`replay` 由
+ * `makeGenObject` 装配（需要访问其闭包内的 protocol 状态）。
+ */
+interface GenLiveState {
+  full: Abs[];
+  live: Abs[];
+  factory: () => Generator;
+  hooks?: GenSuspendHooks;
+  finalize?: (target: Abs, forDrain: boolean) => void;
+  replay?: () => void;
+}
+
+/**
+ * A1 · fallback 生成器体的**按 yield 段效果时间轴**（宿主生成器不可用的
+ * 体：分支/循环/try / yield* / async generator）。eager 收集执行体时，在每个
+ * `$yield` / `$yieldStar` 边界把已记录的 soft may-throw 效果转存到当前
+ * 段号（= 已产出 yield 数）桶；消费推进到第 k 段时才 surface。
+ *
+ * 安全边界：
+ * - yield 落在 try 软帧内 / 无法确认帧栈时 `forceFirst` ⇒ 全部效果保守
+ *   归到首段（旧口径：首消费点 surface，sound overapprox）；
+ * - 路径敏感（多臂 fork join 序列）在 collectGenBody 收口时整体归首段；
+ * - 显式 throw 记录 `throwAt` 段号（线性体 = 抛出前已产出 yield 数）。
+ */
+interface GenEffectFrame {
+  ys: GenYieldCollector;
+  baselineSoft: number | undefined;
+  buckets: MayThrowEffect[][];
+  forceFirst: boolean;
+}
+const genEffectStack: Array<GenEffectFrame | undefined> = [];
+function noteGenEffectBoundary(): void {
+  const f = genEffectStack[genEffectStack.length - 1];
+  if (!f) return;
+  const active = softFrameActiveAls.getStore();
+  if (f.baselineSoft === undefined || active === undefined || active.length !== f.baselineSoft) {
+    f.forceFirst = true;
+    return;
+  }
+  const stack = currentYieldStack();
+  const top = stack[stack.length - 1];
+  let seg = f.ys.els.length;
+  if (top && top !== f.ys) {
+    // 隔离叉臂收集器：该臂挂起点在本路径上的段号 = 主序列已有 + 本臂已有。
+    seg = f.ys.els.length + top.els.length;
+  }
+  const effs = popMayThrowFrame(false);
+  pushMayThrowFrame();
+  if (effs.length > 0) {
+    let bucket = f.buckets[seg];
+    if (!bucket) f.buckets[seg] = bucket = [];
+    bucket.push(...effs);
+  }
+}
 
 /** `$yield` / `$yieldStar` 的挂起点标记：记录此刻外层绑定状态。 */
 function noteGenSuspendPoint(count = 1): void {
   const f = genSuspendStack[genSuspendStack.length - 1];
   if (!f) return;
+  noteGenSuspendFrameWrite(f);
   const snap = f.hooks.capture();
   for (let i = 0; i < count; i++) f.timeline.push(snap);
 }
@@ -799,12 +880,14 @@ function noteGenSuspendPoint(count = 1): void {
  */
 function joinGenSuspendTerminal(g: Abs | undefined): void {
   if (!g) return;
-  const f = genSuspendTables.get(g as object);
+  const f = genSuspendFrameOf(g);
   if (!f || !f.enabled || f.timeline.length === 0) return;
   const term = f.timeline[f.timeline.length - 1]!;
   const cur = f.lastApplied > 0 ? f.timeline[f.lastApplied - 1] : undefined;
   const merged =
     cur === undefined ? term.slice() : term.map((v, i) => joinAbs(v, cur[i]!));
+  noteHeapWrite(g);
+  noteGenSuspendFrameWrite(f);
   f.lastApplied = f.timeline.length;
   f.hooks.restore(merged);
 }
@@ -812,8 +895,10 @@ function joinGenSuspendTerminal(g: Abs | undefined): void {
 /** 消费推进到第 k 个 yield：把外层绑定单调回放到该挂起点。 */
 function applyGenSuspend(g: Abs | undefined, k: number): void {
   if (!g || k <= 0) return;
-  const f = genSuspendTables.get(g as object);
+  const f = genSuspendFrameOf(g);
   if (!f || !f.enabled || k <= f.lastApplied || k > f.timeline.length) return;
+  noteHeapWrite(g);
+  noteGenSuspendFrameWrite(f);
   f.lastApplied = k;
   f.hooks.restore(f.timeline[k - 1]!);
 }
@@ -835,9 +920,9 @@ function applyGenSuspend(g: Abs | undefined, k: number): void {
 function makeGenObject(
   els: Abs[],
   conf: Confidence,
-  retVal: Abs,
+  retValIn: Abs,
   deferred: GenDeferred | undefined,
-  full: Abs[],
+  fullIn: Abs[],
   ctxs: number[],
   exact = false,
   /** Bug 141：async generator 模式——迭代结果 promise 交付 + async 面槽 */
@@ -846,6 +931,8 @@ function makeGenObject(
   delegations: GenDelegation[] = [],
   /** ABS-13 A：每个 yield 点的活动 finalizer thunk（外→内；可为空） */
   finals: ReadonlyArray<readonly (() => void)[]> = [],
+  /** A1 步骤 4：宿主生成器真挂起 live 驱动（可选） */
+  liveState?: GenLiveState,
 ): Abs {
   // A1 步骤 2 旁路补齐（2026-11-06）：协议三方法读的是闭包 `full`，
   // 不经过 `match-iter.ts` 的 7 个读出面。给它们也接上「该跑了」触发点
@@ -857,13 +944,1183 @@ function makeGenObject(
     if (genSelf) fireGenTrigger(genSelf);
   };
   const state = { i: 0, done: false, poisoned: false };
-  const live: Abs[] = [...full];
+  /** A1 fallback 效果时间轴：已 surface 到的段号（-1 = 尚未 surface）。 */
+  let softSurfaced = -1;
+  const full: Abs[] = liveState ? liveState.full : fullIn;
+  let retVal: Abs = retValIn;
+  const live: Abs[] = liveState ? liveState.live : [...full];
   const iterResultUnknown = (): Abs =>
     joinAbs(genIterResult(unknown, true), genIterResult(unknown, false));
   // Bug 141：async generator——迭代结果经 promise 交付（原生 next() 返
   // promise<iterResult>）
   const deliver = (v: Abs): Abs => (asyncMode ? wrapPromiseAbs(v) : v);
+  /**
+   * A1 步骤 4 真挂起驱动：宿主生成器每次 `next()` 只执行一段（到下个
+   * yield / 返回 / 抛错）。may-throw 效果按**段号**记进 `liveSoft`，显式
+   * 异常按段号记进 `liveThrow`；只有消费推进到该段时才 surface（may-throw
+   * 重记 / 异常同步抛）⇒ 非绑定类副作用的时序与 native 对齐。
+   */
+  let hostGen: Generator | undefined;
+  let liveStarted = false;
+  let liveFinished = false;
+  let liveClosed = false;
+  let liveRanAhead = false;
+  let liveSeg = 0;
+  const liveSoft: MayThrowEffect[][] = [];
+  const liveThrow = new Map<number, Abs>();
+  let liveSurfaced = -1;
+  let livePre: Abs[] | undefined;
+  /** 生成器体函数级早退栈（与 collectGenBody 的 loopExitsAls.run 同口径；
+   * 跨 next() 段持久，`$switch`/`$fork` 抽象 return 臂的值并回终末返回域）。 */
+  const liveExits: Abs[] = [];
+  const liveFinalRet = (rv: Abs): Abs =>
+    liveExits.length > 0 ? liveExits.reduce((a, b) => joinAbs(a, b), rv) : rv;
+  const liveFrame: GenSuspendFrame | undefined =
+    liveState && liveState.hooks
+      ? { hooks: liveState.hooks, timeline: [], enabled: true, lastApplied: 0 }
+      : undefined;
+  const liveActivate = (): void => {
+    if (liveStarted || !liveState) return;
+    liveStarted = true;
+    hostGen = liveState.factory();
+    if (liveFrame) {
+      livePre = liveFrame.hooks.capture();
+      if (genSelf) installGenSuspendFrame(genSelf, liveFrame);
+    }
+  };
+  const liveAdvanceOne = (): void => {
+    if (!liveState || liveFinished) return;
+    liveActivate();
+    const k = liveSeg;
+    pushMayThrowFrame();
+    let soft: MayThrowEffect[] = [];
+    let done = false;
+    let val: unknown;
+    let threw: Abs | undefined;
+    let ctrl: unknown;
+    try {
+      // 每次段执行都必须压帧（无钩子时压 undefined 哨兵）——否则嵌在外层
+      // 静态收集帧里的内层 live 生成器，其 `$genYield` 会把内层挂起点快照
+      // 错记进外层时间轴（与外层 collectGenBody 的哨兵隔离开关同款）。
+      genSuspendStack.push(liveFrame);
+      try {
+        const r = loopExitsAls.run(liveExits, () => hostGen!.next());
+        done = r.done === true;
+        val = r.value;
+      } finally {
+        genSuspendStack.pop();
+      }
+    } catch (e) {
+      if (isNudoReturn(e)) {
+        done = true;
+        val = (e as { absValue?: Abs }).absValue ?? undef();
+      } else if (isNudoBreak(e) || isNudoContinue(e)) {
+        ctrl = e;
+      } else {
+        threw = throwPayloadOf(e);
+      }
+    } finally {
+      soft = popMayThrowFrame(ctrl !== undefined);
+    }
+    if (ctrl !== undefined) throw ctrl;
+    liveSoft[k] = soft;
+    liveSeg = k + 1;
+    if (threw !== undefined) {
+      liveThrow.set(k, threw);
+      liveFinished = true;
+    } else if (done) {
+      liveFinished = true;
+      retVal = liveFinalRet(asAbsVal(val));
+      if (liveFrame) {
+        noteGenSuspendFrameWrite(liveFrame);
+        liveFrame.timeline.push(liveFrame.hooks.capture());
+      }
+    } else {
+      const v = asAbsVal(val);
+      full.push(v);
+      live.push(v);
+    }
+  };
+  const liveSurface = (k: number): Abs | undefined => {
+    if (k <= liveSurfaced) return undefined;
+    liveSurfaced = k;
+    const soft = liveSoft[k];
+    if (soft) for (const e of soft) recordGenEffect(`live:${k}:${effectDedupKey(e)}`, e);
+    return liveThrow.get(k);
+  };
+  const liveRestoreAt = (consumed: number): void => {
+    if (!liveFrame) return;
+    if (consumed <= 0) {
+      if (livePre) liveFrame.hooks.restore(livePre);
+      return;
+    }
+    const snap = liveFrame.timeline[consumed - 1];
+    if (snap) liveFrame.hooks.restore(snap);
+  };
+  /** 元素面提前跑完时的 sound 绑定收束：pre ∪ 各挂起点 ∪ 当前（post）。 */
+  const liveJoinSnapshots = (): void => {
+    if (!liveFrame) return;
+    const snaps: Abs[][] = [];
+    if (livePre) snaps.push(livePre);
+    for (const t of liveFrame.timeline) snaps.push(t);
+    snaps.push(liveFrame.hooks.capture());
+    if (snaps.length === 0) return;
+    const len = snaps[0]!.length;
+    const out: Abs[] = [];
+    for (let i = 0; i < len; i++) {
+      let acc = snaps[0]![i]!;
+      for (let j = 1; j < snaps.length; j++) acc = joinAbs(acc, snaps[j]![i]!);
+      out.push(acc);
+    }
+    liveFrame.hooks.restore(out);
+  };
+  // -------------------------------------------------------------------------
+  // Fork/switch iterator transaction hooks (P0 soundness).
+  //
+  // Eager generators: the yield sequence is immutable, so arm states are
+  // captured cursor snapshots (i/done/poisoned/live/surfacing + suspend env).
+  // Divergent arms merge into a possible-cursor set (NFA) that still returns
+  // exact joins for the immediate next()/value and conservative unknown-length
+  // drains (accessors see iter-transaction opaque mode).
+  //
+  // Live host generators: the hostGen cursor cannot be rewound. An unstarted
+  // baseline can be restored by dropping hostGen/full (a sibling arm starts a
+  // fresh hostGen); an already-started baseline fails closed. Touching a live
+  // generator inside a fork first drains its body with forDrain semantics so
+  // segment values/effects are known (keeps live timeline/env suspension).
+  // -------------------------------------------------------------------------
+  type EagerCursor = {
+    i: number;
+    done: boolean;
+    poisoned: boolean;
+    liveArr: Abs[];
+    softSurfaced: number;
+    lastApplied: number;
+    env: Abs[] | undefined;
+  };
+  type EagerSnap = EagerCursor & { k: "eager" };
+  type EagerOpaqueSnap = {
+    k: "opaque-eager";
+    el: Abs;
+    possible: EagerCursor[];
+    env: Abs[] | undefined;
+  };
+  type GenEagerSnapshot = EagerSnap | EagerOpaqueSnap;
+
+  type LiveCursor = {
+    i: number;
+    done: boolean;
+    poisoned: boolean;
+    fullArr: Abs[];
+    liveArr: Abs[];
+    liveStarted: boolean;
+    liveFinished: boolean;
+    liveClosed: boolean;
+    liveRanAhead: boolean;
+    liveSeg: number;
+    softArr: MayThrowEffect[][];
+    throwArr: Array<[number, Abs]>;
+    surfaced: number;
+    livePre: Abs[] | undefined;
+    exits: Abs[];
+    ret: Abs;
+    lastApplied: number;
+    timeline: Abs[][];
+    env: Abs[] | undefined;
+    hostGen: Generator | undefined;
+  };
+  type LiveSnap = LiveCursor & { k: "live" };
+  type LiveOpaqueSnap = {
+    k: "opaque-live";
+    el: Abs;
+    possible: LiveCursor[];
+    sharedFull: Abs[];
+    sharedSoft: MayThrowEffect[][];
+    sharedThrow: Array<[number, Abs]>;
+    ret: Abs;
+    env: Abs[] | undefined;
+  };
+  type GenLiveSnapshot = LiveSnap | LiveOpaqueSnap;
+  type GenForkSnapshot = GenEagerSnapshot | GenLiveSnapshot;
+  type GenOpaqueState =
+    | { kind: "eager"; el: Abs; possible: EagerCursor[]; env: Abs[] | undefined }
+    | {
+        kind: "live";
+        el: Abs;
+        possible: LiveCursor[];
+        sharedFull: Abs[];
+        sharedSoft: MayThrowEffect[][];
+        sharedThrow: Array<[number, Abs]>;
+        ret: Abs;
+        env: Abs[] | undefined;
+      };
+  let genForkOpaque: GenOpaqueState | undefined;
+  let suppressLiveSync = false;
+  const genForkEffectSeen = new Map<object, Set<string>>();
+  const peekGenOpaque = (): GenOpaqueState | undefined => genForkOpaque;
+
+  const genEnvHooks = (): GenSuspendHooks | undefined => {
+    if (liveState) return liveState.hooks ?? liveFrame?.hooks;
+    return genSelf ? genSuspendFrameOf(genSelf)?.hooks : undefined;
+  };
+  const captureGenEnv = (): Abs[] | undefined => genEnvHooks()?.capture();
+  const restoreGenEnv = (env: Abs[] | undefined): void => {
+    if (env === undefined) return;
+    const hooks = genEnvHooks();
+    if (hooks) hooks.restore(env);
+  };
+  const approxAbsEqual = (a: Abs, b: Abs): boolean => {
+    if (a === b) return true;
+    try {
+      return leqAbs(a, b).ok && leqAbs(b, a).ok;
+    } catch {
+      return false;
+    }
+  };
+  const approxArrayEqual = (a: Abs[] | undefined, b: Abs[] | undefined): boolean => {
+    if (a === b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!approxAbsEqual(a[i]!, b[i]!)) return false;
+    return true;
+  };
+  const envEqual = (a: Abs[] | undefined, b: Abs[] | undefined): boolean =>
+    approxArrayEqual(a, b);
+  const envJoin = (envs: Array<Abs[] | undefined>): Abs[] | undefined => {
+    const defs = envs.filter((e): e is Abs[] => e !== undefined);
+    if (defs.length === 0) return undefined;
+    if (defs.length === 1) return defs[0]!;
+    const len = Math.max(...defs.map((e) => e.length));
+    const out: Abs[] = [];
+    for (let i = 0; i < len; i++) {
+      const vals = defs.map((e) => e[i]).filter((v): v is Abs => v !== undefined);
+      if (vals.length === 0) out.push(unknown);
+      else out.push(vals.length === 1 ? vals[0]! : vals.reduce((x, y) => joinAbs(x, y)));
+    }
+    return out;
+  };
+  const effectDedupKey = (e: MayThrowEffect): string =>
+    `${e.kind}|${e.cause}|${e.recv ?? ""}|${e.name ?? ""}`;
+  const recordGenEffect = (key: string, e: MayThrowEffect): void => {
+    const tokens = activeIterForkTokens();
+    if (tokens.length > 0) {
+      for (const t of tokens) if (genForkEffectSeen.get(t)?.has(key)) return;
+      for (const t of tokens) {
+        let s = genForkEffectSeen.get(t);
+        if (!s) {
+          s = new Set<string>();
+          genForkEffectSeen.set(t, s);
+        }
+        s.add(key);
+      }
+    }
+    recordMayThrow(e);
+  };
+  const throwAbsEffect = (a: Abs): MayThrowEffect => {
+    if (a.shape.k === "brand") return { kind: a.shape.name, cause: "generator deferred throw" };
+    if (a.shape.k === "sum") {
+      const names = a.shape.members
+        .map((m) => (m.shape.k === "brand" ? m.shape.name : "Error"));
+      return { kind: [...new Set(names)].sort().join("|") || "Error", cause: "generator deferred throw" };
+    }
+    return { kind: "Error", cause: "generator deferred throw" };
+  };
+
+  const cloneEagerCursor = (c: EagerCursor): EagerCursor => ({
+    ...c,
+    liveArr: [...c.liveArr],
+    env: c.env,
+  });
+  const eagerCursorEqual = (a: EagerCursor, b: EagerCursor): boolean => {
+    if (
+      a.i !== b.i ||
+      a.done !== b.done ||
+      a.poisoned !== b.poisoned ||
+      a.softSurfaced !== b.softSurfaced ||
+      a.lastApplied !== b.lastApplied
+    ) {
+      return false;
+    }
+    if (a.liveArr.length !== b.liveArr.length) return false;
+    for (let i = 0; i < a.liveArr.length; i++) {
+      if (!approxAbsEqual(a.liveArr[i]!, b.liveArr[i]!)) return false;
+    }
+    return envEqual(a.env, b.env);
+  };
+  const dedupEager = (xs: EagerCursor[]): EagerCursor[] => {
+    const out: EagerCursor[] = [];
+    for (const x of xs) if (!out.some((y) => eagerCursorEqual(x, y))) out.push(x);
+    return out;
+  };
+
+  const cloneLiveCursor = (c: LiveCursor): LiveCursor => ({
+    ...c,
+    fullArr: [...c.fullArr],
+    liveArr: [...c.liveArr],
+    softArr: c.softArr.map((x) => [...x]),
+    throwArr: c.throwArr.map(([k, v]) => [k, v] as [number, Abs]),
+    livePre: c.livePre,
+    exits: [...c.exits],
+    timeline: c.timeline.map((x) => [...x]),
+    env: c.env,
+  });
+  const liveSoftEqual = (a: MayThrowEffect[][], b: MayThrowEffect[][]): boolean => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i] ?? [];
+      const y = b[i] ?? [];
+      if (x.length !== y.length) return false;
+      for (let j = 0; j < x.length; j++) {
+        if (effectDedupKey(x[j]!) !== effectDedupKey(y[j]!)) return false;
+      }
+    }
+    return true;
+  };
+  const liveThrowEqual = (a: Array<[number, Abs]>, b: Array<[number, Abs]>): boolean => {
+    if (a.length !== b.length) return false;
+    const bm = new Map(b);
+    for (const [k, v] of a) {
+      const bv = bm.get(k);
+      if (bv === undefined || !approxAbsEqual(v, bv)) return false;
+    }
+    return true;
+  };
+  const liveCursorEqual = (a: LiveCursor, b: LiveCursor): boolean => {
+    if (
+      a.i !== b.i ||
+      a.done !== b.done ||
+      a.poisoned !== b.poisoned ||
+      a.liveStarted !== b.liveStarted ||
+      a.liveFinished !== b.liveFinished ||
+      a.liveClosed !== b.liveClosed ||
+      a.liveRanAhead !== b.liveRanAhead ||
+      a.liveSeg !== b.liveSeg ||
+      a.surfaced !== b.surfaced ||
+      a.lastApplied !== b.lastApplied
+    ) {
+      return false;
+    }
+    if (!approxArrayEqual(a.fullArr, b.fullArr)) return false;
+    if (!approxArrayEqual(a.liveArr, b.liveArr)) return false;
+    if (!approxAbsEqual(a.ret, b.ret)) return false;
+    if (!liveSoftEqual(a.softArr, b.softArr)) return false;
+    if (!liveThrowEqual(a.throwArr, b.throwArr)) return false;
+    if (a.timeline.length !== b.timeline.length) return false;
+    if (!envEqual(a.env, b.env)) return false;
+    return true;
+  };
+  const dedupLive = (xs: LiveCursor[]): LiveCursor[] => {
+    const out: LiveCursor[] = [];
+    for (const x of xs) if (!out.some((y) => liveCursorEqual(x, y))) out.push(x);
+    return out;
+  };
+
+  const captureEagerCursor = (): EagerCursor => {
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+    if (frame) markGenSuspendFrameIterManaged(frame);
+    return {
+      i: state.i,
+      done: state.done,
+      poisoned: state.poisoned,
+      liveArr: [...live],
+      softSurfaced,
+      lastApplied: frame?.lastApplied ?? 0,
+      env: captureGenEnv(),
+    };
+  };
+  const restoreEagerCursor = (c: EagerCursor): void => {
+    state.i = c.i;
+    state.done = c.done;
+    state.poisoned = c.poisoned;
+    live.length = 0;
+    for (const x of c.liveArr) live.push(x);
+    softSurfaced = c.softSurfaced;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+    if (frame) frame.lastApplied = c.lastApplied;
+  };
+  const captureLiveCursor = (): LiveCursor => {
+    if (liveFrame) markGenSuspendFrameIterManaged(liveFrame);
+    return {
+      i: state.i,
+      done: state.done,
+      poisoned: state.poisoned,
+      fullArr: [...full],
+      liveArr: [...live],
+      liveStarted,
+      liveFinished,
+      liveClosed,
+      liveRanAhead,
+      liveSeg,
+      softArr: liveSoft.map((x) => [...x]),
+      throwArr: [...liveThrow.entries()].map(([k, v]) => [k, v] as [number, Abs]),
+      surfaced: liveSurfaced,
+      livePre: livePre,
+      exits: [...liveExits],
+      ret: retVal,
+      lastApplied: liveFrame?.lastApplied ?? 0,
+      timeline: liveFrame ? liveFrame.timeline.map((x) => [...x]) : [],
+      env: captureGenEnv(),
+      hostGen: hostGen,
+    };
+  };
+  const restoreLiveCursor = (c: LiveCursor): void => {
+    state.i = c.i;
+    state.done = c.done;
+    state.poisoned = c.poisoned;
+    full.length = 0;
+    for (const x of c.fullArr) full.push(x);
+    live.length = 0;
+    for (const x of c.liveArr) live.push(x);
+    liveStarted = c.liveStarted;
+    liveFinished = c.liveFinished;
+    liveClosed = c.liveClosed;
+    liveRanAhead = c.liveRanAhead;
+    liveSeg = c.liveSeg;
+    liveSoft.length = 0;
+    for (const x of c.softArr) liveSoft.push([...x]);
+    liveThrow.clear();
+    for (const [k, v] of c.throwArr) liveThrow.set(k, v);
+    liveSurfaced = c.surfaced;
+    livePre = c.livePre;
+    liveExits.length = 0;
+    for (const x of c.exits) liveExits.push(x);
+    retVal = c.ret;
+    hostGen = c.hostGen;
+    if (liveFrame) {
+      liveFrame.lastApplied = c.lastApplied;
+      liveFrame.timeline.length = 0;
+      for (const t of c.timeline) liveFrame.timeline.push([...t]);
+    }
+  };
+
+  const eagerRemainingDomain = (c: EagerCursor): Abs[] => {
+    if (c.poisoned) return [unknown];
+    const out: Abs[] = [];
+    for (let i = Math.min(c.i, full.length); i < full.length; i++) out.push(full[i]!);
+    return out;
+  };
+
+  /** Pure-ish one-step evaluation of an eager cursor (no closure mutation). */
+  const stepEagerCursor = (
+    c: EagerCursor,
+  ): {
+    result?: Abs;
+    threw?: Abs;
+    next: EagerCursor;
+    envTarget?: number;
+    needsEffectSurface?: boolean;
+  } => {
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+    const withEnvTarget = (
+      next: EagerCursor,
+      targetK: number,
+      cBase: EagerCursor,
+    ): { next: EagerCursor; envTarget?: number } => {
+      if (
+        frame?.enabled &&
+        targetK > cBase.lastApplied &&
+        targetK > 0 &&
+        targetK <= frame.timeline.length
+      ) {
+        return {
+          next: {
+            ...next,
+            lastApplied: targetK,
+            env: frame.timeline[targetK - 1]!,
+          },
+          envTarget: targetK,
+        };
+      }
+      return { next };
+    };
+    if (c.poisoned) {
+      return { result: iterResultUnknown(), next: { ...c, liveArr: [...c.liveArr] } };
+    }
+    if (
+      deferred?.throw !== undefined &&
+      deferred.throwAt !== undefined &&
+      deferred.throwAt < full.length &&
+      c.i >= deferred.throwAt
+    ) {
+      return { threw: deferred.throw, next: { ...c, done: true, liveArr: [...c.liveArr] } };
+    }
+    if (c.done) {
+      return { result: genIterResult(undef(), true), next: { ...c, liveArr: [...c.liveArr] } };
+    }
+    if (c.i >= full.length) {
+      const doneNext: EagerCursor = { ...c, done: true, liveArr: [...c.liveArr] };
+      const we = withEnvTarget(doneNext, full.length + 1, c);
+      if (deferred?.throw !== undefined) {
+        return { threw: deferred.throw, next: we.next };
+      }
+      return { result: genIterResult(retVal, true), next: we.next };
+    }
+    const v = full[c.i]!;
+    const advanced: EagerCursor = {
+      ...c,
+      i: c.i + 1,
+      liveArr: c.liveArr.length > 0 ? c.liveArr.slice(1) : [],
+    };
+    const we = withEnvTarget(advanced, c.i + 1, c);
+    return { result: genIterResult(v, false), next: we.next };
+  };
+
+  const opaqueEagerNext = (): Abs => {
+    const op = genForkOpaque;
+    if (!op || op.kind !== "eager" || op.possible.length === 0) return iterResultUnknown();
+    const results: Abs[] = [];
+    const throws: Abs[] = [];
+    const nextCursors: EagerCursor[] = [];
+    const segments = new Set<number>();
+    let sawSoftNoTimeline = false;
+    for (const c of op.possible) {
+      if (!c.done) {
+        if (deferred?.effectTimeline) {
+          const seg = c.i;
+          if (seg > c.softSurfaced) segments.add(seg);
+        } else if (deferred?.soft.length) {
+          sawSoftNoTimeline = true;
+        }
+      }
+      const out = stepEagerCursor(c);
+      if (out.threw !== undefined) throws.push(out.threw);
+      else if (out.result !== undefined) results.push(out.result);
+      const nc = out.next;
+      if (!c.done && deferred?.effectTimeline && c.i > c.softSurfaced) {
+        nc.softSurfaced = Math.max(nc.softSurfaced, c.i);
+      }
+      nextCursors.push(nc);
+    }
+    op.possible = dedupEager(nextCursors);
+    const joinedEnv = envJoin(op.possible.map((c) => c.env));
+    op.env = joinedEnv;
+    restoreGenEnv(joinedEnv);
+    if (sawSoftNoTimeline) {
+      for (const e of deferred!.soft) recordGenEffect(`soft:${effectDedupKey(e)}`, e);
+    }
+    if (deferred?.effectTimeline) {
+      for (const seg of segments) {
+        const list = deferred.effectTimeline[seg];
+        if (!list) continue;
+        for (const e of list) recordGenEffect(`seg:${seg}:${effectDedupKey(e)}`, e);
+      }
+    }
+    if (throws.length > 0) {
+      const joinedThrow = throws.reduce((a, b) => joinAbs(a, b));
+      if (results.length === 0) {
+        if (asyncMode) return deliver(rejectedPromiseAbs(joinedThrow));
+        throw new NudoThrow(joinedThrow);
+      }
+      recordMayThrow({ ...throwAbsEffect(joinedThrow), cause: "forked generator deferred throw" });
+    }
+    if (results.length === 0) return iterResultUnknown();
+    return results.length === 1 ? results[0]! : results.reduce((a, b) => joinAbs(a, b));
+  };
+
+  const liveCursorFromSnap = (s: LiveSnap | LiveCursor): LiveCursor => {
+    const c = s as LiveCursor;
+    return {
+      i: c.i,
+      done: c.done,
+      poisoned: c.poisoned,
+      fullArr: [...c.fullArr],
+      liveArr: [...c.liveArr],
+      liveStarted: c.liveStarted,
+      liveFinished: c.liveFinished,
+      liveClosed: c.liveClosed,
+      liveRanAhead: c.liveRanAhead,
+      liveSeg: c.liveSeg,
+      softArr: c.softArr.map((x) => [...x]),
+      throwArr: c.throwArr.map(([k, v]) => [k, v] as [number, Abs]),
+      surfaced: c.surfaced,
+      livePre: c.livePre,
+      exits: [...c.exits],
+      ret: c.ret,
+      lastApplied: c.lastApplied,
+      timeline: c.timeline.map((x) => [...x]),
+      env: c.env,
+      hostGen: c.hostGen,
+    };
+  };
+
+  const mergeLiveShared = (
+    cursors: LiveCursor[],
+  ): {
+    sharedFull: Abs[];
+    sharedSoft: MayThrowEffect[][];
+    sharedThrow: Array<[number, Abs]>;
+    ret: Abs;
+  } => {
+    let maxLen = 0;
+    for (const c of cursors) maxLen = Math.max(maxLen, c.fullArr.length);
+    const sharedFull: Abs[] = [];
+    for (let i = 0; i < maxLen; i++) {
+      const vals: Abs[] = [];
+      for (const c of cursors) {
+        const v = c.fullArr[i];
+        if (v !== undefined) vals.push(v);
+      }
+      if (vals.length === 0) sharedFull.push(unknown);
+      else sharedFull.push(vals.length === 1 ? vals[0]! : vals.reduce((a, b) => joinAbs(a, b)));
+    }
+    let maxSoft = 0;
+    for (const c of cursors) maxSoft = Math.max(maxSoft, c.softArr.length);
+    const sharedSoft: MayThrowEffect[][] = [];
+    for (let i = 0; i < maxSoft; i++) {
+      const out: MayThrowEffect[] = [];
+      const seen = new Set<string>();
+      for (const c of cursors) {
+        const list = c.softArr[i];
+        if (!list) continue;
+        for (const e of list) {
+          const k = effectDedupKey(e);
+          if (seen.has(k)) continue;
+          seen.add(k);
+          out.push(e);
+        }
+      }
+      sharedSoft.push(out);
+    }
+    const throws = new Map<number, Abs>();
+    for (const c of cursors) {
+      for (const [k, v] of c.throwArr) {
+        const prev = throws.get(k);
+        throws.set(k, prev === undefined ? v : joinAbs(prev, v));
+      }
+    }
+    const ret = cursors.length ? cursors.map((c) => c.ret).reduce((a, b) => joinAbs(a, b)) : undef();
+    return {
+      sharedFull,
+      sharedSoft,
+      sharedThrow: [...throws.entries()],
+      ret,
+    };
+  };
+
+  const sharedSoftOf = (soft: MayThrowEffect[][], seg: number): MayThrowEffect[] =>
+    soft[seg] ?? [];
+
+  const opaqueLiveNext = (): Abs => {
+    const op = genForkOpaque;
+    if (!op || op.kind !== "live" || op.possible.length === 0) return deliver(iterResultUnknown());
+    const results: Abs[] = [];
+    const throws: Abs[] = [];
+    const nextCursors: LiveCursor[] = [];
+    const effectSegs: Array<{ seg: number; effects: MayThrowEffect[] }> = [];
+    // Per-cursor timelines may be empty for an arm that never ran the body
+    // (baseline/untouched arm); fall back to the observed timeline so segment
+    // suspension env snapshots (outer free writes) are restored consistently.
+    const sharedTimeline =
+      op.possible.find((c) => c.timeline.length > 0)?.timeline ?? liveFrame?.timeline ?? [];
+    const throwMap = new Map(op.sharedThrow);
+    /** Advance a live host-generator cursor one segment (unstarted/unfinished). */
+    const advanceHostCursor = (
+      c: LiveCursor,
+    ): {
+      value?: Abs;
+      done?: boolean;
+      ret?: Abs;
+      threw?: Abs;
+      soft: MayThrowEffect[];
+      next: LiveCursor;
+    } => {
+      let gen = c.hostGen;
+      if (!gen) gen = liveState!.factory();
+      pushMayThrowFrame();
+      let soft: MayThrowEffect[] = [];
+      let done = false;
+      let val: unknown;
+      let threw: Abs | undefined;
+      let ctrl: unknown;
+      try {
+        genSuspendStack.push(liveFrame);
+        try {
+          const r = loopExitsAls.run([...c.exits], () => gen!.next());
+          done = r.done === true;
+          val = r.value;
+        } finally {
+          genSuspendStack.pop();
+        }
+      } catch (e) {
+        if (isNudoReturn(e)) {
+          done = true;
+          val = e.absValue ?? undef();
+        } else if (isNudoBreak(e) || isNudoContinue(e)) {
+          ctrl = e;
+        } else {
+          threw = isNudoThrow(e) ? e.absValue : throwPayloadOf(e);
+        }
+      } finally {
+        soft = popMayThrowFrame(ctrl !== undefined);
+      }
+      if (ctrl !== undefined) throw ctrl;
+      const nextBase: LiveCursor = {
+        ...c,
+        liveStarted: true,
+        hostGen: gen,
+        liveSeg: c.liveSeg + 1,
+        env: captureGenEnv(),
+      };
+      if (threw !== undefined) {
+        return {
+          threw,
+          soft,
+          next: { ...nextBase, done: true, liveFinished: true, liveClosed: true },
+        };
+      }
+      if (done) {
+        const rv = asAbsVal(val);
+        const finalRet = c.exits.length
+          ? c.exits.reduce((a, b) => joinAbs(a, b), rv)
+          : rv;
+        return {
+          done: true,
+          ret: finalRet,
+          soft,
+          next: {
+            ...nextBase,
+            ret: finalRet,
+            done: true,
+            liveFinished: true,
+          },
+        };
+      }
+      const v = asAbsVal(val);
+      return {
+        value: v,
+        done: false,
+        soft,
+        next: {
+          ...nextBase,
+          fullArr: [...c.fullArr, v],
+          liveArr: [...c.liveArr, v],
+          i: c.i + 1,
+        },
+      };
+    };
+    for (const c of op.possible) {
+      const base: LiveCursor = { ...c, liveArr: [...c.liveArr] };
+      if (c.poisoned) {
+        results.push(iterResultUnknown());
+        nextCursors.push(base);
+        continue;
+      }
+      if (!c.liveFinished && (!c.liveStarted || c.hostGen !== undefined)) {
+        const step = advanceHostCursor(c);
+        for (const e of step.soft) recordMayThrow(e);
+        if (step.threw !== undefined) {
+          throws.push(step.threw);
+          nextCursors.push(step.next);
+        } else if (step.done) {
+          results.push(genIterResult(step.ret ?? undef(), true));
+          nextCursors.push(step.next);
+        } else {
+          results.push(genIterResult(step.value ?? unknown, false));
+          nextCursors.push(step.next);
+        }
+        continue;
+      }
+      let seg = c.i;
+      const applyEnv = (nc: LiveCursor, targetIdx: number): LiveCursor => {
+        const snap = c.timeline[targetIdx] ?? sharedTimeline[targetIdx];
+        if (snap) {
+          nc.env = snap;
+          nc.lastApplied = targetIdx + 1;
+        }
+        return nc;
+      };
+      if (!c.done && c.i < op.sharedFull.length) {
+        if (seg > c.surfaced) effectSegs.push({ seg, effects: sharedSoftOf(op.sharedSoft, seg) });
+        const t = throwMap.get(seg);
+        if (t !== undefined) {
+          throws.push(t);
+          nextCursors.push(
+            applyEnv(
+              {
+                ...base,
+                done: true,
+                liveClosed: true,
+                liveFinished: true,
+                surfaced: Math.max(c.surfaced, seg),
+              },
+              seg,
+            ),
+          );
+          continue;
+        }
+        const v = op.sharedFull[seg]!;
+        const advanced: LiveCursor = {
+          ...base,
+          i: seg + 1,
+          liveArr: c.liveArr.length > 0 ? c.liveArr.slice(1) : [],
+          surfaced: Math.max(c.surfaced, seg),
+        };
+        results.push(genIterResult(v, false));
+        nextCursors.push(applyEnv(advanced, seg));
+        continue;
+      }
+      if (c.done) {
+        results.push(genIterResult(undef(), true));
+        nextCursors.push(base);
+        continue;
+      }
+      // Done segment: body drained (liveFinished) or unknown fallback.
+      seg = c.i;
+      if (seg > c.surfaced) effectSegs.push({ seg, effects: sharedSoftOf(op.sharedSoft, seg) });
+      const t = throwMap.get(seg);
+      if (t !== undefined) {
+        throws.push(t);
+        nextCursors.push(
+          {
+            ...base,
+            done: true,
+            liveClosed: true,
+            liveFinished: true,
+            surfaced: Math.max(c.surfaced, seg),
+          },
+        );
+        continue;
+      }
+      if (c.liveFinished || c.i >= op.sharedFull.length) {
+        const doneNext: LiveCursor = {
+          ...base,
+          done: true,
+          surfaced: Math.max(c.surfaced, seg),
+        };
+        const doneTimeline = sharedTimeline.length > 0 ? sharedTimeline : c.timeline;
+        if (doneTimeline.length > 0) doneNext.env = doneTimeline[doneTimeline.length - 1]!;
+        results.push(genIterResult(op.ret, true));
+        nextCursors.push(doneNext);
+      } else {
+        results.push(iterResultUnknown());
+        nextCursors.push(base);
+      }
+    }
+    op.possible = dedupLive(nextCursors);
+    const joinedEnv = envJoin(op.possible.map((c) => c.env));
+    op.env = joinedEnv;
+    restoreGenEnv(joinedEnv);
+    const seenEffects = new Set<string>();
+    for (const { seg, effects } of effectSegs) {
+      for (const e of effects) {
+        const key = `live:${seg}:${effectDedupKey(e)}`;
+        if (seenEffects.has(key)) continue;
+        seenEffects.add(key);
+        recordGenEffect(key, e);
+      }
+    }
+    if (throws.length > 0) {
+      const joinedThrow = throws.reduce((a, b) => joinAbs(a, b));
+      if (results.length === 0) {
+        if (asyncMode) return deliver(rejectedPromiseAbs(joinedThrow));
+        throw new NudoThrow(joinedThrow);
+      }
+      recordMayThrow({ ...throwAbsEffect(joinedThrow), cause: "forked live generator throw" });
+    }
+    if (results.length === 0) return deliver(iterResultUnknown());
+    const res = results.length === 1 ? results[0]! : results.reduce((a, b) => joinAbs(a, b));
+    return deliver(res);
+  };
+
+  const genForkHooks: IterForkHooks = {
+    capture(): unknown {
+      if (liveFrame) markGenSuspendFrameIterManaged(liveFrame);
+      if (liveState) {
+        if (genForkOpaque?.kind === "live") {
+          const snap: LiveOpaqueSnap = {
+            k: "opaque-live",
+            el: genForkOpaque.el,
+            possible: genForkOpaque.possible.map(cloneLiveCursor),
+            sharedFull: [...genForkOpaque.sharedFull],
+            sharedSoft: genForkOpaque.sharedSoft.map((x) => [...x]),
+            sharedThrow: genForkOpaque.sharedThrow.map(([k, v]) => [k, v] as [number, Abs]),
+            ret: genForkOpaque.ret,
+            env: genForkOpaque.env,
+          };
+          return snap;
+        }
+        return { k: "live", ...captureLiveCursor() } satisfies LiveSnap;
+      }
+      if (genForkOpaque?.kind === "eager") {
+        const snap: EagerOpaqueSnap = {
+          k: "opaque-eager",
+          el: genForkOpaque.el,
+          possible: genForkOpaque.possible.map(cloneEagerCursor),
+          env: genForkOpaque.env,
+        };
+        return snap;
+      }
+      return { k: "eager", ...captureEagerCursor() } satisfies EagerSnap;
+    },
+    restore(raw): void {
+      const s = raw as GenForkSnapshot;
+      if (liveState) {
+        if (s.k === "opaque-live") {
+          genForkOpaque = {
+            kind: "live",
+            el: s.el,
+            possible: s.possible.map(cloneLiveCursor),
+            sharedFull: [...s.sharedFull],
+            sharedSoft: s.sharedSoft.map((x) => [...x]),
+            sharedThrow: s.sharedThrow.map(([k, v]) => [k, v] as [number, Abs]),
+            ret: s.ret,
+            env: s.env,
+          };
+          restoreGenEnv(s.env);
+          return;
+        }
+        if (s.k === "live") {
+          genForkOpaque = undefined;
+          restoreLiveCursor(liveCursorFromSnap(s));
+          restoreGenEnv(s.env);
+          return;
+        }
+        // eager snapshot on a live generator shouldn't happen; fail closed
+        genForkOpaque = {
+          kind: "live",
+          el: unknown,
+          possible: [],
+          sharedFull: [],
+          sharedSoft: [],
+          sharedThrow: [],
+          ret: undef(),
+          env: undefined,
+        };
+        return;
+      }
+      if (s.k === "opaque-eager") {
+        genForkOpaque = {
+          kind: "eager",
+          el: s.el,
+          possible: s.possible.map(cloneEagerCursor),
+          env: s.env,
+        };
+        restoreGenEnv(s.env);
+        return;
+      }
+      if (s.k === "eager") {
+        genForkOpaque = undefined;
+        restoreEagerCursor(s);
+        restoreGenEnv(s.env);
+        return;
+      }
+      genForkOpaque = { kind: "eager", el: unknown, possible: [], env: undefined };
+    },
+    equal(aRaw, bRaw): boolean {
+      const a = aRaw as GenForkSnapshot;
+      const b = bRaw as GenForkSnapshot;
+      if (a.k === "opaque-eager" || b.k === "opaque-eager") {
+        if (a.k !== "opaque-eager" || b.k !== "opaque-eager") return false;
+        if (a.el !== b.el || a.possible.length !== b.possible.length) return false;
+        if (!envEqual(a.env, b.env)) return false;
+        return a.possible.every((x, i) => eagerCursorEqual(x, b.possible[i]!));
+      }
+      if (a.k === "opaque-live" || b.k === "opaque-live") {
+        if (a.k !== "opaque-live" || b.k !== "opaque-live") return false;
+        if (
+          a.el !== b.el ||
+          a.possible.length !== b.possible.length ||
+          a.sharedFull.length !== b.sharedFull.length ||
+          !envEqual(a.env, b.env)
+        ) {
+          return false;
+        }
+        if (!a.possible.every((x, i) => liveCursorEqual(x, b.possible[i]!))) return false;
+        for (let i = 0; i < a.sharedFull.length; i++) {
+          if (!approxAbsEqual(a.sharedFull[i]!, b.sharedFull[i]!)) return false;
+        }
+        return true;
+      }
+      if (a.k === "eager" && b.k === "eager") return eagerCursorEqual(a, b);
+      if (a.k === "live" && b.k === "live") return liveCursorEqual(a, b);
+      return false;
+    },
+    canRestore(raw): boolean {
+      const s = raw as GenForkSnapshot;
+      if (liveState && s.k === "live") return !s.liveStarted;
+      return true;
+    },
+    failClosed(): void {
+      if (liveState) {
+        genForkOpaque = {
+          kind: "live",
+          el: unknown,
+          possible: [],
+          sharedFull: [],
+          sharedSoft: [],
+          sharedThrow: [],
+          ret: undef(),
+          env: undefined,
+        };
+      } else {
+        genForkOpaque = { kind: "eager", el: unknown, possible: [], env: undefined };
+      }
+    },
+    opaqueInfo(raw) {
+      const s = raw as GenForkSnapshot;
+      if (s.k === "opaque-eager" || s.k === "opaque-live") {
+        return { diverged: true, el: s.el };
+      }
+      return { diverged: false };
+    },
+    merge(statesRaw): unknown {
+      if (liveFrame) markGenSuspendFrameIterManaged(liveFrame);
+      const eagerFrame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+      if (eagerFrame) markGenSuspendFrameIterManaged(eagerFrame);
+      if (liveState) {
+        const cursors: LiveCursor[] = [];
+        for (const raw of statesRaw) {
+          const s = raw as GenLiveSnapshot;
+          if (s.k === "opaque-live") {
+            for (const p of s.possible) cursors.push(cloneLiveCursor(p));
+          } else if (s.k === "live") {
+            cursors.push(liveCursorFromSnap(s));
+          }
+        }
+        const dedup = dedupLive(cursors);
+        const shared = mergeLiveShared(dedup);
+        let el: Abs;
+        if (dedup.some((c) => c.poisoned) || shared.sharedFull.length === 0) {
+          el = unknown;
+        } else {
+          el = shared.sharedFull.reduce((a, b) => joinAbs(a, b));
+        }
+        // Union surfacing watermark across arms (already-recorded segments
+        // must not be re-surfaced post-join).
+        let maxSurfaced = -1;
+        for (const c of dedup) maxSurfaced = Math.max(maxSurfaced, c.surfaced);
+        for (const c of dedup) c.surfaced = Math.max(c.surfaced, maxSurfaced);
+        const env = envJoin(statesRaw.map((r) => (r as GenLiveSnapshot).env));
+        genForkOpaque = {
+          kind: "live",
+          el,
+          possible: dedup,
+          sharedFull: shared.sharedFull,
+          sharedSoft: shared.sharedSoft,
+          sharedThrow: shared.sharedThrow,
+          ret: shared.ret,
+          env,
+        };
+        restoreGenEnv(env);
+        const snap: LiveOpaqueSnap = {
+          k: "opaque-live",
+          el,
+          possible: dedup.map(cloneLiveCursor),
+          sharedFull: [...shared.sharedFull],
+          sharedSoft: shared.sharedSoft.map((x) => [...x]),
+          sharedThrow: shared.sharedThrow.map(([k, v]) => [k, v] as [number, Abs]),
+          ret: shared.ret,
+          env,
+        };
+        return snap;
+      }
+      const cursors: EagerCursor[] = [];
+      const domains: Abs[] = [];
+      for (const raw of statesRaw) {
+        const s = raw as GenEagerSnapshot;
+        if (s.k === "opaque-eager") {
+          domains.push(s.el);
+          for (const p of s.possible) cursors.push(cloneEagerCursor(p));
+        } else if (s.k === "eager") {
+          cursors.push({
+            i: s.i,
+            done: s.done,
+            poisoned: s.poisoned,
+            liveArr: [...s.liveArr],
+            softSurfaced: s.softSurfaced,
+            lastApplied: s.lastApplied,
+            env: s.env,
+          });
+          domains.push(...eagerRemainingDomain(s));
+        }
+      }
+      const dedup = dedupEager(cursors);
+      let maxSoft = -1;
+      for (const c of dedup) maxSoft = Math.max(maxSoft, c.softSurfaced);
+      for (const c of dedup) c.softSurfaced = Math.max(c.softSurfaced, maxSoft);
+      let el: Abs;
+      if (domains.length === 0) el = unknown;
+      else el = domains.length === 1 ? domains[0]! : domains.reduce((a, b) => joinAbs(a, b));
+      const env = envJoin(statesRaw.map((r) => (r as GenEagerSnapshot).env));
+      genForkOpaque = { kind: "eager", el, possible: dedup, env };
+      restoreGenEnv(env);
+      const snap: EagerOpaqueSnap = {
+        k: "opaque-eager",
+        el,
+        possible: dedup.map(cloneEagerCursor),
+        env,
+      };
+      return snap;
+    },
+  };
+  const genForkHooksReady = (): void => {
+    if (genSelf) registerIterForkState(genSelf, genForkHooks);
+  };
+
+  const liveSyncTarget = (target: Abs): void => {
+    if (suppressLiveSync) return;
+    if (target.shape.k !== "obj") return;
+    noteHeapWrite(target);
+    const arr = $arr([...full]);
+    const as = arr.shape;
+    const els = as.k === "tuple" ? [...as.elements] : as.k === "arr" ? [as.element] : [unknown];
+    const slots = (target.shape as ObjShape).slots;
+    for (let i = 0; i < els.length; i++) {
+      slots[String(i)] = { value: els[i]!, internal: true };
+    }
+    target.conf = arr.conf;
+    target.facets = {
+      ...(target.facets ?? {}),
+      brand: asyncMode ? "AsyncGenerator" : "Generator",
+      genReturn: retVal,
+      genNext: unknown,
+      genElements: [...full],
+    };
+    if (liveFrame) installGenSuspendFrame(target, liveFrame);
+  };
   const next = $fnVal([], (): Abs => {
+    if (liveState) {
+      // A1 步骤 4：live 驱动——按 next() 逐步推进，不触发生成器收集触发器。
+      if (peekGenOpaque()?.kind === "live") return opaqueLiveNext();
+      if (liveClosed || state.done) return deliver(genIterResult(undef(), true));
+      noteIterTouch(genSelf);
+      if (peekGenOpaque()?.kind === "live") return opaqueLiveNext();
+      if (iterForkArmActive() && !liveFinished && !liveStarted) {
+        // Fork arm touching an unstarted live generator: drain the body with
+        // forDrain suspension semantics so the full yield/effect sequence is
+        // known (the arm state snapshot restores the unstarted baseline).
+        suppressLiveSync = true;
+        try {
+          liveState.finalize?.(genSelf!, true);
+        } finally {
+          suppressLiveSync = false;
+        }
+        if (peekGenOpaque()?.kind === "live") return opaqueLiveNext();
+      }
+      while (!liveFinished && full.length <= state.i) liveAdvanceOne();
+      if (state.i < full.length) {
+        const seg = state.i;
+        const t = liveSurface(seg);
+        if (t !== undefined) {
+          state.done = true;
+          liveClosed = true;
+          if (asyncMode) return deliver(rejectedPromiseAbs(t));
+          throw new NudoThrow(t);
+        }
+        const v = full[state.i]!;
+        state.i++;
+        if (live.length > 0) live.shift();
+        if (liveRanAhead) liveRestoreAt(state.i);
+        return deliver(genIterResult(v, false));
+      }
+      state.done = true;
+      const t = liveSurface(state.i);
+      if (t !== undefined) {
+        liveClosed = true;
+        if (asyncMode) return deliver(rejectedPromiseAbs(t));
+        throw new NudoThrow(t);
+      }
+      return deliver(genIterResult(retVal, true));
+    }
     fireOnce();
     // A1 步骤 3：触发发生在「方法值已被取出」之后 ⇒ 本次调用必须转发到
     // 升级后的闭包，否则首调读到空壳序列（undefined）。
@@ -871,13 +2128,38 @@ function makeGenObject(
       ? (genSelf.shape as ObjShape).slots["next"]?.value
       : undefined;
     if (upgraded !== undefined && upgraded !== next) return $call(upgraded, []);
+    noteIterTouch(genSelf);
+    if (peekGenOpaque()?.kind === "eager") return opaqueEagerNext();
     // Bug 34：消费点重放——体内 soft may-throw 重记进当前帧（gate 面），
-    // definite 载荷在 yield 前缀耗尽后抛（首个触达抛点的 next()）
+    // definite 载荷在 yield 前缀耗尽后抛（首个触达抛点的 next()）。
+    // A1 fallback：有按段效果时间轴时只 surface 当前消费段（state.i =
+    // 已交付 yield 数 = 即将执行的段号），不再每次 next 重放全量。
     if (deferred && !state.done) {
-      for (const e of deferred.soft) recordMayThrow(e);
+      if (deferred.effectTimeline) {
+        const seg = state.i;
+        if (seg > softSurfaced) {
+          softSurfaced = seg;
+          const list = deferred.effectTimeline[seg];
+          if (list) for (const e of list) recordGenEffect(`seg:${seg}:${effectDedupKey(e)}`, e);
+        }
+      } else {
+        for (const e of deferred.soft) recordGenEffect(`soft:${effectDedupKey(e)}`, e);
+      }
     }
     // Bug 52：.return/.throw 后续体不可判——不再给出定值
     if (state.poisoned) return deliver(iterResultUnknown());
+    // A1：显式 throw 落在序列中段（throwAt < 已收集 yield 数，如叉臂合并）
+    // 时在到达 throwAt 段的消费点抛出，不越过后面的抽象 yield。
+    if (
+      deferred?.throw !== undefined &&
+      deferred.throwAt !== undefined &&
+      deferred.throwAt < full.length &&
+      state.i >= deferred.throwAt
+    ) {
+      state.done = true;
+      if (!asyncMode) throw new NudoThrow(deferred.throw);
+      return deliver(rejectedPromiseAbs(deferred.throw));
+    }
     if (state.done || state.i >= full.length) {
       if (!state.done) {
         state.done = true;
@@ -1009,7 +2291,7 @@ function makeGenObject(
     if (i <= 0 || state.poisoned) return undefined;
     const list = finals[i - 1];
     if (list === undefined || list.length === 0) return undefined;
-    const frame = genSelf ? genSuspendTables.get(genSelf as object) : undefined;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
     // 无 hooks = 生成器体没有外层自由写（genOuterFreeWriteNames 为空）⇒
     // 不需要快照：finalizer 不可能改外层绑定，任何时刻执行都等价。
     if (frame === undefined) return list;
@@ -1022,15 +2304,63 @@ function makeGenObject(
   };
 
   const ret = $fnVal([], (...args: Abs[]): Abs => {
+    // A1 步骤 4 真挂起：`.return(v)` 不驱动剩余体段（原生体停/关闭）。
+    if (liveState) {
+      const v = args.length > 0 ? args[0]! : undef();
+      if (peekGenOpaque()?.kind === "live") {
+        noteIterTouch(genSelf);
+        const op = peekGenOpaque();
+        if (op?.kind === "live") {
+          for (const c of op.possible) {
+            c.done = true;
+            c.liveFinished = true;
+            c.liveClosed = true;
+            c.i = op.sharedFull.length;
+          }
+        }
+        return deliver(genIterResult(v, true));
+      }
+      noteIterTouch(genSelf);
+      {
+        const op = peekGenOpaque();
+        if (op?.kind === "live") {
+          for (const c of op.possible) {
+            c.done = true;
+            c.liveFinished = true;
+            c.liveClosed = true;
+            c.i = op.sharedFull.length;
+          }
+          return deliver(genIterResult(v, true));
+        }
+      }
+      if (!state.done) {
+        if (liveFrame && liveRanAhead) liveRestoreAt(state.i);
+        live.length = 0;
+        state.i = full.length;
+        liveSurfaced = Math.max(liveSurfaced, liveSeg - 1);
+      }
+      liveClosed = true;
+      liveFinished = true;
+      state.done = true;
+      return deliver(genIterResult(v, true));
+    }
     fireOnce();
     const upgraded = genSelf && genSelf.shape.k === "obj"
       ? (genSelf.shape as ObjShape).slots["return"]?.value
       : undefined;
     if (upgraded !== undefined && upgraded !== ret) return $call(upgraded, args);
+    noteIterTouch(genSelf);
+    const v = args.length > 0 ? args[0]! : undef();
+    {
+      const op = peekGenOpaque();
+      if (op?.kind === "eager") {
+        for (const c of op.possible) c.done = true;
+        return deliver(joinAbs(genIterResult(v, true), iterResultUnknown()));
+      }
+    }
     // A1 步骤 4：**不**推进时间轴。原生 `.return()` 落在未启动的生成器上
     // 时体根本不跑（外层绑定恒为事前值）；引擎已在 fireOnce 跑完体，只能
     // 保留步骤 1 的 join(事前, 事后) 过近似——推进到末尾会产 wrong-exact。
-    const v = args.length > 0 ? args[0]! : undef();
     const ctx = suspendedCtx();
     // Bug 229：挂起点在 yield* 委托内 → .return(v) 先转发给委托迭代器
     // （委托的 return 结果决定外层结局：done:true → 外层完成并取委托值；
@@ -1085,13 +2415,73 @@ function makeGenObject(
     return deliver(finishReturn(v, ctx));
   });
   const thr = $fnVal([], (...args: Abs[]): Abs => {
+    // A1 步骤 4 真挂起：无 catch/finally 包裹 yield（live gating 保证）⇒
+    // 注入异常直接抛出并关闭生成器，续体不执行。
+    if (liveState) {
+      const e = args.length > 0 ? args[0]! : undef();
+      if (peekGenOpaque()?.kind === "live") {
+        noteIterTouch(genSelf);
+        const op = peekGenOpaque();
+        if (op?.kind === "live") {
+          for (const c of op.possible) {
+            c.done = true;
+            c.liveFinished = true;
+            c.liveClosed = true;
+          }
+        }
+        if (asyncMode) return deliver(rejectedPromiseAbs(e));
+        throw new NudoThrow(e);
+      }
+      noteIterTouch(genSelf);
+      {
+        const op = peekGenOpaque();
+        if (op?.kind === "live") {
+          for (const c of op.possible) {
+            c.done = true;
+            c.liveFinished = true;
+            c.liveClosed = true;
+          }
+          if (asyncMode) return deliver(rejectedPromiseAbs(e));
+          throw new NudoThrow(e);
+        }
+      }
+      if (!state.done) {
+        if (liveFrame && liveRanAhead) liveRestoreAt(state.i);
+        live.length = 0;
+        state.i = full.length;
+        liveSurfaced = Math.max(liveSurfaced, liveSeg - 1);
+      }
+      liveClosed = true;
+      liveFinished = true;
+      state.done = true;
+      if (asyncMode) return deliver(rejectedPromiseAbs(e));
+      throw new NudoThrow(e);
+    }
     fireOnce();
     const upgraded = genSelf && genSelf.shape.k === "obj"
       ? (genSelf.shape as ObjShape).slots["throw"]?.value
       : undefined;
     if (upgraded !== undefined && upgraded !== thr) return $call(upgraded, args);
-    // A1 步骤 4：同 .return()——不推进时间轴，保留 join 过近似（见上方注释）
+    noteIterTouch(genSelf);
     const e = args.length > 0 ? args[0]! : undef();
+    {
+      const op = peekGenOpaque();
+      if (op?.kind === "eager") {
+        const anyAbsorb = op.possible.some((c) => {
+          if (c.poisoned || c.done || c.i <= 0) return false;
+          const ctx = ctxs[c.i - 1] ?? 0;
+          return (ctx & YIELD_TRY_CATCH) !== 0;
+        });
+        for (const c of op.possible) c.done = true;
+        if (!anyAbsorb) {
+          if (asyncMode) return deliver(rejectedPromiseAbs(e));
+          throw new NudoThrow(e);
+        }
+        recordMayThrow(throwAbsEffect(e));
+        return deliver(iterResultUnknown());
+      }
+    }
+    // A1 步骤 4：同 .return()——不推进时间轴，保留 join 过近似（见上方注释）
     const ctx = suspendedCtx();
     // ABS-13 A：无 catch 吸收时 finalizer 会执行——在把 state 标 done 前取列表
     const replayThrow =
@@ -1175,6 +2565,7 @@ function makeGenObject(
   const g = abs({ k: "obj", slots }, undefined, undefined, conf);
   // 协议三方法闭包在 g 落地后才能被外部调用 ⇒ 此刻回填触发身份是安全的。
   genSelf = g;
+  genForkHooksReady();
   /**
    * ABS-13：`$forOf` 先 eager 排空元素，循环体 break 时生成器已 done——
    * 按「已消费 i+1 个 yield」把消费指针拨回挂起点，再走 `.return()` 的既有
@@ -1182,17 +2573,73 @@ function makeGenObject(
    * （路径敏感 / 延迟异常 / 无快照）⇒ 返回 undefined，调用方回退 sound 面。
    */
   registerGenReturnAt(g, (k: number, v: Abs): Abs | undefined => {
+    if (liveState) {
+      if (peekGenOpaque()?.kind === "live") {
+        noteIterTouch(g);
+        const op = peekGenOpaque();
+        if (op?.kind === "live") {
+          for (const c of op.possible) {
+            c.done = true;
+            c.liveFinished = true;
+            c.liveClosed = true;
+            c.i = op.sharedFull.length;
+          }
+        }
+        return genIterResult(v, true);
+      }
+      if (liveClosed) return genIterResult(v, true);
+      noteIterTouch(g);
+      {
+        const op = peekGenOpaque();
+        if (op?.kind === "live") {
+          for (const c of op.possible) {
+            c.done = true;
+            c.liveFinished = true;
+            c.liveClosed = true;
+            c.i = op.sharedFull.length;
+          }
+          return genIterResult(v, true);
+        }
+      }
+      if (!liveFinished) {
+        suppressLiveSync = true;
+        try {
+          liveState.finalize?.(g, false);
+        } finally {
+          suppressLiveSync = false;
+        }
+      }
+      const kk = Math.max(0, Math.min(Math.floor(k), full.length));
+      if (liveFrame) liveRestoreAt(kk);
+      liveClosed = true;
+      liveFinished = true;
+      state.done = true;
+      state.i = full.length;
+      live.length = 0;
+      liveSurfaced = Math.max(liveSurfaced, liveSeg - 1);
+      return genIterResult(v, true);
+    }
     fireOnce();
-    const frame = genSuspendTables.get(g as object);
+    const frame = genSuspendFrameOf(g);
     // 无 frame = 体没有外层自由写（genOuterFreeWriteNames 为空）⇒ 不需要
     // 快照即可重放；frame 存在但被 sound 守卫禁用 ⇒ 回退 C。
     if (frame !== undefined && !frame.enabled) return undefined;
+    noteIterTouch(g);
+    {
+      const op = peekGenOpaque();
+      if (op?.kind === "eager") {
+        for (const c of op.possible) c.done = true;
+        return iterResultUnknown();
+      }
+    }
     if (state.poisoned) return iterResultUnknown();
     const kk = Math.max(1, Math.min(Math.floor(k), full.length));
     state.done = false;
     state.i = kk;
     // 终态 → 挂起点的回溯：时间轴是单调前进的，先归零再 apply
     if (frame) {
+      noteHeapWrite(g);
+      noteGenSuspendFrameWrite(frame);
       frame.lastApplied = 0;
       applyGenSuspend(genSelf, kk);
     }
@@ -1248,8 +2695,19 @@ function makeGenObject(
   registerGenElements(g, live);
   registerGenDrain(g, {
     drain: (): Abs[] => {
+      if (peekGenOpaque()) return [];
+      noteIterTouch(genSelf);
+      if (peekGenOpaque()) return [];
       const remaining = [...live];
       live.length = 0;
+      if (liveState) {
+        if (!liveFinished && !liveClosed) {
+          while (!liveFinished) liveAdvanceOne();
+        }
+        state.i = full.length;
+        state.done = true;
+        return remaining;
+      }
       state.i = full.length;
       state.done = true;
       // A1 步骤 4：迭代整体消费 = 体跑到末尾 ⇒ 推进到终态格（同 next 耗尽）
@@ -1260,8 +2718,56 @@ function makeGenObject(
     // 口径：数字下标读可见 yield 值。
     peek: (i: number): Abs | undefined => (i < live.length ? live[i] : undef()),
     peekAll: (): Abs[] => [...live],
-    exact,
+    exact: liveState ? true : exact,
   });
+  if (liveState) {
+    liveState.finalize = (target: Abs, forDrain: boolean): void => {
+      if (peekGenOpaque()?.kind === "live") return;
+      noteIterTouch(target);
+      if (peekGenOpaque()?.kind === "live") return;
+      if (liveClosed) return;
+      const drainMode = forDrain || iterForkArmActive();
+      let ran = false;
+      while (!liveFinished) {
+        liveAdvanceOne();
+        ran = true;
+      }
+      if (ran) {
+        liveRanAhead = true;
+        if (liveFrame) {
+          if (drainMode) {
+            if (!state.done) liveRestoreAt(state.i);
+          } else {
+            liveJoinSnapshots();
+          }
+        }
+      }
+      liveSyncTarget(target);
+    };
+    liveState.replay = (): void => {
+      if (!liveStarted) return;
+      const last = liveSeg - 1;
+      for (let k = liveSurfaced + 1; k <= last; k++) {
+        const t = liveSurface(k);
+        if (t !== undefined) {
+          state.done = true;
+          liveClosed = true;
+          throw new NudoThrow(t);
+        }
+      }
+    };
+    registerGenReplay(g, () => liveState.replay?.());
+  } else if (deferred?.effectTimeline) {
+    const timeline = deferred.effectTimeline;
+    registerGenReplay(g, () => {
+      const last = timeline.length - 1;
+      for (let k = softSurfaced + 1; k <= last; k++) {
+        const list = timeline[k];
+        if (list) for (const e of list) recordGenEffect(`replay:${k}:${effectDedupKey(e)}`, e);
+      }
+      if (last > softSurfaced) softSurfaced = last;
+    });
+  }
   if (deferred) registerGenDeferred(g, deferred);
   // R2b：每次 gen() 调用产出新生成器对象——打新鲜实例标
   return markFreshInstance(g);
@@ -1317,7 +2823,7 @@ function collectGenBody(
   const marker = getGenPathSensitive();
   const prevOverride = getGenJoinOverride();
   setGenJoinOverride(null);
-  currentYieldStack().push(ys);
+  pushYieldCollector(ys);
   // A1 步骤 4：挂起点时间轴帧（仅当转译侧提供了 capture/restore 钩子）
   const frame: GenSuspendFrame | undefined = hooks
     ? { hooks, timeline: [], enabled: true, lastApplied: 0 }
@@ -1328,8 +2834,18 @@ function collectGenBody(
   const delegations: GenDelegation[] = [];
   genDelegationStack.push(delegations);
   pushMayThrowFrame();
+  // A1 fallback 效果时间轴帧（与 genSuspendStack 同款哨兵隔离：无效果帧时
+  // 也压一格，避免嵌套生成器的 yield 把效果记进外层桶）。
+  const effectFrame: GenEffectFrame | undefined = {
+    ys,
+    baselineSoft: softFrameActiveAls.getStore()?.length,
+    buckets: [],
+    forceFirst: false,
+  };
+  genEffectStack.push(effectFrame);
   let retVal: Abs | undefined;
   let thrown: Abs | undefined;
+  let thrownAt: number | undefined;
   let soft: MayThrowEffect[] = [];
   let controlToken: unknown;
   let localExits: Abs[] = [];
@@ -1351,12 +2867,16 @@ function collectGenBody(
     // 控制流 token（fork/循环返回）不是迭代期异常——不得吞
     if (isNudoReturn(e) || isNudoBreak(e) || isNudoContinue(e)) controlToken = e;
     // Bug 34：体内异常不再静默吞掉——延迟到消费点重放（见 makeGenObject）
-    else thrown = throwPayloadOf(e);
+    else {
+      thrown = throwPayloadOf(e);
+      thrownAt = ys.els.length;
+    }
   } finally {
     // token 再抛路径保持丢弃式（旧行为）；正常/延迟异常路径保留帧内
     // soft 效果挂生成器对象（gate 面：消费点重记，见 registerGenDeferred）
     soft = popMayThrowFrame(controlToken !== undefined);
-    currentYieldStack().pop();
+    genEffectStack.pop();
+    popYieldCollector();
     genDelegationStack.pop();
     genSuspendStack.pop();
     if (controlToken !== undefined) throw controlToken;
@@ -1365,19 +2885,53 @@ function collectGenBody(
   // 已折回的外层绑定状态。生成器被 next() 耗尽 / 整体迭代时回放到这一格
   // ⇒ 既不会停在首个挂起点（wrong-exact），也不越过 sound 的 join。
   // 无钩子（frame === undefined）时零开销。
-  if (frame) frame.timeline.push(frame.hooks.capture());
+  if (frame) {
+    noteGenSuspendFrameWrite(frame);
+    frame.timeline.push(frame.hooks.capture());
+  }
   // Bug 99：早退臂并入终末值域（throw/token 路径上已推臂同样算数——
   // 返回路径可能已先于 throw 完成）
   const ret: Abs =
     localExits.length > 0 ? localExits.reduce((a, b) => joinAbs(a, b), retVal ?? undef()) : (retVal ?? undef());
-  const deferred: GenDeferred | undefined =
-    thrown === undefined && soft.length === 0 ? undefined : { throw: thrown, soft };
   // Bug 53：完整收集序列是 next()/侧表的权威数据；$arr(ys.els) 只产形状/conf
   // （>cap widen 成 arr 是类型面合法过近似，不再吞掉元素序列）。
   // Bug 52：fork join / 路径敏感后索引与臂对位不可信——全序列过近似：
   // 任一臂出现过的 try 位并入每个 yield 点（保守，不做定值）。
   const joined = getGenJoinOverride();
   const pathSensitive = joined !== null || getGenPathSensitive() > marker;
+  // A1 fallback 效果时间轴收口：把未 flush 的尾部 soft 归到终段（当前已
+  // 产出 yield 数），路径敏感 / try 内 yield / 帧栈不可判统一保守归首段。
+  const effBuckets = effectFrame ? effectFrame.buckets : [];
+  if (soft.length > 0) {
+    const seg = ys.els.length;
+    let b = effBuckets[seg];
+    if (!b) effBuckets[seg] = b = [];
+    b.push(...soft);
+    soft = [];
+  }
+  const allSoft: MayThrowEffect[] = [];
+  for (const list of effBuckets) if (list) allSoft.push(...list);
+  let effectTimeline: MayThrowEffect[][] | undefined;
+  if (allSoft.length > 0) {
+    // 多臂 fork/switch join（joined !== null）的臂序列是拼接抽象序列，段号
+    // 不可逐路径对齐 ⇒ 保守归首段；yield* 的未知长度 pathSensitive 不在此
+    // 列（委托段号仍线性可对齐）。
+    effectTimeline =
+      joined !== null || effectFrame?.forceFirst
+        ? [allSoft]
+        : effBuckets.map((b) => b ?? []);
+  }
+  const deferred: GenDeferred | undefined =
+    thrown === undefined && allSoft.length === 0
+      ? undefined
+      : {
+          throw: thrown,
+          soft: effectTimeline ? [] : allSoft,
+          ...(effectTimeline ? { effectTimeline } : {}),
+          ...(thrown !== undefined && joined === null && thrownAt !== undefined
+            ? { throwAt: thrownAt }
+            : {}),
+        };
   // A1 步骤 4 sound 守卫：fork 臂序列是 join（不是线性时间轴）、体内延迟
   // 异常 ⇒ 整帧禁用，严格回退到步骤 1 的 join(事前, 事后) 过近似。
   //
@@ -1404,7 +2958,7 @@ function collectGenBody(
     frame.enabled = false;
   }
   const emit = (gen: Abs): { gen: Abs; frame: GenSuspendFrame | undefined } => {
-    if (frame) genSuspendTables.set(gen as object, frame);
+    if (frame) installGenSuspendFrame(gen, frame);
     return { gen, frame };
   };
   let ctxs = ys.ctxs;
@@ -1463,20 +3017,70 @@ function collectGenBody(
  * 实验 E 的「重跑重复副作用」），且 body thunk 捕获活绑定（实验 D）
  * ⇒ 跨函数消费读到的是消费时刻的外层值（§5.3 R3-b 与原生一致）。
  */
-export function $gen(body: () => Abs, asyncMode = false, hooks?: GenSuspendHooks): Abs {
+export function $gen(
+  body: (() => Abs) | (() => Generator),
+  asyncMode = false,
+  hooks?: GenSuspendHooks,
+  live = false,
+): Abs {
+  if (live) {
+    // A1 步骤 4 真挂起：body 是宿主生成器工厂；构造期仍只产空壳，首次
+    // `next()` 起逐段推进（非绑定副作用 / may-throw / throw 按段计时）。
+    const full: Abs[] = [];
+    const liveArr: Abs[] = [];
+    const liveState: GenLiveState = {
+      full,
+      live: liveArr,
+      factory: body as () => Generator,
+      hooks,
+    };
+    const shell = makeGenObject(
+      [],
+      "path",
+      undef(),
+      undefined,
+      full,
+      [],
+      false,
+      asyncMode,
+      [],
+      [],
+      liveState,
+    );
+    registerGenTrigger(shell, (target, forDrain) => {
+      liveState.finalize?.(target, forDrain === true);
+    });
+    notePendingGen(shell);
+    return shell;
+  }
   const shell = makeGenObject([], "path", undef(), undefined, [], [], false, asyncMode, []);
   // 体只跑一次：同一延迟体族经 $copy / snapshotAbs 得到的所有别名共享
   // 这一份结果（协议闭包、live 视图、delayed 异常同源），避免「重跑重复
   // 副作用」（实验 E），也让副本触发时填的是副本自己而不是原对象。
   let cached: Abs | undefined;
-  const ensureFresh = (): Abs => (cached ??= collectGenBody(body, asyncMode, hooks).gen);
+  const ensureFresh = (): Abs => (cached ??= collectGenBody(body as () => Abs, asyncMode, hooks).gen);
   registerGenTrigger(shell, (target) => mergeDeferredBody(target, ensureFresh()));
   notePendingGen(shell);
   return shell;
 }
 
+/**
+ * A1 步骤 4：宿主生成器 live 路径的挂起点助手——在 `yield` 前记录外层
+ * 自由写绑定快照（供 abrupt completion / for-of break 回到挂起点），并原样
+ * 返回被 yield 的值（宿主 `yield` 交付给 `$gen` 驱动）。
+ */
+export function $genYield(v: Abs): Abs {
+  noteGenSuspendPoint();
+  return asAbsVal(v);
+}
+
 /** 把触发后收集到的完整生成器对象合并回构造期空壳（身份不变）。 */
 function mergeDeferredBody(shell: Abs, fresh: Abs): void {
+  noteHeapWrite(shell);
+  // The fresh protocol closure owns the state now reachable through the shell
+  // alias: rebase its fork birth to the shell's (pre-fork) identity and map
+  // the shell to the same record so fork arms snapshot/restore/merge it.
+  adoptIterForkState(shell, fresh);
   const slots = (shell.shape as ObjShape).slots;
   const freshSlots = (fresh.shape as ObjShape).slots;
   // 协议三方法与数字下标元素槽改指向 fresh 的闭包 / 值；自返槽
@@ -1494,8 +3098,11 @@ function mergeDeferredBody(shell: Abs, fresh: Abs): void {
   shell.conf = fresh.conf;
   shell.facets = fresh.facets;
   // A1 步骤 4：挂起点帧随 fresh 一起挂到每个别名（共享同一时间轴）。
-  const frame = genSuspendTables.get(fresh as object);
-  if (frame) genSuspendTables.set(shell as object, frame);
+  const frame = genSuspendFrameOf(fresh);
+  if (frame) {
+    if (iterForkArmActive()) markGenSuspendFrameIterManaged(frame);
+    installGenSuspendFrame(shell, frame);
+  }
   // ABS-13：returnAt 闭包属于 fresh 的状态（shell 的 ret 只是转发壳）——
   // 注册表随协议方法一起迁移，否则 $forOf 拿到 shell 的空体 returnAt ⇒
   // 恢复快照后又被 fresh 的「已 done」结局覆盖（f5b 曾退化为 false）。
@@ -1516,6 +3123,8 @@ export function $yield(
   const yieldStack = currentYieldStack();
   const top = yieldStack[yieldStack.length - 1];
   if (top) {
+    // A1 fallback 效果时间轴：该挂起点之前记录的 soft may-throw 归到本段
+    noteGenEffectBoundary();
     top.els.push(v);
     top.ctxs.push(tryCtx);
     top.finals.push(finals);
@@ -1544,6 +3153,9 @@ export function $yieldStar(
   const yieldStack = currentYieldStack();
   const top = yieldStack[yieldStack.length - 1];
   if (top) {
+    // A1 fallback 效果时间轴：委托操作数 / GetIterator 的 soft may-throw
+    // 发生在本次委托的首个挂起段（消费下一 yield 时 surface）。
+    noteGenEffectBoundary();
     // Bug 229：记入本帧委托表（.return(v) 转发用）——起始下标 = 委托元素在
     // 收集序列里的起点；并出元素一并记下（fork 合并致下标漂移时校验失败
     // → 不转发，保守不猜）。

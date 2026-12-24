@@ -138,6 +138,21 @@ describe("NodeNext 声明相对说明符的改写", () => {
     expect(resolveModuleFile("./lib.js", join(dir, "use.ts"))).toBe(join(dir, "lib.d.ts"));
   });
 
+  it(".ts 引用方 + lib.js 与 lib.d.ts 并存：./lib.js 解析到可执行 lib.js（声明文件不作为运行时入口）", () => {
+    const dir = tmpProject("nudo-nodenext-js-and-dts-", {
+      "lib.js": `export function add(a, b) { return a + b; }\n`,
+      "lib.d.ts": `export declare function add(a: number, b: number): number;\n`,
+      "use.ts": `import { add } from "./lib.js";\nexport function go() { return add(1, 2); }\n`,
+    });
+    const libJs = join(dir, "lib.js");
+    expect(resolveModuleFile("./lib.js", join(dir, "use.ts"))).toBe(libJs);
+    const main = join(dir, "use.ts");
+    const src = `import { add } from "./lib.js";\nexport function go() { return add(1, 2); }\n`;
+    const { modules, issues } = evalAbsModuleGraph(src, main);
+    expect(issues.filter((i) => i.kind === "missing")).toEqual([]);
+    expect(modules["./lib.js"]).toBeDefined();
+  });
+
   it("真实存在的 lib.js 仍是候选（改写 miss 后回落原说明符）", () => {
     const dir = tmpProject("nudo-nodenext-js-", {
       "lib.js": `export function add(a, b) { return a + b; }\n`,

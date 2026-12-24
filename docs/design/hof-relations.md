@@ -21,7 +21,7 @@ function processItems(items, transform, filter) {
 // 无关系时：transform/filter 入口无 impl → unknown
 ```
 
-**明确不做**：用户可写 `<T,U>` / 条件类型 / `infer`；完整 HM；第二套类型系统；破坏 `Abs = shape × term × pred × conf` 单轨；跨文件自动归纳；形参别名提升；async 回调与 sort 比较器专门建模。
+**HOF 关系 Abs 本身明确不做**：用户可写 `<T,U>` / 条件类型 / `infer`；完整 HM；第二套类型系统；破坏 `Abs = shape × term × pred × conf` 单轨；跨文件自动归纳；形参别名提升；async 回调与 sort 比较器专门建模。用户侧契约表达力（JS-native 类型级组合）属于 P1 路线图，见 [ADR 0002](./adr-0002-contract-first-package-ecosystem.md)，不改变本节的 HOF 关系边界。
 
 ### fnRels 核心思想
 

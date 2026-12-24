@@ -45,6 +45,7 @@ export {
   isNoInfoAbs,
   isOptionalParamSlot,
   isWidenableLiteralAbs,
+  normalizeProjectionTupleHoles,
   optionalContractParamRenderAbs,
   optionalSlotPrototypeCollision,
   optionalSlotValueAbs,

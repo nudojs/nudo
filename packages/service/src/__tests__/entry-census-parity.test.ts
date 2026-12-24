@@ -131,7 +131,7 @@ export default { dm(): number { return 1; } };
 const late = { lm(): number { return 9; } };
 export { late as local2 };`,
     // 入口表按名唯一 ⇒ 第二个 lm（late 的成员）不再重复出现
-    names: ["m", "f", "g", "str", "7", "other", "extra", "lm", "dm"],
+    names: ["m", "f", "g", "acc", "str", "7", "other", "extra", "lm", "dm"],
   },
   {
     title: "与模块级绑定同名的对象成员键",
@@ -173,7 +173,7 @@ module.exports = { m() {}, f: function () {}, g: () => 1, n: 1, get acc() {}, "s
 module.exports = class {};`,
     // greet 的右值是模块级函数声明 ⇒ 按声明形态投影（与 check 入口面同源）；
     // cond 的右值是函数值 ⇒ 投影
-    names: ["boom", "greet", "fn", "arrow", "slot", "cond", "m", "f", "g", "s"],
+    names: ["boom", "greet", "fn", "arrow", "slot", "cond", "m", "f", "g", "acc", "s"],
   },
   {
     title: "CJS 命名类 / 类槽",

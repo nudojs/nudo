@@ -143,7 +143,7 @@ const key = buildKey("docs", "readme");
 
 结果在进程内与**磁盘**缓存（HarvestJson，`~/.cache/nudo/deps` / `NUDO_DEPS_CACHE_DIR`）——成功与终态结果，键：包根 + dts 内容哈希 + 预算。`disabled`（`NUDO_HARVEST_NODE=off`）不进缓存。`@types/node` 在 watch/测试中变更后应调用 `clearNodeHarvestCache()`。harvest 未命中/失败时**降级为手写 `@nudojs/env` node 面**（`degraded: true`）。**手写 `@nudojs/env` 在重叠模块键 / 导出名上 wins**——分析路径经 `@nudojs/service` 的 `mergeHarvestUnderEnv` 注入（harvest 只补缺失槽）。**不要**把 harvest 产物当作类型系统真相源。
 
-覆盖基线（resolved / unknown / mock-required）由 `pnpm run coverage:env` 生成到 `docs/reports/env-coverage-baseline.{json,md}`。解析率**不是**完备性承诺。
+覆盖基线（resolved / unknown / mock-required）由 `pnpm run coverage:env` 生成到 `tmp/reports/env-coverage-baseline.{json,md}`。解析率**不是**完备性承诺。
 
 ## Mock 边界（诚实清单）
 
@@ -152,7 +152,7 @@ const key = buildKey("docs", "readme");
 - Native bindings（`child_process.spawn`、原生 addon）—— env 可有签名，无副作用模拟
 - 动态 `require` / 计算模块图（字面量 / 常量折叠子集已解析；其余诚实 `unknown`）
 - 流机器回调（Node Transform 运行时驱动的内部回调）
-- browser/node 双入口变体——调用点记录不跨文件注入
+- browser/node 双入口变体——调用点记录不跨文件注入；为入口宿主全局加 `/// @nudo:env web` / `/// @nudo:env node`（或项目 `nudo.env`）
 - **无调用现场**的函数—— `entry@` 兜底是诚实结果，参数是**无约束的 `any`**；该面上的 entry may-throw 仍是 L2（`nudo:entry-may-throw`），不是免检通行证
 
 另见[语言语义 — mock 边界](../concepts/semantics.md#mock-边界仍建议)。

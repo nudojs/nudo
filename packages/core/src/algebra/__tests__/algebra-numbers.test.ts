@@ -2168,8 +2168,10 @@ describe("负控制：兄弟路径与同步/async 声明不得回归", () => {
   {
     const src = `export function* g(){ yield 1; }`;
     const js = transpileSource(src, { source: src });
-    expect(js).toContain("$yield(");
-    expect(js).not.toContain("(yield ");
+    // A1 步骤 4 真挂起：同步生成器体走宿主生成器（裸 `yield $genYield(...)`）
+    expect(js).toContain("$genYield(");
+    expect(js).toContain("(yield ");
+    expect(js).not.toContain("$await(");
   }
   {
     const src = `export async function h(){ await Promise.resolve(1); return 2; }`;

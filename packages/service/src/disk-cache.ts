@@ -18,10 +18,11 @@ import {
   readFileSync,
   existsSync,
   rmSync,
+  promises as fsp,
 } from "node:fs";
 import { join, dirname, relative, sep, isAbsolute } from "node:path";
-import { getCapabilityMode, stablePathKey } from "@nudojs/core/internal";
-import { writeFileAtomic } from "./write-atomic.ts";
+import { getCapabilityMode, memoizeDepFingerprintEpoch, stablePathKey } from "@nudojs/core/internal";
+import { writeFileAtomic, writeFileAtomicAsync } from "./write-atomic.ts";
 import {
   diskCacheRoot,
   diskCacheSignState,
@@ -31,6 +32,32 @@ import {
 
 /** 分析 ABI：语义变更时抬版本，整层 miss（含缓存键维度扩展） */
 function readServiceVersion(): string {
+  // Resolve through the service package entry first: when service sources are
+  // bundled into another package (e.g. the nudojs CLI), import.meta.url points
+  // at the host bundle, so relative package.json probes miss and ABI would
+  // collapse to `+0`. Resolving @nudojs/service locates the real package.json.
+  try {
+    const require = createRequire(import.meta.url);
+    const entry = require.resolve("@nudojs/service");
+    let dir = dirname(entry);
+    for (let i = 0; i < 6; i++) {
+      const pkgPath = join(dir, "package.json");
+      try {
+        const pkg = JSON.parse(readFileSync(pkgPath, "utf-8")) as {
+          name?: string;
+          version?: string;
+        };
+        if (pkg?.name === "@nudojs/service" && pkg.version) return pkg.version;
+      } catch {
+        /* keep walking */
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    /* fall through to relative probes (source / direct service layouts) */
+  }
   try {
     const require = createRequire(import.meta.url);
     // dist/ 与 src/ 两种布局都能解析到 package.json
@@ -51,9 +78,10 @@ function readServiceVersion(): string {
 
 /**
  * 带包版本：升级 @nudojs/* 后旧 CheckJson 不得继续命中。
- * 语义大改仍可手工再抬 major（`nudo-check-cache-v3`）。
+ * 语义大改仍可手工再抬 major（`nudo-check-cache-v4`）。
  */
-export const ANALYSIS_ABI = `nudo-check-cache-v3+${readServiceVersion()}`;
+export const ANALYSIS_ABI = `nudo-check-cache-v4+${readServiceVersion()}`;
+const ABI_JSON = JSON.stringify(ANALYSIS_ABI);
 
 export type DiskCacheOptions = {
   /** 缓存根目录；undefined = 禁用 */
@@ -72,6 +100,15 @@ export type DiskCacheOptions = {
 
 export function sha256Hex(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+/** Epoch-scoped content digest: same path+content in one read-only batch hashes once. */
+function memoizedContentSha(key: string, content: string): string {
+  const cached = memoizeDepFingerprintEpoch(
+    `disk-cache-content-sha:${key}`,
+    () => ({ content, sha: sha256Hex(content) }),
+  );
+  return cached.content === content ? cached.sha : sha256Hex(content);
 }
 
 // ─── 条目签名（B3 信任面） ─────────────────────────────────────────────
@@ -116,7 +153,9 @@ function sigEquals(a: string, b: string): boolean {
 
 /** 路径段归一为 `/`（仅键构造；不触盘） */
 function toPosix(p: string): string {
-  return p.split(sep).join("/");
+  // On POSIX `split("/").join("/")` is the identity for every string; skip the
+  // two allocations on the hot path.
+  return sep === "/" ? p : p.split(sep).join("/");
 }
 
 /**
@@ -206,17 +245,54 @@ function pnpmStoreLogicalPath(posixPath: string): string | undefined {
  *
  * 入参先过 `stablePathKey`：`/c:/x` 与 `c:/x` 同键段（FIX-RESIDUAL-4）。
  */
-export function relativizePath(p: string, root?: string): string {
-  const key = stablePathKey(p);
+/** Fast common case on POSIX: already-normalized absolute root/key. */
+function fastRelativeInsideRoot(
+  rootKey: string,
+  key: string,
+): { inside: true; rel: string } | { inside: false } | undefined {
+  if (process.platform === "win32") return undefined;
+  if (!rootKey.startsWith("/") || !key.startsWith("/")) return undefined;
+  if (rootKey.length > 1 && rootKey.endsWith("/")) return undefined;
+  if (key.length > 1 && key.endsWith("/")) return undefined;
+  if (
+    key.includes("/../") || key.endsWith("/..") || key.includes("/./") ||
+    rootKey.includes("/../") || rootKey.endsWith("/..") || rootKey.includes("/./")
+  ) {
+    return undefined;
+  }
+  if (rootKey === "/") return { inside: true, rel: key.slice(1) };
+  if (key === rootKey) return { inside: true, rel: "" };
+  if (key.startsWith(`${rootKey}/`)) {
+    return { inside: true, rel: key.slice(rootKey.length + 1) };
+  }
+  return { inside: false };
+}
+
+function relativizePathDetailed(
+  key: string,
+  rootKey: string | undefined,
+): { rel: string; insideRoot: boolean } {
   const norm = toPosix(key);
-  if (root) {
-    const r = toPosix(relative(stablePathKey(root), key));
-    if (!r.startsWith("..") && !isAbsolute(r)) return r;
+  if (rootKey !== undefined) {
+    const fast = fastRelativeInsideRoot(rootKey, key);
+    if (fast !== undefined) {
+      if (fast.inside) return { rel: fast.rel, insideRoot: true };
+    } else {
+      const r = toPosix(relative(rootKey, key));
+      if (!r.startsWith("..") && !isAbsolute(r)) return { rel: r, insideRoot: true };
+    }
   }
   const logical =
     nodeModulesLogicalPath(norm) ?? monorepoLogicalPath(norm) ?? pnpmStoreLogicalPath(norm);
-  if (logical) return logical;
-  return `ext:${createHash("sha256").update(norm).digest("hex").slice(0, 16)}`;
+  if (logical) return { rel: logical, insideRoot: false };
+  return {
+    rel: `ext:${createHash("sha256").update(norm).digest("hex").slice(0, 16)}`,
+    insideRoot: false,
+  };
+}
+
+export function relativizePath(p: string, root?: string): string {
+  return relativizePathDetailed(stablePathKey(p), root ? stablePathKey(root) : undefined).rel;
 }
 
 /**
@@ -230,15 +306,26 @@ export function sanitizeCacheNamespace(ns: string): string {
 export class DiskCache {
   private readonly root: string | undefined;
   private readonly ns: string;
+  private readonly baseDir: string | undefined;
+  private readonly shardDirs = new Map<string, string>();
   /** 派生 HMAC 密钥材料；undefined = 未签名模式（旧未签名行为原样） */
   private readonly keyMat: Buffer | undefined;
+  /**
+   * Whether this namespace directory already existed when the cache handle was
+   * opened. A batch that starts with no namespace directory cannot possibly have
+   * any entries to read (writes during the same batch only create entries for
+   * keys computed by this batch), so callers may skip cold lookup syscalls.
+   */
+  readonly hadNamespaceAtOpen: boolean;
   enabled = false;
 
   constructor(opts: DiskCacheOptions) {
     this.root = opts.root;
     this.ns = sanitizeCacheNamespace(opts.namespace);
     this.enabled = !!opts.root;
+    this.baseDir = opts.root !== undefined ? join(opts.root, this.ns) : undefined;
     this.keyMat = opts.signKey !== undefined ? deriveSignKeyMat(opts.signKey) : undefined;
+    this.hadNamespaceAtOpen = this.baseDir !== undefined && existsSync(this.baseDir);
   }
 
   /**
@@ -254,14 +341,19 @@ export class DiskCache {
     if (!/^[a-f0-9]{16,128}$/i.test(key)) {
       throw new Error("DiskCache key must be a hex digest");
     }
-    return join(this.root!, this.ns, key.slice(0, 2), `${key}.json`);
+    const shard = key.slice(0, 2);
+    let dir = this.shardDirs.get(shard);
+    if (dir === undefined) {
+      dir = join(this.baseDir!, shard);
+      this.shardDirs.set(shard, dir);
+    }
+    return `${dir}${sep}${key}.json`;
   }
 
   get<T>(key: string): T | undefined {
     if (!this.enabled || !this.root) return undefined;
     try {
       const p = this.pathFor(this.storageKey(key));
-      if (!existsSync(p)) return undefined;
       const raw = readFileSync(p, "utf8");
       const parsed = JSON.parse(raw) as { abi?: string; value?: T; sig?: unknown };
       if (parsed?.abi !== ANALYSIS_ABI) return undefined;
@@ -281,27 +373,55 @@ export class DiskCache {
     }
   }
 
+  private encodePayload(key: string, value: unknown): string {
+    const valueJson = JSON.stringify(value);
+    if (valueJson === undefined) return JSON.stringify({ abi: ANALYSIS_ABI, value });
+    if (this.keyMat !== undefined) {
+      const sig = entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson);
+      return `{"abi":${ABI_JSON},"value":${valueJson},"sig":${JSON.stringify(sig)}}`;
+    }
+    return `{"abi":${ABI_JSON},"value":${valueJson}}`;
+  }
+
   set(key: string, value: unknown): void {
     if (!this.enabled || !this.root) return;
     try {
       const p = this.pathFor(this.storageKey(key));
-      mkdirSync(dirname(p), { recursive: true });
       // 同目录 temp + rename 原子写（writeFileAtomic）：崩溃/磁盘满时缓存
       // 条目不会变成半截 JSON；孤儿 tmp 由其内部清理后 rethrow。
       // 签名覆盖 `abi\0key\0JSON(value)`——对象内嵌序列化与独立序列化同串，
       // 且绑定条目键（Bug 1）：跨键复制的条目在别的键下验签必失败。
-      if (this.keyMat !== undefined) {
-        const valueJson = JSON.stringify(value);
-        writeFileAtomic(
-          p,
-          JSON.stringify({
-            abi: ANALYSIS_ABI,
-            value,
-            sig: entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson),
-          }),
-        );
-      } else {
-        writeFileAtomic(p, JSON.stringify({ abi: ANALYSIS_ABI, value }));
+      const payload = this.encodePayload(key, value);
+      try {
+        writeFileAtomic(p, payload);
+      } catch (err) {
+        // Fast path: parent bucket already exists. Create it only on ENOENT
+        // (first write into a shard) so a 2000-file cold run does not issue
+        // thousands of redundant recursive mkdir syscalls.
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        mkdirSync(dirname(p), { recursive: true });
+        writeFileAtomic(p, payload);
+      }
+    } catch {
+      // fail-open：写失败不影响分析
+    }
+  }
+
+  /**
+   * Async twin of {@link set} for batched CLI cache writes. Same ABI / signing
+   * payload and atomic rename semantics; failures stay fail-open.
+   */
+  async setAsync(key: string, value: unknown): Promise<void> {
+    if (!this.enabled || !this.root) return;
+    try {
+      const p = this.pathFor(this.storageKey(key));
+      const payload = this.encodePayload(key, value);
+      try {
+        await writeFileAtomicAsync(p, payload);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+        await fsp.mkdir(dirname(p), { recursive: true });
+        await writeFileAtomicAsync(p, payload);
       }
     } catch {
       // fail-open：写失败不影响分析
@@ -343,7 +463,13 @@ export function openDiskCache(opts: {
   /** 密钥 env（默认 process.env；测试可注入） */
   env?: NodeJS.ProcessEnv;
 }): DiskCache {
-  const sign = diskCacheSignState(opts.config, opts.env);
+  const env = opts.env ?? process.env;
+  // Isolated check children strip cache/signing secrets by design and run
+  // with caches disabled; do not fail on a project's sign setting there.
+  if (env.NUDO_ISOLATED_CHILD === "1") {
+    return new DiskCache({ root: undefined, namespace: opts.namespace });
+  }
+  const sign = diskCacheSignState(opts.config, env);
   if (sign.kind === "error") throw new DiskCacheSignError(sign.message);
   return new DiskCache({
     root: diskCacheRoot(opts.config, opts.projectDir),
@@ -371,28 +497,35 @@ export function openDiskCache(opts: {
  * 污染（命中另一份 checkout 的报告，`file` 字段还指向那边的文件）。因此入口
  * 文件带根指纹前缀（`p:<sha(root)>`）。
  */
+/** Cache project-root identity prefixes; bounded so long-lived sessions stay small. */
+const rootIdentityCache = new Map<string, string>();
+
 function cachePathIdentity(
   p: string,
   root: string | undefined,
   content?: string | null,
   withProjectIdentity = false,
+  rootKey: string | undefined = root ? stablePathKey(root) : undefined,
 ): string {
-  const rel = relativizePath(p, root);
+  const { rel, insideRoot } = relativizePathDetailed(stablePathKey(p), rootKey);
   // cnt: 只对依赖段生效（依赖不进 file 字段，disk-cache.test.ts:472 钉住）。
   // 入口文件相对化失败 ⇒ 保留 ext: 路径身份，绝不与内容指纹混同（Bug 2）。
   if (!withProjectIdentity && rel.startsWith("ext:") && content != null) {
     return `cnt:${sha256Hex(content).slice(0, 16)}`;
   }
-  if (withProjectIdentity && root && !rel.startsWith("ext:") && isInsideRoot(p, root)) {
-    return `p:${sha256Hex(stablePathKey(root)).slice(0, 16)}/${rel}`;
+  if (withProjectIdentity && root && rootKey !== undefined && !rel.startsWith("ext:") && insideRoot) {
+    const hit = rootIdentityCache.get(rootKey);
+    const id = hit ?? sha256Hex(rootKey).slice(0, 16);
+    if (hit === undefined) {
+      if (rootIdentityCache.size >= 256) {
+        const oldest = rootIdentityCache.keys().next().value;
+        if (oldest !== undefined) rootIdentityCache.delete(oldest);
+      }
+      rootIdentityCache.set(rootKey, id);
+    }
+    return `p:${id}/${rel}`;
   }
   return rel;
-}
-
-/** p 是否落在 root 内（树内相对化的判据，与 relativizePath 的第一段同口径）。 */
-function isInsideRoot(p: string, root: string): boolean {
-  const r = toPosix(relative(stablePathKey(root), stablePathKey(p)));
-  return !r.startsWith("..") && !isAbsolute(r);
 }
 
 /**
@@ -407,7 +540,11 @@ export function checkCacheKey(
   opts: {
     autoBind: boolean;
     projectDir?: string;
+    /** Optional precomputed raw-source sha256 (CLI reuses it for the locator key). */
+    sourceSha256?: string;
     sidecarContent?: string | null;
+    /** Optional precomputed raw-sidecar sha256 (shared with the locator key). */
+    sidecarSha256?: string;
     depContents?: Array<{ path: string; content: string | null }>;
     /** package.json#nudo.env 等项目维（named env 不在 path-dep 指纹里） */
     projectEnvNames?: string[];
@@ -423,12 +560,16 @@ export function checkCacheKey(
     };
   },
 ): string {
-  const rel = cachePathIdentity(filePath, opts.projectDir, source, true);
-  const sidecarSha = opts.sidecarContent != null ? sha256Hex(opts.sidecarContent) : "nosidecar";
+  const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
+  const rel = cachePathIdentity(filePath, opts.projectDir, source, true, rootKey);
+  const sidecarSha =
+    opts.sidecarContent != null
+      ? (opts.sidecarSha256 ?? memoizedContentSha(`sidecar:${filePath}`, opts.sidecarContent))
+      : "nosidecar";
   const depSeg = (opts.depContents ?? [])
     .map(
       (d) =>
-        `${cachePathIdentity(d.path, opts.projectDir, d.content)}\0${d.content != null ? sha256Hex(d.content) : "miss"}`,
+        `${cachePathIdentity(d.path, opts.projectDir, d.content, false, rootKey)}\0${d.content != null ? memoizedContentSha(d.path, d.content) : "miss"}`,
     )
     .join("\n");
   const envSeg = (opts.projectEnvNames ?? []).length > 0
@@ -465,12 +606,207 @@ export function checkCacheKey(
       ANALYSIS_ABI,
       rel,
       opts.autoBind ? "ab1" : "ab0",
-      sha256Hex(source),
+      opts.sourceSha256 ?? sha256Hex(source),
       sidecarSha,
       depSeg,
       envSeg,
       cfgSeg,
       capsSeg,
+    ].join("\0"),
+  );
+}
+
+/**
+ * `nudo test` 报告键（L1，design-persistent-cache）：test 面复用 check 键的
+ * 输入维度（相对路径/源码/侧车/依赖/env/analysis 配置/能力档）并追加
+ * `--both-paths` 选择维度（`true` 或排序后的函数名集；不同选择会合成不同
+ * 见证集）。`test` 的分析固定走 `caseMode="all"`，不随 `nudo.analysis.mode`
+ * 改变 case 观察面；配置 mode 仍随 check 键维度保留（防未来口径变化串味）。
+ */
+export function testCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+    alsoSynthesizeCases?: boolean | readonly string[];
+  },
+): string {
+  const also =
+    opts.alsoSynthesizeCases === true
+      ? "all"
+      : Array.isArray(opts.alsoSynthesizeCases)
+        ? [...new Set(opts.alsoSynthesizeCases)].sort().join(",")
+        : "none";
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  return sha256Hex(
+    [ANALYSIS_ABI, "test", base, also, opts.analysisCfg?.diagnostics ?? "-"].join("\0"),
+  );
+}
+
+/**
+ * `nudo health` 报告键（L1，design-persistent-cache）：与 test 同款输入维度
+ * （health 固定用 `caseMode="none"` 的无约束分析面；domain 段隔离其他命令），
+ * 另把 `diagnostics` tier 独立哈希（与内存 analysis cache 同维度）。
+ * `--from` 注入外部调用记录时调用方不走缓存。
+ */
+export function healthCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+  },
+): string {
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  return sha256Hex(
+    [ANALYSIS_ABI, "health", base, opts.analysisCfg?.diagnostics ?? "-"].join("\0"),
+  );
+}
+
+/**
+ * `nudo contract --emit` 直写分支键（L1，design-persistent-cache）：输入维度
+ * 同 check/health（源码/侧车/依赖/env/analysis 配置/能力档），另绑定
+ * `mode`/`all`/有序 `fnNames` 与 cwd（结果 diff 头部相对 cwd 渲染）。
+ * `--from` / 缓冲源 / 自定义 loader 调用方禁用缓存。
+ */
+export function contractEmitCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+    mode: "add" | "update";
+    all?: boolean;
+    fnNames?: readonly string[];
+  },
+): string {
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  return sha256Hex(
+    [
+      ANALYSIS_ABI,
+      "contract-emit",
+      base,
+      opts.analysisCfg?.diagnostics ?? "-",
+      opts.mode,
+      opts.all === true ? "all" : "notall",
+      JSON.stringify(opts.fnNames ?? []),
+      sha256Hex(stablePathKey(process.cwd())),
+    ].join("\0"),
+  );
+}
+
+/**
+ * `nudo export` 整条投影链磁盘键（L1，design-persistent-cache）：输入维度同
+ * check/health（源码/侧车/依赖/env/analysis 配置/能力档）并追加 `diagnostics`
+ * 档、导出格式与投影选项；`.d.ts` 通道另绑定权威请求、闸门开关与闸门运行时
+ * 环境指纹（TypeScript 版本 / 最近 tsconfig / 声明口径）。输出目录、`--json`
+ * 只影响渲染，不进入键（命中轮按当前调用形态重放）。
+ */
+export function exportCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarContent?: string | null;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    analysisCfg?: {
+      mode?: string;
+      evalMissingSlot?: string;
+      callSiteBudget?: number;
+      maxForks?: number;
+      diagnostics?: string;
+    };
+    format: string;
+    includeReturn?: boolean;
+    dialect?: string;
+    brandRegistry?: string;
+    dtsAuthority?: string;
+    dtsGate?: boolean;
+    dtsGateEnv?: string;
+  },
+): string {
+  const base = checkCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarContent !== undefined ? { sidecarContent: opts.sidecarContent } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+    ...(opts.analysisCfg !== undefined
+      ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+  });
+  const formatSeg =
+    opts.format === "dts"
+      ? `dts:${opts.dtsAuthority ?? "auto"}:${opts.dtsGate === false ? "off" : "on"}:${opts.dtsGateEnv ?? "-"}`
+      : `proj:${opts.includeReturn === false ? "ir0" : "ir1"}:${opts.dialect ?? "zod"}:${opts.brandRegistry ?? "-"}`;
+  return sha256Hex(
+    [
+      ANALYSIS_ABI,
+      "export",
+      base,
+      opts.analysisCfg?.diagnostics ?? "-",
+      opts.format,
+      formatSeg,
     ].join("\0"),
   );
 }
@@ -493,15 +829,16 @@ export function contractCacheKey(
     projectEnvNames?: string[];
   },
 ): string {
-  const rel = cachePathIdentity(filePath, opts.projectDir, source, true);
+  const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
+  const rel = cachePathIdentity(filePath, opts.projectDir, source, true, rootKey);
   const sidecarSeg =
     opts.autoBind && opts.sidecarSource !== undefined
-      ? `sc:${sha256Hex(opts.sidecarSource)}`
+      ? `sc:${memoizedContentSha(`contract-sidecar:${filePath}`, opts.sidecarSource)}`
       : "sc0";
   const depSeg = (opts.depContents ?? [])
     .map(
       (d) =>
-        `${cachePathIdentity(d.path, opts.projectDir, d.content)}\0${d.content != null ? sha256Hex(d.content) : "miss"}`,
+        `${cachePathIdentity(d.path, opts.projectDir, d.content, false, rootKey)}\0${d.content != null ? memoizedContentSha(d.path, d.content) : "miss"}`,
     )
     .join("\n");
   const envSeg = (opts.projectEnvNames ?? []).length > 0
@@ -518,6 +855,40 @@ export function contractCacheKey(
       depSeg,
       envSeg,
     ].join("\0"),
+  );
+}
+
+/**
+ * root 驱动契约推导键（L1 derive，design-persistent-cache）：输入维度与
+ * contract 键同口径（源码 / autoBind / 相对路径 / 依赖闭包 / 项目 env 名），
+ * 另把 **侧车内容**（即便 autoBind=false，deriveFromRoot 仍从侧车读取 root
+ * 形参表达式）与有序去重的 `fnNames` 放进键。结果不含 Abs，只含可 JSON 化
+ * 的派生行（dsl/prelude/imports/约束投影）。
+ */
+export function deriveCacheKey(
+  filePath: string,
+  source: string,
+  opts: {
+    autoBind: boolean;
+    projectDir?: string;
+    sidecarSource?: string;
+    depContents?: Array<{ path: string; content: string | null }>;
+    projectEnvNames?: string[];
+    fnNames?: readonly string[];
+  },
+): string {
+  const base = contractCacheKey(filePath, source, {
+    autoBind: opts.autoBind,
+    ...(opts.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
+    ...(opts.sidecarSource !== undefined ? { sidecarSource: opts.sidecarSource } : {}),
+    ...(opts.depContents !== undefined ? { depContents: opts.depContents } : {}),
+    ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
+  });
+  const sidecarSeg =
+    opts.sidecarSource !== undefined ? sha256Hex(opts.sidecarSource) : "nosidecar";
+  const fnNames = [...new Set(opts.fnNames ?? [])].sort();
+  return sha256Hex(
+    [ANALYSIS_ABI, "derive", base, sidecarSeg, JSON.stringify(fnNames)].join("\0"),
   );
 }
 

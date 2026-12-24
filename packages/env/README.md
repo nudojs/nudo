@@ -19,7 +19,7 @@ Nudo is a type inference engine for JavaScript. The type system is Abs (`shape �
 Notes:
 
 - Env fills **API signatures** so analysis can resolve built-in calls. It **never replaces mocks** — use `@nudo:mock` / `@nudo:mock-module` for project-specific stubs and external packages.
-- Leaf-clean residual `any` (formats still mentioning unknown/any) is tracked in [`docs/reports/env-coverage-baseline.md`](../../docs/reports/env-coverage-baseline.md). Coverage numbers are informational, not a soundness gate.
+- Leaf-clean residual `any` (formats still mentioning unknown/any) is tracked by `pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md` (generated locally, not committed). Coverage numbers are informational, not a soundness gate.
 - Handwritten env wins over harvested `@types` fill on overlapping modules/exports (see `@nudojs/harvester`).
 
 ## Install

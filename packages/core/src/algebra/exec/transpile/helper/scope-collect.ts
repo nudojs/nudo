@@ -10,7 +10,8 @@
  *   缓存，消费方一律经 helpers.ts facade 取同一绑定，不得复制）。
  */
 import type { Node, Statement, VariableDeclaration } from "@babel/types";
-import type { ForkCaptureScope, TranspileOptions } from "../types.ts";
+import { VISITOR_KEYS } from "../../../scan/ast-keys.ts";
+import type { ForkCaptureScope, ForkDeclScope, TranspileOptions } from "../types.ts";
 import { isStatefulMethodName } from "../ops.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
@@ -158,69 +159,86 @@ const NESTED_SCOPE_TYPES: ReadonlySet<string> = new Set([
   "StaticBlock",
 ]);
 
-export function collectDeclaredBindingNames(node: unknown, acc: Set<string> = new Set()): Set<string> {
-  const visit = (n: unknown, isRoot: boolean): void => {
-    if (!n || typeof n !== "object") return;
-    if (Array.isArray(n)) {
-      for (const c of n) visit(c, false);
-      return;
+function visitDeclaredBindingNames(n: unknown, isRoot: boolean, acc: Set<string>): void {
+  if (!n || typeof n !== "object") return;
+  if (Array.isArray(n)) {
+    for (let i = 0; i < n.length; i++) visitDeclaredBindingNames(n[i], false, acc);
+    return;
+  }
+  const o = n as { type?: string; [k: string]: unknown };
+  // 嵌套函数 / 方法 / 类体：止步（声明名已在下面 switch 记过的不再重复）
+  if (!isRoot && o.type !== undefined && NESTED_SCOPE_TYPES.has(o.type)) {
+    if (o.type === "FunctionDeclaration" || o.type === "ClassDeclaration") {
+      collectPatternNames(o.id, acc);
     }
-    const o = n as { type?: string; [k: string]: unknown };
-    // 嵌套函数 / 方法 / 类体：止步（声明名已在下面 switch 记过的不再重复）
-    if (!isRoot && o.type !== undefined && NESTED_SCOPE_TYPES.has(o.type)) {
-      if (o.type === "FunctionDeclaration" || o.type === "ClassDeclaration") {
-        collectPatternNames(o.id, acc);
+    // BUG-1071：具名函数 / 类**表达式**的自身名是其**体内**可见的绑定
+    // （FunctionExpressionEvaluation / ClassDefinitionEvaluation 建的
+    // immutable binding）——止步分支此前只记声明名 ⇒ `function
+    // undefined(){ return undefined }` 的体内读被当成宿主内建
+    // （`$lit(void 0)`，原生返回函数自身）。扫描面是「本作用域链可见的
+    // 绑定」的保守超集：多记一个名字只会少折内建，不会造出假字面量。
+    if (o.type === "FunctionExpression" || o.type === "ClassExpression") {
+      collectPatternNames(o.id, acc);
+    }
+    return;
+  }
+  switch (o.type) {
+    case "VariableDeclarator":
+      collectPatternNames(o.id, acc);
+      break;
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+    case "ObjectMethod":
+    case "ClassMethod":
+    case "ClassPrivateMethod": {
+      // 函数 / 对象方法 / 类方法：自身名（函数表达式可具名）+ 形参模式
+      collectPatternNames(o.id, acc);
+      const params = o.params as unknown[] | undefined;
+      if (params !== undefined) {
+        for (let i = 0; i < params.length; i++) collectPatternNames(params[i], acc);
       }
-      // BUG-1071：具名函数 / 类**表达式**的自身名是其**体内**可见的绑定
-      // （FunctionExpressionEvaluation / ClassDefinitionEvaluation 建的
-      // immutable binding）——止步分支此前只记声明名 ⇒ `function
-      // undefined(){ return undefined }` 的体内读被当成宿主内建
-      // （`$lit(void 0)`，原生返回函数自身）。扫描面是「本作用域链可见的
-      // 绑定」的保守超集：多记一个名字只会少折内建，不会造出假字面量。
-      if (o.type === "FunctionExpression" || o.type === "ClassExpression") {
-        collectPatternNames(o.id, acc);
-      }
-      return;
+      break;
     }
-    switch (o.type) {
-      case "VariableDeclarator":
-        collectPatternNames(o.id, acc);
-        break;
-      case "FunctionDeclaration":
-      case "FunctionExpression":
-      case "ArrowFunctionExpression":
-      case "ObjectMethod":
-      case "ClassMethod":
-      case "ClassPrivateMethod":
-        // 函数 / 对象方法 / 类方法：自身名（函数表达式可具名）+ 形参模式
-        collectPatternNames(o.id, acc);
-        for (const p of (o.params as unknown[] | undefined) ?? []) collectPatternNames(p, acc);
-        break;
-      case "ClassDeclaration":
-      case "ClassExpression":
-        collectPatternNames(o.id, acc);
-        break;
-      case "CatchClause":
-        collectPatternNames(o.param, acc);
-        break;
-      case "ImportSpecifier":
-      case "ImportDefaultSpecifier":
-      case "ImportNamespaceSpecifier":
-        collectPatternNames(o.local, acc);
-        break;
-      case "TSParameterProperty":
-        collectPatternNames(o.parameter, acc);
-        break;
-      default:
-        break;
-    }
-    for (const key of Object.keys(o)) {
+    case "ClassDeclaration":
+    case "ClassExpression":
+      collectPatternNames(o.id, acc);
+      break;
+    case "CatchClause":
+      collectPatternNames(o.param, acc);
+      break;
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+      collectPatternNames(o.local, acc);
+      break;
+    case "TSParameterProperty":
+      collectPatternNames(o.parameter, acc);
+      break;
+    default:
+      break;
+  }
+  const listed = o.type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[o.type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      const key = listed[i]!;
       if (BINDING_SCAN_SKIP_KEYS.has(key)) continue;
       const v = o[key];
-      if (v && typeof v === "object") visit(v, false);
+      if (v && typeof v === "object") visitDeclaredBindingNames(v, false, acc);
     }
-  };
-  visit(node, true);
+  }
+  for (const key in o) {
+    if (!Object.hasOwn(o, key)) continue;
+    if (listed?.includes(key) === true || BINDING_SCAN_SKIP_KEYS.has(key)) continue;
+    const v = o[key];
+    if (v && typeof v === "object") visitDeclaredBindingNames(v, false, acc);
+  }
+}
+
+export function collectDeclaredBindingNames(node: unknown, acc: Set<string> = new Set()): Set<string> {
+  visitDeclaredBindingNames(node, true, acc);
   return acc;
 }
 
@@ -239,16 +257,40 @@ export function collectDeclaredBindingNames(node: unknown, acc: Set<string> = ne
  * `stmt/predicates.ts::nanGuardOf` 必须知道用户是否用同名绑定/形参遮蔽了它，
  * 否则会把自定义 `Number.isNaN` 当成内建 ⇒ 假 `ne(x, NaN)` 事实。
  */
+/** 节点/语句表身份 → 其中声明的目标内建遮蔽名（HOST_INTRINSIC_SET ∪ Number）。
+ *  AST 结构在转译期只读（completeElseChains 无补全时不复制数组 ⇒ 身份稳定），
+ *  同一函数体/表达式在多次转译或缓存重试间复用该扫描结果。缓存值只读。 */
+const declaredIntrinsicNamesCache = new WeakMap<object, ReadonlySet<string> | null>();
+
+function declaredIntrinsicNamesOf(node: unknown): ReadonlySet<string> | undefined {
+  if (!node || typeof node !== "object") return undefined;
+  const key = node as object;
+  if (declaredIntrinsicNamesCache.has(key)) {
+    return declaredIntrinsicNamesCache.get(key) ?? undefined;
+  }
+  let out: Set<string> | undefined;
+  for (const name of collectDeclaredBindingNames(node)) {
+    if (HOST_INTRINSIC_SET.has(name) || name === "Number") (out ??= new Set()).add(name);
+  }
+  declaredIntrinsicNamesCache.set(key, out ?? null);
+  return out;
+}
+
 export function shadowedIntrinsicsOf(
   node: unknown,
   extra?: ReadonlySet<string>,
 ): ReadonlySet<string> | undefined {
+  const base = declaredIntrinsicNamesOf(node);
+  if (base === undefined && (!extra || extra.size === 0)) return undefined;
   let out: Set<string> | undefined;
-  const track = (name: string): void => {
-    if (HOST_INTRINSIC_SET.has(name) || name === "Number") (out ??= new Set()).add(name);
-  };
-  for (const name of collectDeclaredBindingNames(node)) track(name);
-  if (extra) for (const name of extra) track(name);
+  if (base) {
+    for (const name of base) (out ??= new Set()).add(name);
+  }
+  if (extra) {
+    for (const name of extra) {
+      if (HOST_INTRINSIC_SET.has(name) || name === "Number") (out ??= new Set()).add(name);
+    }
+  }
   return out;
 }
 
@@ -275,35 +317,45 @@ const VAR_HOIST_STOP_TYPES = new Set([
 /** 语句表身份 → var 提升名集（同一数组在一次分析里被多次查询；调用方只读）。 */
 const varHoistNameCache = new WeakMap<readonly unknown[], Set<string>>();
 
+function walkVarHoistNames(node: unknown, acc: Set<string>, seen: Set<unknown>): void {
+  if (!node || typeof node !== "object" || seen.has(node)) return;
+  seen.add(node);
+  const n = node as {
+    type?: string;
+    kind?: string;
+    declarations?: Array<{ id?: unknown }>;
+    [k: string]: unknown;
+  };
+  if (VAR_HOIST_STOP_TYPES.has(n.type as string)) return;
+  if (n.type === "VariableDeclaration") {
+    if (n.kind === "var") {
+      const declarations = n.declarations;
+      if (declarations !== undefined) {
+        for (let i = 0; i < declarations.length; i++) collectPatternNames(declarations[i]!.id, acc);
+      }
+    }
+    return; // init 内的函数/类体是独立作用域，不下降
+  }
+  for (const key in n) {
+    if (!Object.hasOwn(n, key)) continue;
+    if (key === "loc" || key === "start" || key === "end" || key === "range" || key === "comments") {
+      continue;
+    }
+    const child = n[key];
+    if (Array.isArray(child)) {
+      for (let j = 0; j < child.length; j++) walkVarHoistNames(child[j], acc, seen);
+    } else if (child && typeof child === "object") {
+      walkVarHoistNames(child, acc, seen);
+    }
+  }
+}
+
 export function collectVarHoistNames(stmts: readonly unknown[]): Set<string> {
   const hit = varHoistNameCache.get(stmts);
   if (hit !== undefined) return hit;
   const acc = new Set<string>();
   const seen = new Set<unknown>();
-  const walk = (node: unknown): void => {
-    if (!node || typeof node !== "object" || seen.has(node)) return;
-    seen.add(node);
-    const n = node as {
-      type?: string;
-      kind?: string;
-      declarations?: Array<{ id?: unknown }>;
-      [k: string]: unknown;
-    };
-    if (VAR_HOIST_STOP_TYPES.has(n.type as string)) return;
-    if (n.type === "VariableDeclaration") {
-      if (n.kind === "var") {
-        for (const d of n.declarations ?? []) collectPatternNames(d.id, acc);
-      }
-      return; // init 内的函数/类体是独立作用域，不下降
-    }
-    for (const key of Object.keys(node as object)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range" || key === "comments") continue;
-      const child = (node as Record<string, unknown>)[key];
-      if (Array.isArray(child)) child.forEach(walk);
-      else if (child && typeof child === "object") walk(child);
-    }
-  };
-  for (const s of stmts) walk(s);
+  for (let i = 0; i < stmts.length; i++) walkVarHoistNames(stmts[i], acc, seen);
   varHoistNameCache.set(stmts, acc);
   return acc;
 }
@@ -562,14 +614,52 @@ export function isConstAssignTarget(
  */
 /** AST 节点身份 → free-write / mutator-receiver 扫描结果（热路径去重） */
 export const freeAssignedCache = new WeakMap<object, string[]>();
+/** 词法绑定写专用缓存（与 full 口径分离：同一 AST 节点两种结果不得混用） */
+export const lexicalFreeAssignedCache = new WeakMap<object, string[]>();
 export const mutatorRecvCache = new WeakMap<object, Set<string>>();
 
+/**
+ * 收集自由写绑定（full 口径：标识符赋值/更新/var + 成员链根 + 有状态方法
+ * 接收者）。循环 pack/unpack、生成器捕获/恢复、setter 别名回收与逃逸/动态
+ * 分析使用完整写集。
+ */
 export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
+  return collectFreeAssignedImpl(false, freeAssignedCache, nodes);
+}
+
+/**
+ * 词法闭包绑定写（lexical-only 口径）：只收标识符赋值 / 复合赋值 / 自增自减 /
+ * 有初值的 var 提升声明；**不**收成员链根（`o.x = 1` 的 o）与有状态方法
+ * 接收者（`arr.push(…)` 的 arr）——它们是堆就地变异，由 Phase 1/2 heap
+ * transaction + COW 隔离，不重绑绑定。
+ */
+export function collectFreeAssignedNamesLexical(...nodes: Array<unknown>): string[] {
+  return collectFreeAssignedImpl(true, lexicalFreeAssignedCache, nodes);
+}
+
+/**
+ * lexical-only 口径 + 指定名字的成员链根也收集（模块 import 注入值的
+ * 共享对象图需按绑定快照拷贝隔离）。无缓存（import 名集随模块不同）。
+ */
+export function collectFreeAssignedNamesLexicalWithRoots(
+  nodes: readonly unknown[],
+  memberRootNames: ReadonlySet<string>,
+): string[] {
+  if (memberRootNames.size === 0) return collectFreeAssignedNamesLexical(...nodes);
+  return collectFreeAssignedImpl(true, null, nodes as unknown[], memberRootNames);
+}
+
+function collectFreeAssignedImpl(
+  lexicalOnly: boolean,
+  cache: WeakMap<object, string[]> | null,
+  nodes: Array<unknown>,
+  memberRootNames?: ReadonlySet<string>,
+): string[] {
   const cachedParts: string[][] = [];
   const pending: object[] = [];
   for (const node of nodes) {
     if (node && typeof node === "object") {
-      const hit = freeAssignedCache.get(node);
+      const hit = cache?.get(node);
       if (hit) {
         cachedParts.push(hit);
         continue;
@@ -699,13 +789,16 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
     }
 
     // 成员链根标识符（`a.b.c = …` 的 a；ThisExpression / 非标识符根不标）——
-    // 赋值 / 更新 / 有状态调用三面同款，单源。
+    // 赋值 / 更新 / 有状态调用三面同款，单源。词法口径只跟踪闭包绑定重绑，
+    // 堆就地变异不进 fork 绑定集。
     const markFreeMemberRoot = (node: unknown): void => {
       let cur = node as { type?: string; object?: unknown; name?: string } | undefined;
       while (cur?.type === "MemberExpression") {
         cur = cur.object as { type?: string; object?: unknown; name?: string } | undefined;
       }
-      if (cur?.type === "Identifier") markFree(cur.name, nextShadowed);
+      if (cur?.type !== "Identifier" || !cur.name) return;
+      if (!lexicalOnly) markFree(cur.name, nextShadowed);
+      else if (memberRootNames?.has(cur.name) === true) markFree(cur.name, nextShadowed);
     };
 
     if (n.type === "AssignmentExpression") {
@@ -721,17 +814,14 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
       else markFreeMemberRoot(arg);
     }
     if (
+      (!lexicalOnly || memberRootNames !== undefined) &&
       n.type === "CallExpression" &&
       n.callee?.type === "MemberExpression" &&
       n.callee.computed !== true &&
       n.callee.property?.type === "Identifier" &&
       isStatefulMethodName((n.callee.property as { name: string }).name)
     ) {
-      const obj = n.callee.object as
-        | { type?: string; name?: string; object?: unknown }
-        | undefined;
-      if (obj?.type === "Identifier") markFree(obj.name, nextShadowed);
-      else markFreeMemberRoot(obj);
+      markFreeMemberRoot(n.callee.object);
     }
 
     for (const key of Object.keys(n)) {
@@ -786,7 +876,7 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
     walk(node, new Set(batchDecl));
   }
   const computed = [...free].filter((n) => !batchDecl.has(n));
-  for (const node of pending) freeAssignedCache.set(node, computed);
+  if (cache) for (const node of pending) cache.set(node, computed);
   const merged = new Set<string>(computed);
   for (const p of cachedParts) for (const n of p) {
     if (!batchDecl.has(n)) merged.add(n);
@@ -799,7 +889,7 @@ export function collectFreeAssignedNames(...nodes: Array<unknown>): string[] {
  * 仅在赋值点被臂内声明遮蔽的名字不进协议。
  */
 export function collectForkBindingNames(...nodes: Array<unknown>): string[] {
-  return collectFreeAssignedNames(...nodes);
+  return collectFreeAssignedNamesLexical(...nodes);
 }
 
 /** 展开预算：单次收集最多沿多少个被调函数展开（防病态调用图） */
@@ -807,6 +897,10 @@ const CALLEE_EXPAND_BUDGET = 64;
 
 /** 语句表数组身份 → 函数声明表（同一函数体被多个 fork 站点扫描时复用） */
 const functionDeclsCache = new WeakMap<object, Map<string, unknown>>();
+/** 本层语法直接定义（非别名）的函数节点集：用于登记函数声明边界。 */
+const directFnNodesCache = new WeakMap<object, Set<unknown>>();
+/** 函数节点 → 声明它的词法边界（fork 遮蔽精确解析；别名不改变闭包作用域）。 */
+const forkFnDeclScope = new WeakMap<object, ForkDeclScope>();
 
 /** 语句表身份 → 被赋值/更新/delete 的变量名与静态成员键（含嵌套块与闭包） */
 const mutatedBindingsCache = new WeakMap<
@@ -917,11 +1011,18 @@ function collectMutatedBindingsAndProps(
         collectPatternNames(left, vars);
       }
     }
-    for (const key of Object.keys(n)) {
+    const childKeys: readonly string[] =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""] ??
+      Object.keys(n);
+    for (let i = 0; i < childKeys.length; i++) {
+      const key = childKeys[i]!;
       if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
       const child = n[key];
       if (Array.isArray(child)) {
-        for (const c of child) if (c && typeof c === "object") stack.push(c);
+        for (let j = 0; j < child.length; j++) {
+          const c = child[j];
+          if (c && typeof c === "object") stack.push(c);
+        }
       } else if (child && typeof child === "object") stack.push(child);
     }
   }
@@ -954,6 +1055,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
   const cached = functionDeclsCache.get(stmts as object);
   if (cached) return cached;
   const out = new Map<string, unknown>();
+  const direct = new Set<unknown>();
   const mutated = collectMutatedBindingsAndProps(stmts);
   // 遍历口径：本层语句表 + 嵌套语句容器；**止步于函数体 / 类体**（它们
   // 的声明在自己的边界解析——见 `mergeScopeFns` 的继承口径）。
@@ -1039,6 +1141,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
   for (const d of fnDecls) {
     if (invalidatedVars.has(d.name)) continue;
     out.set(d.name, d.node);
+    direct.add(d.node);
   }
   // ② 源码序：函数值绑定 / 别名 / 成员键。
   for (const d of varDecls) {
@@ -1049,6 +1152,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     if (!init || typeof init !== "object") continue;
     if (init.type === "FunctionExpression" || init.type === "ArrowFunctionExpression") {
       out.set(d.name, init);
+      direct.add(init);
       continue;
     }
     // **别名被调**：`名 = 标识符` ⇒ 同一函数节点（传递别名 `const h = g`
@@ -1082,12 +1186,15 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
         const propKey = `${d.name}.${keyName}`;
         if (mutated.props.has(propKey)) continue;
         let fnNode: unknown = undefined;
+        let directNode = false;
         if (prop.type === "ObjectMethod") {
           fnNode = p;
+          directNode = true;
         } else if (prop.type === "ObjectProperty") {
           const v = prop.value;
           if (v?.type === "FunctionExpression" || v?.type === "ArrowFunctionExpression") {
             fnNode = v;
+            directNode = true;
           } else if (v?.type === "Identifier" && typeof v.name === "string") {
             if (invalidatedVars.has(v.name)) continue;
             const target = out.get(v.name);
@@ -1101,6 +1208,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
         }
         if (fnNode === undefined) continue;
         out.set(propKey, fnNode);
+        if (directNode) direct.add(fnNode);
       }
     }
   }
@@ -1114,6 +1222,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     if (!v || typeof v !== "object") continue;
     if (v.type === "FunctionExpression" || v.type === "ArrowFunctionExpression") {
       out.set(propKey, v);
+      direct.add(v);
     } else if (v.type === "Identifier" && typeof v.name === "string") {
       if (invalidatedVars.has(v.name)) continue;
       const target = out.get(v.name);
@@ -1122,6 +1231,7 @@ export function collectFunctionDecls(stmts: readonly unknown[]): Map<string, unk
     }
   }
   functionDeclsCache.set(stmts as object, out);
+  directFnNodesCache.set(stmts as object, direct);
   return out;
 }
 
@@ -1130,8 +1240,19 @@ export function mergeScopeFns(
   parent: ReadonlyMap<string, unknown> | undefined,
   stmts: readonly unknown[],
   shadow: ReadonlySet<string>,
+  declScope?: ForkDeclScope,
 ): ReadonlyMap<string, unknown> | undefined {
   const own = collectFunctionDecls(stmts);
+  if (declScope !== undefined) {
+    const direct = directFnNodesCache.get(stmts as object);
+    if (direct !== undefined) {
+      for (const [, node] of own) {
+        if (node && typeof node === "object" && direct.has(node)) {
+          forkFnDeclScope.set(node, declScope);
+        }
+      }
+    }
+  }
   if ((parent === undefined || parent.size === 0) && own.size === 0) return undefined;
   const out = new Map<string, unknown>(parent ?? []);
   for (const name of shadow) deleteScopeFnKey(out, name);
@@ -2141,7 +2262,7 @@ function computeEscapingWriters(stmts: readonly unknown[]): {
       escapingWriterNodes.has(rec.node) ||
       (rec.name !== undefined && escaping.has(rec.name));
     if (!recEscapes) continue;
-    for (const name of collectFreeAssignedNames(...writerWriteNodes(rec.node))) {
+    for (const name of collectFreeAssignedNamesLexical(...writerWriteNodes(rec.node))) {
       if (!rec.visible.has(name)) continue;
       if (localDecls.has(name)) localCaptured.add(name);
       escapingWrites.add(name);
@@ -2268,8 +2389,17 @@ export function resolveForkCaptureScope(scope: ForkCaptureScope | undefined): {
 export function collectForkBindingNamesScoped(
   nodes: readonly unknown[],
   scopeFns: ReadonlyMap<string, unknown> | undefined,
+  lexicalOnly = true,
+  memberRootNames?: ReadonlySet<string>,
 ): string[] {
-  return collectForkBindingNamesDetailed(nodes, scopeFns).names;
+  return collectForkBindingNamesDetailed(
+    nodes,
+    scopeFns,
+    undefined,
+    false,
+    lexicalOnly,
+    memberRootNames,
+  ).names;
 }
 
 /** 未遮蔽的宿主纯函数：调用不写任何外层绑定。 */
@@ -2655,9 +2785,18 @@ function callbackArgIndex(callee: unknown): number | undefined {
   return SYNC_NON_STORING_HOF.has(prop) ? 0 : undefined;
 }
 
-/** 子树的声明名（遮蔽判定用；含嵌套函数体 / 块，过近似）。 */
-function collectSubtreeDeclNames(root: unknown): Set<string> {
-  const out = new Set<string>();
+/**
+ * 子树里的绑定事实（一次遍历同时收三类集合，替代原先 3 次独立整树扫描）：
+ * - declared：所有声明名（遮蔽判定用，过近似）；
+ * - armFns：函数绑定名（FunctionDeclaration / 函数值 VariableDeclarator）；
+ * - armClasses：类绑定名（ClassDeclaration）。
+ */
+function collectSubtreeBindingFacts(
+  root: unknown,
+  declared: Set<string>,
+  armFns: Set<string>,
+  armClasses: Set<string>,
+): void {
   const stack: unknown[] = [root];
   while (stack.length > 0) {
     const cur = stack.pop();
@@ -2667,37 +2806,49 @@ function collectSubtreeDeclNames(root: unknown): Set<string> {
       id?: unknown;
       param?: unknown;
       params?: unknown[];
-      local?: unknown;
+      init?: { type?: string } | null;
       left?: unknown;
-      declarations?: Array<{ id?: unknown }>;
       [k: string]: unknown;
     };
+    const id = n.id as { type?: string; name?: string } | null | undefined;
     switch (n.type) {
       case "VariableDeclarator":
-        collectPatternNames(n.id, out);
+        collectPatternNames(n.id, declared);
+        if (
+          id?.type === "Identifier" &&
+          typeof id.name === "string" &&
+          (n.init?.type === "FunctionExpression" || n.init?.type === "ArrowFunctionExpression")
+        ) {
+          armFns.add(id.name);
+        }
         break;
       case "FunctionDeclaration":
+        collectPatternNames(n.id, declared);
+        for (const p of n.params ?? []) collectPatternNames(p, declared);
+        if (id?.type === "Identifier" && typeof id.name === "string") armFns.add(id.name);
+        break;
       case "FunctionExpression":
       case "ArrowFunctionExpression":
       case "ObjectMethod":
       case "ClassMethod":
       case "ClassPrivateMethod":
-        collectPatternNames(n.id, out);
-        for (const p of n.params ?? []) collectPatternNames(p, out);
+        collectPatternNames(n.id, declared);
+        for (const p of n.params ?? []) collectPatternNames(p, declared);
         break;
       case "ClassDeclaration":
+        collectPatternNames(n.id, declared);
+        if (id?.type === "Identifier" && typeof id.name === "string") armClasses.add(id.name);
+        break;
       case "ClassExpression":
-        collectPatternNames(n.id, out);
+        collectPatternNames(n.id, declared);
         break;
       case "CatchClause":
-        collectPatternNames(n.param, out);
+        collectPatternNames(n.param, declared);
         break;
       case "ForOfStatement":
       case "ForInStatement": {
-        const left = n.left as
-          | { type?: string; declarations?: Array<{ id?: unknown }> }
-          | undefined;
-        if (left?.type !== "VariableDeclaration") collectPatternNames(left, out);
+        const left = n.left as { type?: string } | undefined;
+        if (left?.type !== "VariableDeclaration") collectPatternNames(left, declared);
         break;
       }
       default:
@@ -2711,68 +2862,6 @@ function collectSubtreeDeclNames(root: unknown): Set<string> {
       } else if (child && typeof child === "object") stack.push(child);
     }
   }
-  return out;
-}
-
-/** 子树里的**函数绑定**名（声明 + 函数值初始化）：其写已进臂的自由写集。 */
-function collectSubtreeFnBindingNames(root: unknown): Set<string> {
-  const out = new Set<string>();
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== "object") continue;
-    const n = cur as {
-      type?: string;
-      id?: { type?: string; name?: string } | null;
-      init?: { type?: string } | null;
-      [k: string]: unknown;
-    };
-    if (n.type === "FunctionDeclaration" && n.id?.type === "Identifier" && n.id.name) {
-      out.add(n.id.name);
-    }
-    if (
-      n.type === "VariableDeclarator" &&
-      n.id?.type === "Identifier" &&
-      n.id.name &&
-      (n.init?.type === "FunctionExpression" || n.init?.type === "ArrowFunctionExpression")
-    ) {
-      out.add(n.id.name);
-    }
-    for (const key of Object.keys(n)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
-      const child = n[key];
-      if (Array.isArray(child)) {
-        for (const x of child) if (x && typeof x === "object") stack.push(x);
-      } else if (child && typeof child === "object") stack.push(child);
-    }
-  }
-  return out;
-}
-
-/** 子树里的**类绑定**名（`new C()` 在臂内声明 ⇒ 构造器写已进臂自由写集）。 */
-function collectSubtreeClassNames(root: unknown): Set<string> {
-  const out = new Set<string>();
-  const stack: unknown[] = [root];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || typeof cur !== "object") continue;
-    const n = cur as {
-      type?: string;
-      id?: { type?: string; name?: string } | null;
-      [k: string]: unknown;
-    };
-    if (n.type === "ClassDeclaration" && n.id?.type === "Identifier" && n.id.name) {
-      out.add(n.id.name);
-    }
-    for (const key of Object.keys(n)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
-      const child = n[key];
-      if (Array.isArray(child)) {
-        for (const x of child) if (x && typeof x === "object") stack.push(x);
-      } else if (child && typeof child === "object") stack.push(child);
-    }
-  }
-  return out;
 }
 
 interface UntraceableCallSite {
@@ -2822,14 +2911,10 @@ function collectDynamicCallSites(
   table: ReadonlyMap<string, unknown> | undefined,
 ): { untraceableCalls: UntraceableCallSite[]; hasDirectEval: boolean } {
   const declared = new Set<string>();
-  for (const node of nodes) {
-    for (const name of collectSubtreeDeclNames(node)) declared.add(name);
-  }
   const armFns = new Set<string>();
   const armClasses = new Set<string>();
   for (const node of nodes) {
-    for (const name of collectSubtreeFnBindingNames(node)) armFns.add(name);
-    for (const name of collectSubtreeClassNames(node)) armClasses.add(name);
+    collectSubtreeBindingFacts(node, declared, armFns, armClasses);
   }
   const untraceableCalls: UntraceableCallSite[] = [];
   const seen = new Set<string>();
@@ -2912,10 +2997,14 @@ function collectDynamicCallSites(
 
   const classify = (n: {
     type?: string;
+    __nudoCellOp?: string;
     callee?: unknown;
     tag?: unknown;
     arguments?: unknown[];
   }): void => {
+    // 内部 cell 原语（$cellNew/$cellGet/$cellSet）由 heap transaction 隔离，
+    // 不写词法绑定；不是不可追踪用户被调。
+    if (n.__nudoCellOp !== undefined) return;
     const callee = n.callee as
       | {
           type?: string;
@@ -3044,6 +3133,8 @@ export interface ForkBindingNames {
   hasDirectEval?: boolean;
   /** 不可追踪的被调（函数表之外、且非纯宿主调用）。 */
   untraceableCalls?: UntraceableCallSite[];
+  /** 仅经**继承**被调写到的名字 → 写它的被调函数节点（遮蔽精确解析用）。 */
+  calleeWriters?: ReadonlyMap<string, readonly unknown[]>;
 }
 
 export function collectForkBindingNamesDetailed(
@@ -3052,8 +3143,18 @@ export function collectForkBindingNamesDetailed(
   ownFnNames?: ReadonlySet<string>,
   /** 臂站点检查面：扫描不可追踪被调 / 直接 eval（`assertForkDynamicWritesSafe`）。 */
   trackDynamic = false,
+  /** 默认 lexical-only（堆变异由 heap transaction 隔离）；非 fork 消费者可传 false 取 full。 */
+  lexicalOnly = true,
+  /** import 注入绑定名：其成员链根也纳入快照（深拷贝隔离共享模块对象图）。 */
+  memberRootNames?: ReadonlySet<string>,
 ): ForkBindingNames {
-  const direct = collectFreeAssignedNames(...nodes);
+  const scanNodes = (ns: readonly unknown[]): string[] =>
+    lexicalOnly
+      ? memberRootNames !== undefined && memberRootNames.size > 0
+        ? collectFreeAssignedNamesLexicalWithRoots(ns, memberRootNames)
+        : collectFreeAssignedNamesLexical(...ns)
+      : collectFreeAssignedNames(...ns);
+  const direct = scanNodes(nodes);
   // 无任何调用形节点 ⇒ 扫描必然无产出（不触发边界捕获分析的解析）。
   const dyn =
     trackDynamic && hasAnyCallLike(nodes) ? collectDynamicCallSites(nodes, scopeFns) : undefined;
@@ -3115,16 +3216,74 @@ export function collectForkBindingNamesDetailed(
   // 多个 fork 站点只扫一遍（批量调用会把「整批合并结果」缓存到每个节点上）。
   const writes = new Set<string>(direct);
   const inheritedWrites = new Set<string>();
+  const writerNodes = new Map<string, unknown[]>();
   for (const { node, inherited } of extra) {
-    for (const name of collectFreeAssignedNames(node)) {
+    for (const name of scanNodes([node])) {
       writes.add(name);
-      if (inherited) inheritedWrites.add(name);
+      if (inherited) {
+        inheritedWrites.add(name);
+        let list = writerNodes.get(name);
+        if (list === undefined) {
+          list = [];
+          writerNodes.set(name, list);
+        }
+        if (!list.includes(node)) list.push(node);
+      }
     }
   }
   const directSet = new Set(direct);
   const calleeNames: string[] = [];
-  for (const name of inheritedWrites) if (!directSet.has(name)) calleeNames.push(name);
-  return { names: [...writes], calleeNames, ...budgetField, ...dynFields };
+  const calleeWriters = new Map<string, readonly unknown[]>();
+  for (const name of inheritedWrites) {
+    if (directSet.has(name)) continue;
+    calleeNames.push(name);
+    const list = writerNodes.get(name);
+    if (list !== undefined) calleeWriters.set(name, list);
+  }
+  return {
+    names: [...writes],
+    calleeNames,
+    ...(calleeWriters.size > 0 ? { calleeWriters } : {}),
+    ...budgetField,
+    ...dynFields,
+  };
+}
+
+/** 名字在声明链上的最近声明边界；未声明 = undefined（全局 / 外层未知）。 */
+function forkBindingOwner(
+  name: string,
+  scope: ForkDeclScope | undefined,
+): ForkDeclScope | undefined {
+  for (let s = scope; s !== undefined; s = s.parent) {
+    if (s.names.has(name)) return s;
+  }
+  return undefined;
+}
+
+/**
+ * 被调写的名字在本 fork 站点是否真的被另一个绑定遮蔽。
+ *
+ * 旧口径用 `forkShadowNames`（外层声明并集）会把「被调声明与写名同属一个
+ * 外层边界、内层无重声明」误判为遮蔽（快照按源名解析到的正是被调写的那个
+ * 绑定）。精确口径比较两侧最近声明边界：fork 当前链 vs 被调声明链——同一
+ * 边界节点 ⇒ 同一绑定 ⇒ 可快照。声明边界缺失（无法解析）时回退旧集合
+ * fail-closed，不放松。
+ */
+function isForkCalleeWriteShadowed(
+  name: string,
+  writers: readonly unknown[] | undefined,
+  opts: Pick<TranspileOptions, "forkDeclScope" | "forkShadowNames">,
+): boolean {
+  const legacy = opts.forkShadowNames?.has(name) ?? false;
+  const current = opts.forkDeclScope;
+  if (current === undefined || writers === undefined || writers.length === 0) return legacy;
+  for (const w of writers) {
+    if (!w || typeof w !== "object") return legacy;
+    const calleeScope = forkFnDeclScope.get(w as object);
+    if (calleeScope === undefined) return legacy;
+    if (forkBindingOwner(name, current) !== forkBindingOwner(name, calleeScope)) return true;
+  }
+  return false;
 }
 
 /**
@@ -3138,13 +3297,23 @@ export function collectForkBindingNamesDetailed(
  */
 export function collectForkBindingNamesForEmit(
   nodes: readonly unknown[],
-  opts: Pick<TranspileOptions, "scopeFns" | "forkShadowNames" | "forkOwnFnNames">,
+  opts: Pick<
+    TranspileOptions,
+    "scopeFns" | "forkShadowNames" | "forkOwnFnNames" | "forkMemberRootNames"
+  >,
+  lexicalOnly = true,
 ): string[] {
-  const detailed = collectForkBindingNamesDetailed(nodes, opts.scopeFns, opts.forkOwnFnNames);
-  const shadow = opts.forkShadowNames;
-  if (shadow !== undefined && shadow.size > 0) {
-    for (const name of detailed.calleeNames) {
-      if (shadow.has(name)) throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
+  const detailed = collectForkBindingNamesDetailed(
+    nodes,
+    opts.scopeFns,
+    opts.forkOwnFnNames,
+    false,
+    lexicalOnly,
+    opts.forkMemberRootNames,
+  );
+  for (const name of detailed.calleeNames) {
+    if (isForkCalleeWriteShadowed(name, detailed.calleeWriters?.get(name), opts)) {
+      throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
     }
   }
   return detailed.names;
@@ -3162,23 +3331,28 @@ export function collectForkBindingNamesForEmitDetailed(
   nodes: readonly unknown[],
   opts: Pick<
     TranspileOptions,
-    "scopeFns" | "forkShadowNames" | "forkAccessors" | "forkOwnFnNames" | "checkDynamicCallees"
+    | "scopeFns"
+    | "forkShadowNames"
+    | "forkAccessors"
+    | "forkOwnFnNames"
+    | "forkMemberRootNames"
+    | "checkDynamicCallees"
   >,
+  lexicalOnly = true,
 ): ForkBindingNames {
   const detailed = collectForkBindingNamesDetailed(
     nodes,
     opts.scopeFns,
     opts.forkOwnFnNames,
     opts.checkDynamicCallees === true,
+    lexicalOnly,
+    opts.forkMemberRootNames,
   );
-  const shadow = opts.forkShadowNames;
-  if (shadow !== undefined && shadow.size > 0) {
-    for (const name of detailed.calleeNames) {
-      if (!shadow.has(name)) continue;
-      const accs = opts.forkAccessors?.get(name);
-      if (accs !== undefined && accs.length > 0) continue;
-      throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
-    }
+  for (const name of detailed.calleeNames) {
+    if (!isForkCalleeWriteShadowed(name, detailed.calleeWriters?.get(name), opts)) continue;
+    const accs = opts.forkAccessors?.get(name);
+    if (accs !== undefined && accs.length > 0) continue;
+    throw new NudoUnsupportedError(`fork-callee-shadowed:${name}`);
   }
   return detailed;
 }
@@ -3203,12 +3377,14 @@ export function assertForkDynamicWritesSafe(
   snapshotNames: Iterable<string>,
   opts: Pick<
     TranspileOptions,
-    | "checkDynamicCallees"
+    "checkDynamicCallees"
     | "forkCaptureScope"
     | "forkCapturedMutables"
     | "forkShadowCaptured"
     | "forkHasMutableLocals"
   >,
+  /** 被移入子 thunk 的局部词法名：不与兄弟臂共享绑定，不要求外层快照覆盖。 */
+  ignoredCapturedNames?: ReadonlySet<string>,
 ): void {
   if (opts.checkDynamicCallees !== true) return;
   let budget = false;
@@ -3257,6 +3433,7 @@ export function assertForkDynamicWritesSafe(
   const covered = new Set(snapshotNames);
   const unsnapshotted: string[] = [];
   for (const name of captured) {
+    if (ignoredCapturedNames?.has(name)) continue;
     if (shadowCaptured !== undefined && shadowCaptured.has(name)) {
       unsnapshotted.push(name);
       continue;
@@ -3392,14 +3569,33 @@ export function unionForkShadowNames(
   return out ?? prev;
 }
 
-/** 边界包裹：把本边界声明的名字并入 `forkShadowNames`；无新增返回原 opts。 */
+/**
+ * 边界包裹：把本边界声明的名字并入 `forkShadowNames` 与声明边界链
+ * （`forkDeclScope`）；无新增返回原 opts。声明链同步推进，确保精确遮蔽
+ * 判定把新增声明当作内层绑定（不会因旧集合回退而漏判遮蔽）。
+ */
 export function withForkShadowNames(
   opts: TranspileOptions,
   names: Iterable<string> | undefined,
 ): TranspileOptions {
   if (names === undefined) return opts;
-  const merged = unionForkShadowNames(opts.forkShadowNames, names);
-  return merged === opts.forkShadowNames ? opts : { ...opts, forkShadowNames: merged };
+  let nameSet: ReadonlySet<string>;
+  if (names instanceof Set) {
+    nameSet = names as ReadonlySet<string>;
+  } else {
+    const collected = new Set(names);
+    if (collected.size === 0) return opts;
+    nameSet = collected;
+  }
+  const merged = unionForkShadowNames(opts.forkShadowNames, nameSet);
+  let scope = opts.forkDeclScope;
+  if (scope !== undefined && nameSet.size > 0) scope = { names: nameSet, parent: scope };
+  if (merged === opts.forkShadowNames && scope === opts.forkDeclScope) return opts;
+  return {
+    ...opts,
+    ...(merged !== opts.forkShadowNames ? { forkShadowNames: merged } : {}),
+    ...(scope !== opts.forkDeclScope ? { forkDeclScope: scope } : {}),
+  };
 }
 
 /**
@@ -3510,7 +3706,19 @@ export function leadingConstAliasGroups(stmts: readonly Statement[]): string[][]
     if (step.kind === "break") break;
     for (const d of step.decl.declarations) {
       if (d.id.type !== "Identifier") continue;
-      if (d.init?.type === "Identifier" && declared.has(d.init.name)) {
+      // 直接别名允许指向外层变量（块内 `const p = o`、形参对象别名等）：
+      // 只排除内置/隐式全局名，避免快照集无故拉入 Math/undefined 等宿主
+      // 标识符；外层局部/形参别名必须进同一组，否则嵌套 fork 的快照复制
+      // 会断开 p 与 o 的引用身份。
+      if (
+        d.init?.type === "Identifier" &&
+        (declared.has(d.init.name) ||
+          (d.init.name !== "undefined" &&
+            d.init.name !== "NaN" &&
+            d.init.name !== "Infinity" &&
+            !HOST_INTRINSIC_SET.has(d.init.name)))
+      ) {
+        if (!parent.has(d.init.name)) parent.set(d.init.name, d.init.name);
         union(d.id.name, d.init.name);
       }
       parent.set(d.id.name, parent.get(d.id.name) ?? d.id.name);

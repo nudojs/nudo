@@ -14,11 +14,13 @@ import {
   formatContractSurfaceLine,
   type ContractSurfaceEntry,
 } from "@nudojs/service/emit";
-import { isNudoTargetPath, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
+import { isNudoTargetPathWithToolchain, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
+import { DIAG } from "@nudojs/core/internal";
 import {
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
+  diskCacheSignConfigErrorForTargets,
   pathErrorEntry,
   reportPathErrors,
   relFromCwd,
@@ -28,6 +30,19 @@ import {
 import { runContractDraft } from "./contract-draft.ts";
 import { runContractEmit } from "./contract-emit.ts";
 import { runContractFromDts } from "./contract-from-dts.ts";
+import { runContractAccept } from "./contract-accept.ts";
+import { runContractCoverage } from "./contract-coverage.ts";
+import { runContractLint } from "./contract-lint.ts";
+import { runContractFormat } from "./contract-format.ts";
+import { runContractApiDocs } from "./contract-api-docs.ts";
+import { runContractRegistry } from "./contract-registry.ts";
+import { CONTRACT_TEMPLATE_KINDS, resolveContractTemplate } from "./contract-template.ts";
+import {
+  runContractApiHash,
+  runContractApiDiff,
+  runContractHealth,
+  runContractSign,
+} from "./contract-governance.ts";
 
 // ---------------------------------------------------------------------------
 // contract — 契约：打印 / draft / emit
@@ -161,6 +176,7 @@ async function runContractPrint(
             signature: formatContractSurfaceLine(e),
             // 逃生标记（`skip` / `opaque`）与人类面同一来源：人类面是行内徽章
             ...(e.escape !== undefined ? { escape: e.escape } : {}),
+            ...(e.deprecation !== undefined ? { deprecation: e.deprecation } : {}),
             // BUG-081：机器面必须带同名字段（此前冲突 / 不可判定在契约面上完全无痕）
             ...(e.conflict !== undefined ? { conflict: e.conflict } : {}),
             ...(e.undecidable !== undefined ? { undecidable: e.undecidable } : {}),
@@ -259,12 +275,6 @@ type ContractJsonError = {
   suggestion?: string;
 };
 
-/** 某个 root 分析失败（解析 / 分析抛错）的机器面码。 */
-const CONTRACT_ANALYSIS_FAILED_CODE = "nudo:contract-analysis-failed";
-
-/** 某个 root 的分支层输出**不是 JSON 文档**（机器面拿不到合法载荷）的机器面码。 */
-const CONTRACT_JSON_PAYLOAD_INVALID_CODE = "nudo:contract-json-payload-invalid";
-
 /**
  * 错误条目（`pathErrors[]`）——路径错误与用法错误同字段（`check` 面同款）。
  *
@@ -319,7 +329,7 @@ async function captureRootDocument(
   try {
     await run();
   } catch (err) {
-    failure = { code: CONTRACT_ANALYSIS_FAILED_CODE, message: (err as Error).message };
+    failure = { code: DIAG.contractAnalysisFailed, message: (err as Error).message };
   } finally {
     console.log = original;
   }
@@ -330,7 +340,7 @@ async function captureRootDocument(
   } catch {
     return {
       ok: false,
-      code: CONTRACT_JSON_PAYLOAD_INVALID_CODE,
+      code: DIAG.contractJsonPayloadInvalid,
       message: "branch output is not a JSON document",
       raw,
     };
@@ -348,7 +358,39 @@ export function registerContractCommand(program: Command): void {
       "--from-dts",
       "Reverse TypeScript .d.ts / package types into a reviewable contract draft (NOT enforced)",
     )
-    .option("--write", "With --draft / --from-dts: write draft on disk")
+    .option(
+      "--accept",
+      "Promote reviewed *.nudo.draft.js / *.nudo.draft.ts drafts to formal sidecars (preview by default; use --write)",
+    )
+    .option(
+      "--coverage",
+      "Report exported callable contract coverage (handwritten/generated vs implicit)",
+    )
+    .option(
+      "--min-coverage <percent>",
+      "With --coverage: exit 1 when aggregate coverage is below <percent> (0-100)",
+    )
+    .option(
+      "--lint",
+      "Lint contract loading, surface consistency, and generated-section metadata (read-only)",
+    )
+    .option(
+      "--format",
+      "Canonicalize @generated section metadata in sidecars (preview by default; use --write)",
+    )
+    .option(
+      "--template <kind>",
+      `Print an official contract template to stdout (${CONTRACT_TEMPLATE_KINDS.join("|")})`,
+    )
+    .option(
+      "--api-docs",
+      "Generate deterministic Markdown API reference from exported contract surface entries (read-only; fail-closed)",
+    )
+    .option(
+      "--out <file>",
+      "With --api-docs or --registry: write the artifact to this file atomically instead of stdout",
+    )
+    .option("--write", "With --draft / --from-dts / --format / --accept: write output on disk")
     .option(
       "--fn <name>",
       "With --emit/--draft: only these export names (repeatable)",
@@ -361,26 +403,68 @@ export function registerContractCommand(program: Command): void {
     .option("--all", "With --emit: target every top-level export (prefer --fn)")
     .option(
       "--dry-run",
-      "With --emit, --draft --write or --from-dts --write: print a unified diff instead of writing",
+      "With --emit, --draft --write, --from-dts --write or --accept --write: print a unified diff instead of writing",
     )
     .option("--exit-on-diff", "With --emit + --dry-run: exit 1 when the sidecar would change")
     .option("--from <paths...>", "Usage-site files feeding domain evidence")
-    // 族 20 · Bug 1147：帮助文本与**实现**对齐 —— `--json` 是**三形态**通用
-    // （print / `--draft` / `--emit`）且**顶层恒为数组**；元素形状按形态不同。
-    // 改前写的是 "With --draft: …" ⇒ 用户以为 `--json` 只能配 `--draft`。
-    // ⚠ 只改文案，**不改行为**（三形态的 JSON 载荷形状见
-    // `runContractPrint` / `contract-draft.ts` / `contract-emit.ts`）。
+    // 族 20 · Bug 1147：帮助文本与**实现**对齐 —— `--json` 是**四形态**通用
+    // （print / `--draft` / `--emit` / `--from-dts`）且**顶层恒为数组**；
+    // 元素形状按形态不同。
+    // ⚠ 只改文案，**不改行为**（各形态的 JSON 载荷形状见
+    // `runContractPrint` / `contract-draft.ts` / `contract-emit.ts` /
+    // `contract-from-dts.ts`）。
     .option(
       "--json",
-      "Machine face for print / --draft / --emit: the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+      "Machine face for print / --draft / --emit / --from-dts / --coverage / --lint / --format / --accept / --api-docs / --registry: for print / --draft / --emit / --from-dts the top level is always a JSON array (one element per input), and the element shape differs per mode. " +
+        "--api-docs emits one { ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? } object. " +
+        "--registry emits one { ok, schema, entries[], out?, written?, pathErrors?, diagnostics? } object. " +
         "print elements: { file, entries[] }. " +
         "--draft elements: { file, draftPath, draftSource, diff, entries[] }. " +
-        "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }.",
+        "--emit elements: { file, sidecar, changed, written, skipped[], issues[], diff? }. " +
+        "--from-dts elements: { file, files[], inputs[], label, draftPath, draftSource, diff, stats, exports[], acceptTargets[], requested, dryRun, changed, draftable, written, refused? }. " +
+        "--coverage emits one { ok, minCoverage?, total, covered, handwritten, generated, implicit, coverage, files[], pathErrors?, targetErrors?, diagnostics? } object. " +
+        "--lint emits one { ok, summary, files[], pathErrors?, targetErrors? } object. " +
+        "--format emits one { ok, changed, written, files[], pathErrors?, targetErrors? } object. " +
+        "--accept emits one { ok, dryRun, force, items[{ input, target, valid, changed, written, dryRun, targetExists, wouldWrite, diff, refused?, errors? }], pathErrors?, targetErrors? } object. " +
+        "Path/usage errors use { pathErrors: [{ path, code, message, suggestion? }] }.",
     )
     // 族 20 · Bug 944：`--from-dts --write` 现在拒绝覆盖既有草稿（存在性检查）
     // ⇒ 需要一条**显式**的覆盖通道（与 `NUDO_DRAFT_FORCE=1` 环境变量等价，
     // 但走 CLI 面可见、可被脚本审计）。仅对 `--from-dts --write` 生效。
-    .option("--force", "With --from-dts --write: overwrite an existing draft")
+    .option("--force", "With --from-dts --write or --accept --write: overwrite an existing draft/target")
+    .option(
+      "--api-hash",
+      "Package governance mode: compute deterministic API hashes for explicit *.nudo.js / *.nudo.mjs paths",
+    )
+    .option(
+      "--api-diff <base>",
+      "Package governance mode: compare one target contract path against baseline <base> (additions compatible; removals/changes breaking)",
+    )
+    .option(
+      "--health",
+      "Package governance mode: check package contract health for a package directory (default: current directory)",
+    )
+    .option(
+      "--registry",
+      "Package governance mode: build a deterministic JSON registry from package directories (or package.json) and explicit *.nudo.js / *.nudo.mjs files",
+    )
+    .option(
+      "--sign <file>",
+      "Package governance mode: sign one declared package contract file (--key-id and --key required); prints the manifest signature declaration",
+    )
+    .option("--key-id <id>", "With --sign: signing key id recorded in nudo.contractSignatures")
+    .option(
+      "--key <path>",
+      "With --sign: path to the Ed25519 private key PEM (PKCS8)",
+    )
+    .option(
+      "--trusted",
+      "With --api-hash / --api-diff / --health / --registry: allow trusted sidecar-JS fallback after restricted runtime failure",
+    )
+    .option(
+      "--fail-on-breaking",
+      "With --api-diff: exit 1 when breaking API changes are reported",
+    )
     .action(
       async (
         paths: string[],
@@ -388,6 +472,14 @@ export function registerContractCommand(program: Command): void {
           emit?: boolean;
           draft?: boolean;
           fromDts?: boolean;
+          accept?: boolean;
+          coverage?: boolean;
+          minCoverage?: string;
+          lint?: boolean;
+          format?: boolean;
+          template?: string;
+          apiDocs?: boolean;
+          out?: string;
           write?: boolean;
           force?: boolean;
           fn?: string[];
@@ -396,6 +488,15 @@ export function registerContractCommand(program: Command): void {
           exitOnDiff?: boolean;
           from?: string[];
           json?: boolean;
+          apiHash?: boolean;
+          apiDiff?: string;
+          health?: boolean;
+          registry?: boolean;
+          sign?: string;
+          keyId?: string;
+          key?: string;
+          trusted?: boolean;
+          failOnBreaking?: boolean;
         },
       ) => {
         const jsonMode = opts.json === true;
@@ -428,12 +529,513 @@ export function registerContractCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
+        /**
+         * `--coverage` / `--lint` / `--format` machine face is one object (not
+         * the array used by the print/draft/emit/from-dts faces). Usage
+         * failures still carry a machine-readable reason in `pathErrors[]`.
+         */
+        const coverageUsageError = (message: string, suggestion?: string): void => {
+          if (jsonMode) {
+            console.log(
+              JSON.stringify(
+                {
+                  ok: false,
+                  pathErrors: [
+                    {
+                      path: "",
+                      code: USAGE_ERROR_CODE,
+                      message,
+                      ...(suggestion ? { suggestion } : {}),
+                    },
+                  ],
+                },
+                null,
+                2,
+              ),
+            );
+          } else {
+            console.error(message);
+            if (suggestion !== undefined) console.error(`fix:  ${suggestion}`);
+          }
+          process.exitCode = 1;
+        };
+        // `--accept` is its own promotion mode: it accepts draft sidecars
+        // (`*.nudo.draft.js` / `*.nudo.draft.ts`) and must never silently
+        // combine with any other contract mode or flag.
+        if (opts.accept === true) {
+          const acceptConflicts = [
+            opts.template !== undefined ? "--template" : undefined,
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage === true ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.apiDocs === true ? "--api-docs" : undefined,
+            opts.out !== undefined ? "--out" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (acceptConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --accept cannot be combined with ${acceptConflicts.join(" / ")}`,
+              "run --accept alone (only --write / --dry-run / --force / --json may accompany it)",
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --accept` needs at least one draft file",
+              "pass one or more *.nudo.draft.js / *.nudo.draft.ts files generated by --from-dts or nudo-migrate",
+            );
+            return;
+          }
+          await runContractAccept(paths, {
+            write: opts.write === true,
+            dryRun: opts.dryRun === true,
+            force: opts.force === true,
+            json: jsonMode,
+          });
+          return;
+        }
+        if (opts.template !== undefined) {
+          const templateConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage === true ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.apiDocs === true ? "--api-docs" : undefined,
+            opts.out !== undefined ? "--out" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (templateConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --template cannot be combined with ${templateConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (paths.length > 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --template <kind>` does not accept positional paths",
+              "redirect stdout to a file instead (e.g. `nudo contract --template fn > api.nudo.js`)",
+            );
+            return;
+          }
+          const resolved = resolveContractTemplate(opts.template, USAGE_ERROR_CODE);
+          if (resolved.kind === "error") {
+            coverageUsageError(resolved.error.message, resolved.error.suggestion);
+            return;
+          }
+          const template = resolved.template;
+          if (jsonMode) {
+            console.log(
+              JSON.stringify(
+                {
+                  ok: true,
+                  kind: template.kind,
+                  summary: template.summary,
+                  filename: template.filename,
+                  source: template.source,
+                },
+                null,
+                2,
+              ),
+            );
+          } else {
+            process.stdout.write(template.source);
+          }
+          return;
+        }
+        if (opts.apiDocs === true) {
+          const apiDocsConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage === true ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (apiDocsConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --api-docs cannot be combined with ${apiDocsConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (opts.out !== undefined && opts.out.trim() === "") {
+            coverageUsageError(
+              "Usage error: --out needs a file path",
+              "use e.g. --out docs/api.md",
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --api-docs` needs at least one path",
+              "pass one or more .js/.mjs/.cjs/.ts analysis targets (or a directory containing them)",
+            );
+            return;
+          }
+          const { targets, errors: targetErrors } = collectTargets(paths);
+          const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
+          const signErr = diskCacheSignConfigErrorForTargets(targets);
+          if (signErr) {
+            coverageUsageError(signErr);
+            return;
+          }
+          await runContractApiDocs(roots, {
+            ...(opts.out !== undefined ? { out: opts.out } : {}),
+            json: jsonMode,
+            targetErrors,
+            ...(roots.length === 0 && targets.length > 0 && targetErrors.length === 0
+              ? {
+                  noTargetsMessage: `Usage error: no nudo analysis targets in the given paths: ${paths.join(", ")}`,
+                }
+              : {}),
+          });
+          return;
+        }
+        if (opts.out !== undefined && opts.registry !== true) {
+          usageError("Usage error: --out requires --api-docs or --registry");
+          return;
+        }
+        if (
+          opts.minCoverage !== undefined &&
+          opts.coverage !== true &&
+          opts.lint !== true &&
+          opts.format !== true
+        ) {
+          usageError("Usage error: --min-coverage requires --coverage");
+          return;
+        }
+        let minCoverage: number | undefined;
+        if (opts.coverage === true) {
+          const coverageConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.lint === true ? "--lint" : undefined,
+            opts.format === true ? "--format" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (coverageConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --coverage cannot be combined with ${coverageConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (opts.minCoverage !== undefined) {
+            const raw = opts.minCoverage.trim();
+            const parsed = Number(raw);
+            if (raw === "" || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+              coverageUsageError(
+                "Usage error: --min-coverage expects a number between 0 and 100",
+                "use e.g. --min-coverage 80",
+              );
+              return;
+            }
+            minCoverage = parsed;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --coverage` needs at least one path",
+              "pass a file or directory to measure contract coverage",
+            );
+            return;
+          }
+        }
+        if (opts.lint === true) {
+          const lintConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage ? "--coverage" : undefined,
+            opts.format ? "--format" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (lintConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --lint cannot be combined with ${lintConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --lint` needs at least one path",
+              "pass a file or directory to lint contracts",
+            );
+            return;
+          }
+        }
+        if (opts.format === true) {
+          const formatConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.coverage ? "--coverage" : undefined,
+            opts.minCoverage !== undefined ? "--min-coverage" : undefined,
+            opts.force ? "--force" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.apiHash === true ? "--api-hash" : undefined,
+            opts.apiDiff !== undefined ? "--api-diff" : undefined,
+            opts.health === true ? "--health" : undefined,
+            opts.registry === true ? "--registry" : undefined,
+            opts.sign !== undefined ? "--sign" : undefined,
+            opts.keyId !== undefined ? "--key-id" : undefined,
+            opts.key !== undefined ? "--key" : undefined,
+            opts.trusted === true ? "--trusted" : undefined,
+            opts.failOnBreaking === true ? "--fail-on-breaking" : undefined,
+          ].filter((flag): flag is string => flag !== undefined);
+          if (formatConflicts.length > 0) {
+            coverageUsageError(
+              `Usage error: --format cannot be combined with ${formatConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (paths.length === 0) {
+            coverageUsageError(
+              "Usage error: `nudo contract --format` needs at least one path",
+              "pass a file or directory whose sidecars should be formatted",
+            );
+            return;
+          }
+        }
         // ---- 族 20 · Bug 659：模式分派顺序 = 「**先校验、后分派**」----
         // 改前 `--from-dts` 在**所有用法校验之前**短路 ⇒ `--emit` / `--draft` /
         // `--json` 被静默吞掉（`--from-dts --emit --draft` 不报互斥、exit 0；
         // `--from-dts --json` 的 stdout 是 draft 文本、不是 JSON）。
         // 改后 `--from-dts` 与其它模式**共用同一套校验**，分派在校验**之后**。
         //
+        // ⓪ 包契约治理模式（P2）：`--api-hash` / `--api-diff <base>` / `--health`
+        // 是独立模式，显式拒绝与 print/draft/emit/from-dts 组合（不许静默吞旗标）。
+        const governanceModes = [
+          opts.apiHash === true ? "--api-hash" : undefined,
+          opts.apiDiff !== undefined ? "--api-diff" : undefined,
+          opts.health === true ? "--health" : undefined,
+          opts.registry === true ? "--registry" : undefined,
+          opts.sign !== undefined ? "--sign" : undefined,
+        ].filter((m): m is string => m !== undefined);
+        if (governanceModes.length > 1) {
+          usageError(
+            `Usage error: ${governanceModes.join(" / ")} are mutually exclusive`,
+          );
+          return;
+        }
+        if (opts.keyId !== undefined && opts.sign === undefined) {
+          usageError("Usage error: --key-id requires --sign <file>");
+          return;
+        }
+        if (opts.key !== undefined && opts.sign === undefined) {
+          usageError("Usage error: --key requires --sign <file>");
+          return;
+        }
+        if (governanceModes.length === 0) {
+          if (opts.trusted === true) {
+            usageError("Usage error: --trusted requires --api-hash, --api-diff, --health, or --registry");
+            return;
+          }
+          if (opts.failOnBreaking === true) {
+            usageError("Usage error: --fail-on-breaking requires --api-diff <base>");
+            return;
+          }
+        } else {
+          const governanceConflicts = [
+            opts.emit ? "--emit" : undefined,
+            opts.draft ? "--draft" : undefined,
+            opts.fromDts ? "--from-dts" : undefined,
+            opts.write ? "--write" : undefined,
+            opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
+            opts.all ? "--all" : undefined,
+            opts.dryRun ? "--dry-run" : undefined,
+            opts.exitOnDiff ? "--exit-on-diff" : undefined,
+            opts.from && opts.from.length > 0 ? "--from" : undefined,
+            opts.force ? "--force" : undefined,
+          ].filter((m): m is string => m !== undefined);
+          if (governanceConflicts.length > 0) {
+            usageError(
+              `Usage error: ${governanceModes[0]} cannot be combined with ${governanceConflicts.join(" / ")}`,
+            );
+            return;
+          }
+          if (opts.failOnBreaking === true && opts.apiDiff === undefined) {
+            usageError("Usage error: --fail-on-breaking requires --api-diff <base>");
+            return;
+          }
+          if (opts.sign !== undefined) {
+            if (opts.trusted === true) {
+              usageError("Usage error: --trusted is not accepted with --sign");
+              return;
+            }
+            if (paths.length > 0) {
+              usageError(
+                "Usage error: `nudo contract --sign <file>` does not accept extra positional paths",
+              );
+              return;
+            }
+            runContractSign(opts.sign, {
+              keyId: opts.keyId,
+              keyPath: opts.key,
+              json: jsonMode,
+            });
+            return;
+          }
+          if (opts.apiHash === true) {
+            if (paths.length === 0) {
+              usageError("Usage error: `nudo contract --api-hash` needs at least one contract file path");
+              return;
+            }
+            const signErr = diskCacheSignConfigErrorForTargets(paths);
+            if (signErr) {
+              usageError(signErr);
+              return;
+            }
+            runContractApiHash(paths, { trusted: opts.trusted === true, json: jsonMode });
+            return;
+          }
+          if (opts.apiDiff !== undefined) {
+            if (paths.length !== 1) {
+              usageError(
+                "Usage error: `nudo contract <next> --api-diff <base>` needs exactly one target contract path",
+              );
+              return;
+            }
+            const signErr = diskCacheSignConfigErrorForTargets([opts.apiDiff, paths[0]!]);
+            if (signErr) {
+              usageError(signErr);
+              return;
+            }
+            runContractApiDiff(opts.apiDiff, paths[0]!, {
+              trusted: opts.trusted === true,
+              failOnBreaking: opts.failOnBreaking === true,
+              json: jsonMode,
+            });
+            return;
+          }
+          if (opts.health === true) {
+            if (paths.length > 1) {
+              usageError("Usage error: `nudo contract --health` accepts at most one package directory path");
+              return;
+            }
+            const signErr = diskCacheSignConfigErrorForTargets(paths.length > 0 ? paths : ["."]);
+            if (signErr) {
+              usageError(signErr);
+              return;
+            }
+            runContractHealth(paths[0] ?? ".", {
+              trusted: opts.trusted === true,
+              json: jsonMode,
+            });
+            return;
+          }
+          if (opts.registry === true) {
+            if (paths.length === 0) {
+              coverageUsageError(
+                "Usage error: `nudo contract --registry` needs at least one package directory or contract file path",
+                "pass a package directory, package.json, or explicit *.nudo.js / *.nudo.mjs contract file(s)",
+              );
+              return;
+            }
+            const signErr = diskCacheSignConfigErrorForTargets(paths);
+            if (signErr) {
+              coverageUsageError(signErr);
+              return;
+            }
+            if (opts.out !== undefined && opts.out.trim() === "") {
+              coverageUsageError(
+                "Usage error: --out needs a file path",
+                "use e.g. --out contracts.json",
+              );
+              return;
+            }
+            runContractRegistry(paths, {
+              ...(opts.out !== undefined ? { out: opts.out } : {}),
+              trusted: opts.trusted === true,
+              json: jsonMode,
+            });
+            return;
+          }
+        }
         // ① 路径面（`--from-dts` 自带专属用法错误 ⇒ 交给 runContractFromDts）
         if (!opts.fromDts && paths.length === 0) {
           // BUG-024：--from variadic 吞噬其后的位置参数——
@@ -483,10 +1085,10 @@ export function registerContractCommand(program: Command): void {
           );
           return;
         }
-        // ③ `--write` 需要草稿模式：**`--draft` 或 `--from-dts`**
-        //    （help 与 cli-reference 的口径都是「With --draft / --from-dts」）
-        if (opts.write === true && !opts.draft && !opts.fromDts) {
-          usageError("Usage error: --write requires --draft");
+        // ③ `--write` 需要草稿/格式模式：**`--draft` / `--from-dts` / `--format`**
+        //    （help 与 cli-reference 的口径都是「With --draft / --from-dts / --format」）
+        if (opts.write === true && !opts.draft && !opts.fromDts && !opts.format) {
+          usageError("Usage error: --write requires --draft, --from-dts, or --format");
           return;
         }
         // ④ `--exit-on-diff` 需要 `--emit --dry-run`（对所有模式生效，含 `--from-dts`）
@@ -494,16 +1096,7 @@ export function registerContractCommand(program: Command): void {
           usageError("--exit-on-diff requires --emit --dry-run");
           return;
         }
-        // ⑤ `--json` 与 `--from-dts` 互斥（`--from-dts` **没有** JSON 载荷契约
-        //    ⇒ 显式拒绝，不许「给了不生效且不报错」）
-        if (jsonMode && opts.fromDts) {
-          usageError(
-            "Usage error: --json cannot be combined with --from-dts",
-            "drop --json (--from-dts prints a reviewable draft, not a machine-readable payload)",
-          );
-          return;
-        }
-        // ⑥ BUG-100：`--from-dts` 与 `--emit` / `--fn` / `--all` 互斥
+        // ⑤ BUG-100：`--from-dts` 与 `--emit` / `--fn` / `--all` 互斥
         //
         // 改前：分派只把 `write` / `dryRun` / `force` 交给 `runContractFromDts`，
         // `opts.emit` / `opts.fn` / `opts.all` **既没转发也没校验** ⇒
@@ -512,8 +1105,8 @@ export function registerContractCommand(program: Command): void {
         // 漂移门禁**恒绿**（`--exit-on-diff` 永不生效）；`--fn` / `--all` 的过滤
         // 同样被吞（以为在筛某个函数，实际是全量草稿）。
         //
-        // 改后：与 ⑤（`--json`）**同一条策略** —— 「不许『给了不生效且不报错』」
-        // ⇒ 显式拒绝并指明替代命令。
+        // 改后：与其它模式**同一条策略** —— 「不许『给了不生效且不报错』」
+        // ⇒ 显式拒绝并指明替代命令。`--json` 是 `--from-dts` 的机器面（不再互斥）。
         const fromDtsConflicts = [
           opts.emit ? "--emit" : undefined,
           opts.fn && opts.fn.length > 0 ? "--fn" : undefined,
@@ -527,13 +1120,14 @@ export function registerContractCommand(program: Command): void {
           );
           return;
         }
-        // ⑦ 分派（校验之后）
+        // ⑥ 分派（校验之后）
         if (opts.fromDts) {
           await runContractFromDts(paths, {
             write: opts.write === true,
             dryRun: opts.dryRun === true,
             // 族 20 · Bug 944：显式覆盖通道（CLI 面可见；等价于 `NUDO_DRAFT_FORCE=1`）
             force: opts.force === true,
+            json: jsonMode,
           });
           return;
         }
@@ -548,15 +1142,58 @@ export function registerContractCommand(program: Command): void {
         // Bug 79：跨位置参数收敛 ⇒ 同一模块只打印/分析一遍。
         const { targets, errors: targetErrors } = collectTargets(paths);
         const allPathErrors = [...targetErrors, ...fromErrors];
-        if (!jsonMode) reportPathErrors(allPathErrors);
+        const roots = targets.filter((t) => isNudoTargetPathWithToolchain(t));
         // `nudo.cache.sign` 预检（B3 信任面）：签名开但 NUDO_CACHE_KEY 缺席 ⇒
         // 拒绝运行（打印面同样会开 iface 磁盘缓存；安全旋钮不静默降级）
         const signErr = diskCacheSignConfigError(targets);
+        if (opts.lint === true || opts.format === true) {
+          if (signErr) {
+            coverageUsageError(signErr);
+            return;
+          }
+          const common = {
+            json: jsonMode,
+            targetErrors,
+            ...(roots.length === 0 &&
+            targets.length > 0 &&
+            targetErrors.length === 0
+              ? {
+                  noTargetsMessage: `Usage error: no nudo analysis targets in the given paths: ${paths.join(", ")}`,
+                }
+              : {}),
+          };
+          if (opts.lint === true) {
+            await runContractLint(roots, common);
+          } else {
+            await runContractFormat(roots, {
+              ...common,
+              write: opts.write === true,
+            });
+          }
+          return;
+        }
+        if (opts.coverage === true) {
+          if (signErr) {
+            coverageUsageError(signErr);
+            return;
+          }
+          await runContractCoverage(roots, {
+            ...(minCoverage !== undefined ? { minCoverage } : {}),
+            json: jsonMode,
+            targetErrors,
+            ...(roots.length === 0 && targets.length > 0 && targetErrors.length === 0
+              ? {
+                  noTargetsMessage: `Usage error: no nudo analysis targets in the given paths: ${paths.join(", ")}`,
+                }
+              : {}),
+          });
+          return;
+        }
+        if (!jsonMode) reportPathErrors(allPathErrors);
         if (signErr) {
           usageError(signErr);
           return;
         }
-        const roots = targets.filter((t) => isNudoTargetPath(t));
         if (roots.length === 0) {
           if (jsonMode) {
             // --json：路径错误也必须有 body（绝不空 stdout + exit 1）
@@ -649,7 +1286,7 @@ export function registerContractCommand(program: Command): void {
           } else {
             // Bug 664：失败的 root 也必须进载荷（否则机器面看不到哪个文件失败）
             const shown = relFromCwd(t);
-            if (captured.code === CONTRACT_ANALYSIS_FAILED_CODE) {
+            if (captured.code === DIAG.contractAnalysisFailed) {
               console.error(`Error analyzing ${shown}: ${captured.message}`);
             } else {
               console.error(`Error: ${shown}: ${captured.message}`);

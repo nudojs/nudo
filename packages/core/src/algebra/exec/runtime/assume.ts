@@ -7,6 +7,7 @@ import type { Abs } from "../../abs.ts";
 import { termEquals, type Term } from "../../term.ts";
 import type { Pred } from "../../pred.ts";
 import { currentAssumePremises } from "../../state/runtime-state.ts";
+import { noteHeapBorn } from "../../state/heap-birth.ts";
 
 /**
  * issue #165：局部量引理锚定。`@nudo:assume <name> <= <name>` 从仅形参扩展到
@@ -65,14 +66,20 @@ export function $assumeAnchor(v: unknown, name: string): unknown {
           return m;
         }
         const nt: Term = { op: "var", id: name };
-        return { ...m, term: nt, pred: rewritePred(m.pred, m.term, nt) };
+        const renamed: Abs = { ...m, term: nt, pred: rewritePred(m.pred, m.term, nt) };
+        noteHeapBorn(renamed);
+        return renamed;
       });
-      return { ...a, shape: { ...(a.shape as object), members } } as Abs;
+      const out = { ...a, shape: { ...(a.shape as object), members } } as Abs;
+      noteHeapBorn(out);
+      return out;
     }
     return v;
   }
   const nt: Term = { op: "var", id: name };
-  return { ...a, term: nt, pred: rewritePred(a.pred, a.term, nt) };
+  const out: Abs = { ...a, term: nt, pred: rewritePred(a.pred, a.term, nt) };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -93,6 +100,8 @@ function rewritePred(p: Pred | undefined, oldT: Term, nt: Term): Pred | undefine
       case "ge":
         return { ...q, a: rt(q.a), b: rt(q.b) };
       case "typeof":
+      case "startsWith":
+      case "endsWith":
       case "assumeFinite":
         return { ...q, t: rt(q.t) };
       case "and":

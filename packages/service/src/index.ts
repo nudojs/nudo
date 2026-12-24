@@ -13,9 +13,14 @@
  * re-exports the analysis face below.
  */
 
+// 隐式工具链转译（Babel）注册：无 Babel 配置时内部钩子直接回退原有路径。
+import "./babel/register.ts";
+
 // ─── Analyzer（文件分析 / 诊断 / 调用点） ────────────────────────────
 export {
   type AnalysisResult,
+  type PreparedCheckAnalysis,
+  type RootEvalCapture,
   type FunctionAnalysis,
   type CaseResult,
   type CaseHint,
@@ -30,6 +35,7 @@ export {
   type SymbolTable,
   analyzeFile,
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   collectCallRecords,
   type CallRecord,
   buildModuleGraph,
@@ -97,11 +103,77 @@ export {
 } from "./what-if.ts";
 export {
   defaultLoadModule,
+  peekDefaultLoadModuleContent,
   safeLoadModule,
   moduleResolveCandidates,
   ModuleReadError,
   type LoadModule,
 } from "./load-module.ts";
+export {
+  resolvePackageContractForFile,
+  resolvePackageContractForSpec,
+  loadPackageContractFile,
+  loadPackageContractFileForProjection,
+  type PackageContractFileLookup,
+  type PackageContractSpecResult,
+  type PackageContractProjectionLoad,
+} from "./package-contract.ts";
+export {
+  PACKAGE_CONTRACT_API_ALGORITHM,
+  PackageContractApiError,
+  parsePackageContractEscapeMarker,
+  parsePackageContractDeprecation,
+  PACKAGE_CONTRACT_SIGNATURE_ALGORITHM,
+  parsePackageContractSignature,
+  describePackageContractApi,
+  packageContractApiHash,
+  diffPackageContractApis,
+  type PackageContractEscapeMarker,
+  type PackageContractDeprecation,
+  type PackageContractSignature,
+  type PackageContractApiExportKind,
+  type PackageContractApiEntry,
+  type PackageContractApiDescription,
+  type PackageContractApiChangeKind,
+  type PackageContractApiCompatibility,
+  type PackageContractApiChange,
+  type PackageContractApiDiff,
+} from "./package-contract-api.ts";
+export {
+  PACKAGE_CONTRACT_SIGNATURE_PAYLOAD_VERSION,
+  PACKAGE_CONTRACT_SIGNATURE_KIND,
+  createPackageContractSigningPayload,
+  packageContractSigningPayloadText,
+  generatePackageContractKeyPair,
+  parsePackageContractTrustKeys,
+  signPackageContract,
+  verifyPackageContractSignature,
+  type PackageContractSigningFile,
+  type PackageContractSigningPayload,
+  type PackageContractPayloadArgs,
+  type PackageContractSignArgs,
+  type PackageContractSignResult,
+  type PackageContractKeySet,
+  type PackageContractVerifyArgs,
+  type PackageContractVerifyResult,
+} from "./package-contract-signature.ts";
+export {
+  PACKAGE_CONTRACT_REGISTRY_SCHEMA,
+  buildPackageContractRegistry,
+  type PackageContractRegistrySource,
+  type PackageContractRegistryExport,
+  type PackageContractRegistryEntry,
+  type PackageContractRegistryDiagnostic,
+  type PackageContractRegistryReport,
+} from "./package-contract-registry.ts";
+export {
+  checkPackageContractHealth,
+  type PackageContractHealthSeverity,
+  type PackageContractHealthDiagnostic,
+  type PackageContractHealthDeprecation,
+  type PackageContractHealthEntry,
+  type PackageContractHealthReport,
+} from "./package-contract-governance.ts";
 export { collectLoadDepContents, type DepContent } from "./dep-contents.ts";
 
 // ─── Evaluator（Abs-native evaluator：evalAbsModuleGraph / runTranspiled） ─
@@ -187,12 +259,14 @@ export {
   applyBForkBudgetFromConfig,
   currentBForkBudgetLimit,
   DEFAULT_ANALYSIS_MODE,
+  DEFAULT_ANALYSIS_EXCLUDE,
   type NudoConfig,
   type NudoCacheConfig,
   type DiskCacheSignState,
   type ContractConfig,
   type AnalysisConfig,
   type CheckConfig,
+  type EntryThrowsPolicy,
   type AnalysisMode,
   type DiagnosticsLevel,
 } from "./evaluator/config.ts";
@@ -254,6 +328,11 @@ export {
   DiskCacheSignError,
   checkCacheKey,
   contractCacheKey,
+  testCacheKey,
+  healthCacheKey,
+  contractEmitCacheKey,
+  deriveCacheKey,
+  exportCacheKey,
   openDiskCache,
   sha256Hex,
   relativizePath,
@@ -263,7 +342,17 @@ export {
 } from "./disk-cache.ts";
 
 // ─── Paths / targets / watch / env-deps ─────────────────────────────
-export { isNudoTargetPath } from "./target-path.ts";
+export {
+  isNudoTargetPath,
+  isNudoTargetPathWithBabel,
+  isNudoTargetPathWithToolchain,
+} from "./target-path.ts";
+export {
+  getProjectToolchainStateForDir,
+  type BabelProjectToolchainState,
+  type NonBabelProjectToolchainState,
+  type ProjectToolchainState,
+} from "./toolchain/config.ts";
 export {
   collectNudoFiles,
   resolveTargetsCollect,
@@ -332,7 +421,7 @@ export {
 } from "./inject-assembly.ts";
 export { parseIgnoreThrows, configIgnoreThrows } from "./gate-config.ts";
 export { normalizeRealPath } from "./normalize-path.ts";
-export { writeFileAtomic } from "./write-atomic.ts";
+export { writeFileAtomic, writeFileAtomicAsync } from "./write-atomic.ts";
 export { typeAnnotationSourceOf } from "./type-annotation-resolve.ts";
 // 文件级注解环境工厂（跨文件导入表 + 同文件声明 / 值表）：nudojs check 与
 // service 分析面共用同一拼装点，被导入类型文件变更按签名失效。

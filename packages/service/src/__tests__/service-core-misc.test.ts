@@ -1346,7 +1346,7 @@ describe("module.exports = { f: fn } 的成员函数进普查", () => {
   resetAllAnalysisCaches();
 
 
-    expect(censusNames("module.exports = { get g() { return 1; } };")).toEqual([]);
+    expect(censusNames("module.exports = { get g() { return 1; } };")).toEqual(["g"]);
     expect(censusNames("module.exports = { set s(v) {} };")).toEqual([]);
   }
   {
@@ -1434,14 +1434,13 @@ describe("service 入口面按导出形态登记（与 check 入口面同一份�
     });
   }
 
-  it("getter 形态不收（Bug 996 已收口）；匿名 module.exports = fn 按 default 登记（Bug 6 后不再漏）", () => {
+  it("getter 是读值入口（与类访问器同口径）；匿名 module.exports = fn 按 default 登记（Bug 6 后不再漏）", () => {
   {
   resetAllAnalysisCaches();
 
 
-    // 语义索引入口表的 ObjectMethod 分支按 kind 过滤
-    // （getter/setter 不是可调用入口）。
-    expect(censusNames("module.exports = { get g() { return 1; } };")).toEqual([]);
+    // 对象字面量 getter 与类 getter 同为函数入口；setter 不是入口。
+    expect(censusNames("module.exports = { get g() { return 1; } };")).toEqual(["g"]);
   }
   {
   resetAllAnalysisCaches();

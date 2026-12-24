@@ -1,5 +1,5 @@
 import type { Node } from "@babel/types";
-import { TS_SIDECAR_KEY } from "./algebra/contract/ts-sidecar-keys.ts";
+import { TS_SIDECAR_KEY, markTsSidecarNode } from "./algebra/contract/ts-sidecar-keys.ts";
 
 /**
  * TS 剥除 pass（Babel typescript 插件 AST → 纯 JS AST）。
@@ -1141,6 +1141,11 @@ function transformValue(
         if (out) out.push(el);
         continue;
       }
+      // 原始值元素（声明指令等）剥除不改写 ⇒ 只在已开始复制时透传
+      if (typeof el !== "object") {
+        if (out) out.push(el);
+        continue;
+      }
       const r = transformValue(el, source, opts, ctx);
       if (r === REMOVE) {
         if (!out) {
@@ -1409,6 +1414,7 @@ function setSidecar(node: Node & Record<string, unknown>, key: string, value: un
     configurable: true,
     writable: true,
   });
+  markTsSidecarNode(node);
 }
 
 function setTypeText(node: Node & Record<string, unknown>, key: string, text: string): void {
@@ -1421,6 +1427,76 @@ function deleteTypeSyntaxFields(
   source: string | undefined,
   preserveTypeAnnotations: boolean,
 ): void {
+  const type = node.type;
+  // 快路径：这些 Babel 节点形态从结构上不可能携带 TS-only 字段（见
+  // @babel/types NODE_FIELDS）⇒ 省掉下面全部 megamorphic 属性读取。
+  switch (type) {
+    case "ExpressionStatement":
+    case "BlockStatement":
+    case "NumericLiteral":
+    case "StringLiteral":
+    case "BooleanLiteral":
+    case "NullLiteral":
+    case "BigIntLiteral":
+    case "RegExpLiteral":
+    case "MemberExpression":
+    case "OptionalMemberExpression":
+    case "BinaryExpression":
+    case "UnaryExpression":
+    case "LogicalExpression":
+    case "UpdateExpression":
+    case "AssignmentExpression":
+    case "ConditionalExpression":
+    case "SequenceExpression":
+    case "TemplateLiteral":
+    case "TemplateElement":
+    case "ObjectProperty":
+    case "ObjectExpression":
+    case "ArrayExpression":
+    case "SpreadElement":
+    case "ReturnStatement":
+    case "ThrowStatement":
+    case "BreakStatement":
+    case "ContinueStatement":
+    case "IfStatement":
+    case "ForStatement":
+    case "ForInStatement":
+    case "ForOfStatement":
+    case "WhileStatement":
+    case "DoWhileStatement":
+    case "SwitchStatement":
+    case "SwitchCase":
+    case "TryStatement":
+    case "CatchClause":
+    case "LabeledStatement":
+    case "DebuggerStatement":
+    case "EmptyStatement":
+    case "ThisExpression":
+    case "Super":
+    case "Import":
+    case "MetaProperty":
+    case "PrivateName":
+    case "JSXElement":
+    case "JSXFragment":
+    case "JSXExpressionContainer":
+    case "JSXText":
+    case "JSXAttribute":
+    case "JSXSpreadAttribute":
+    case "JSXMemberExpression":
+    case "JSXNamespacedName":
+    case "JSXEmptyExpression":
+    case "ExportDefaultDeclaration":
+    case "ExportSpecifier":
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+    case "Decorator":
+    case "Directive":
+    case "DirectiveLiteral":
+      return;
+    default:
+      break;
+  }
   const tp = node.typeParameters as { type?: string } | undefined;
   if (tp && typeof tp.type === "string" && tp.type.startsWith("TSTypeParameter")) {
     // 声明处（TSTypeParameterDeclaration）与调用处（TSTypeParameterInstantiation，
@@ -1489,7 +1565,7 @@ function deleteTypeSyntaxFields(
   // 表达式节点自己的 optional 语义（a?.b）不属于 TS 语法，不能动
   if (
     node.optional === true &&
-    (node.type === "Identifier" || node.type === "ObjectPattern" || node.type === "ArrayPattern" || node.type === "RestElement")
+    (type === "Identifier" || type === "ObjectPattern" || type === "ArrayPattern" || type === "RestElement")
   ) {
     delete node.optional;
   }
@@ -1498,14 +1574,16 @@ function deleteTypeSyntaxFields(
   // 上面的类成员清理块只覆盖 `Class*` 节点族 ⇒ 生成器照样打印 `a!` ⇒ 产物
   // `node --check` 报 Unexpected token '!'，而 `migrate strip` 仍 `wrote` + exit 0。
   // `!` 只是类型断言、无运行时语义（与 `tsc` 降级同形），直接删字段。
-  if (node.type === "VariableDeclarator" && node.definite === true) {
+  if (type === "VariableDeclarator" && node.definite === true) {
     delete node.definite;
   }
-  // 类的 implements 子句与继承泛型实参
-  if ("implements" in node) delete node.implements;
-  if ("superTypeParameters" in node) delete node.superTypeParameters;
-  // Babel 8 可能把继承泛型写在 typeArguments 上
-  if ("superTypeArguments" in node) delete node.superTypeArguments;
+  // 类的 implements 子句与继承泛型实参（Babel 只在这些节点形态上产出该字段）
+  if (type.startsWith("Class") || type === "DeclareClass") {
+    delete node.implements;
+    delete node.superTypeParameters;
+    // Babel 8 可能把继承泛型写在 typeArguments 上
+    delete node.superTypeArguments;
+  }
   // 类成员修饰符（`private` / `public` / `protected` / `readonly` / `abstract` /
   // `override` / `declare`）——TS-only 语法 ⇒ 产物面必须剥掉，否则 Node 解析不了
   // （Bug 672：`migrate strip` 写出的 `.js` 仍是 TS ⇒ `node --check` 失败）。
@@ -1519,7 +1597,7 @@ function deleteTypeSyntaxFields(
   // ⚠ 表达式节点自己的 `optional`（`a?.b` 的 OptionalMemberExpression）**不是**
   // TS 语法 ⇒ 上面的 `optional` 白名单（Identifier / ObjectPattern /
   // ArrayPattern / RestElement）保持原样，不动。
-  if (typeof node.type === "string" && node.type.startsWith("Class")) {
+  if (type.startsWith("Class")) {
     delete node.accessibility;
     delete node.readonly;
     delete node.abstract;
@@ -1815,7 +1893,11 @@ function transformNode(
   // keepTs 预降级（lowerCjsExportAssignments）产出的标记语句 + 上面刚降级的
   // 语句：分析面照常往下走（子节点仍要剥除），发射面（默认 "drop"）按旧行为
   // 删除并回报事实。
-  if (isCjsExportAssignment(node) && opts?.exportAssignment !== "cjs") {
+  if (
+    node.type === "ExpressionStatement" &&
+    isCjsExportAssignment(node) &&
+    opts?.exportAssignment !== "cjs"
+  ) {
     if (opts?.report) opts.report.exportAssignmentRemoved = true;
     return REMOVE;
   }
@@ -1953,10 +2035,10 @@ function transformNode(
   }
 
   for (const key in node) {
-    if (!Object.hasOwn(node, key)) continue;
-    if (SKIP_KEYS.has(key)) continue;
     const child = node[key];
     if (child === null || typeof child !== "object") continue;
+    if (!Object.hasOwn(node, key)) continue;
+    if (SKIP_KEYS.has(key)) continue;
     const r = transformValue(child, source, opts, ctx);
     if (r === REMOVE) {
       // 单槽位理论上不会收到 REMOVE（删除项均为数组上下文），防御性清槽
@@ -2027,6 +2109,121 @@ function hasLocalImport(ast: Node): boolean {
 }
 
 /**
+ * 廉价探测：AST 里是否存在任何会被 `stripTypes` 改写/删除的 TS-only 构造。
+ *
+ * 纯 JS 文件（或 `typescript.js` 这类被 TS 插件解析但本身无 TS 语法的源）
+ * 产出的 AST 没有任何 TS 节点/字段 ⇒ 整趟剥除必然是 no-op，可跳过
+ * `collectValueReferences` + `transformNode` 两次全树遍历（大文件上占主要
+ * 成本）。探测本身只做一次轻量树遍历，且遇到第一个 TS 构造立即返回 ⇒
+ * 真实 TS 文件的额外开销接近零。
+ *
+ * 保守性：任何拿不准的形态都返回 true（照常走完整剥除）；只有能在
+ * Babel AST 上**证明**无 TS 改写点时才返回 false。调用方还需排除带
+ * `resolveSpecifier` / `isTypeOnlyReExport` / `report` 的路径（这些选项
+ * 在纯 JS AST 上也可能产生可观察效果）。
+ */
+function hasTypeScriptSyntax(value: unknown): boolean {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      if (hasTypeScriptSyntax(value[i])) return true;
+    }
+    return false;
+  }
+  if (value === null || typeof value !== "object") return false;
+  const node = value as Record<string, unknown>;
+  const type = node.type;
+  if (typeof type !== "string") return false;
+  // 所有 TS-only AST 节点类型都以 "TS" 开头（TSTypeAnnotation / TSAsExpression /
+  // TSParameterProperty / TSEnumDeclaration / TSImportEqualsDeclaration …）。
+  if (type.charCodeAt(0) === 84 && type.charCodeAt(1) === 83) return true;
+  switch (type) {
+    case "Identifier":
+      if (node.optional === true) return true;
+      // 部分解析器形态：构造器参数属性修饰符直接挂在参数节点上
+      if ("accessibility" in node || "readonly" in node || "override" in node) return true;
+      break;
+    case "AssignmentPattern":
+      if ("accessibility" in node || "readonly" in node || "override" in node) return true;
+      break;
+    case "ObjectPattern":
+    case "ArrayPattern":
+    case "RestElement":
+      if (node.optional === true) return true;
+      break;
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+    case "ObjectMethod":
+    case "ClassMethod":
+    case "ClassPrivateMethod": {
+      // TS 的 `this` 形参（Babel 表示为 params 里名叫 this 的 Identifier）
+      const params = node.params;
+      if (Array.isArray(params)) {
+        for (let i = 0; i < params.length; i++) {
+          const p = params[i] as { type?: string; name?: string } | null | undefined;
+          if (p?.type === "Identifier" && p.name === "this") return true;
+        }
+      }
+      if (node.declare === true) return true;
+      break;
+    }
+    case "VariableDeclarator":
+      if (node.definite === true) return true;
+      break;
+    case "VariableDeclaration":
+      if (node.declare === true) return true;
+      break;
+    case "ImportDeclaration":
+      if (node.importKind === "type" || node.importKind === "typeof") return true;
+      break;
+    case "ImportSpecifier":
+    case "ExportSpecifier":
+      if (node.importKind !== undefined && node.importKind !== "value") return true;
+      if (node.exportKind !== undefined && node.exportKind !== "value") return true;
+      break;
+    case "ExportNamedDeclaration":
+    case "ExportAllDeclaration":
+      if (node.exportKind === "type") return true;
+      break;
+    case "ExpressionStatement":
+      // keepTs 降级产出的 `module.exports = X`（不可枚举标记）在默认发射面仍需删除
+      if (node[CJS_EXPORT_ASSIGNMENT] === true) return true;
+      break;
+    default:
+      break;
+  }
+  // 类节点上的 TS 修饰符 / heritage 字段（Babel 只在 Class* 节点上产出这些字段）
+  if (type.charCodeAt(0) === 67 && type.startsWith("Class")) {
+    if (
+      "implements" in node ||
+      "superTypeParameters" in node ||
+      "superTypeArguments" in node ||
+      "accessibility" in node ||
+      "readonly" in node ||
+      "abstract" in node ||
+      "override" in node ||
+      "declare" in node ||
+      "definite" in node ||
+      "optional" in node
+    ) {
+      return true;
+    }
+  } else if (type === "DeclareClass") {
+    if ("implements" in node || "superTypeParameters" in node || "superTypeArguments" in node) {
+      return true;
+    }
+  }
+  for (const key in node) {
+    const child = node[key];
+    if (child === null || typeof child !== "object") continue;
+    if (!Object.hasOwn(node, key)) continue;
+    if (SKIP_KEYS.has(key)) continue;
+    if (hasTypeScriptSyntax(child)) return true;
+  }
+  return false;
+}
+
+/**
  * 原地剥除 AST 中的 TS-only 语法节点/字段，返回同一棵 AST（便于链式使用）。
  * 不改写任何 loc/start/end；语句删除只影响所在数组，不重排兄弟节点。
  *
@@ -2040,6 +2237,16 @@ export function stripTypes<T extends Node>(ast: T, source?: string, opts?: Strip
   // Bug 445：值位置引用收集（**剥除前**算一次 ⇒ 整趟 pass 共用 ⇒
   // isTypeOnlyStatement 与 transformNode 的两处 import 判定同口径）。
   const report = opts?.report;
+  // 无任何 TS 改写点的纯 JS AST + 无副作用选项（report / resolveSpecifier /
+  // isTypeOnlyReExport）⇒ 整趟剥除是严格 no-op（默认 Route A 的大 JS 文件快路径）。
+  if (
+    report === undefined &&
+    opts?.resolveSpecifier === undefined &&
+    opts?.isTypeOnlyReExport === undefined &&
+    !hasTypeScriptSyntax(ast)
+  ) {
+    return ast;
+  }
   const needRefs = report !== undefined || hasLocalImport(ast);
   const { valueRefs, typeRefs, ambiguousRefs } = needRefs
     ? collectValueReferences(ast, report !== undefined)

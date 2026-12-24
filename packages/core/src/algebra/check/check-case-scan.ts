@@ -314,7 +314,11 @@ function constraintIsAnyLike(c: NudoConstraint): boolean {
     c.preds.length === 0 &&
     (c.members?.length ?? 0) === 0 &&
     !c.fields &&
+    !c.index &&
     !c.element &&
+    !c.tuple &&
+    !c.brand &&
+    !c.eff &&
     !c.fn
   );
 }
@@ -359,8 +363,8 @@ function witnessViolations(
     }
     return first;
   }
-  // shape：逐字段对账（缺字段 / 字段值 ⊭ 字段约束）
-  if (cc.fields) {
+  // shape / record：逐字段对账（缺字段 / 字段值 ⊭ 字段约束）+ index 值对账
+  if (cc.fields || cc.index) {
     const shape = w.shape.k === "brand" ? w.shape.shape.shape : w.shape;
     if (shape.k !== "obj") {
       if (witnessNoInfo(w)) return [];
@@ -388,7 +392,7 @@ function witnessViolations(
       return undefined;
     };
     const out: WitnessViolation[] = [];
-    for (const [key, field] of Object.entries(cc.fields)) {
+    for (const [key, field] of Object.entries(cc.fields ?? {})) {
       const slot = getSlot(shape.slots, key) ?? chainSlotOf(w, key);
       const fieldPath = path === "" ? key : `${path}.${key}`;
       if (!slot) {
@@ -418,6 +422,20 @@ function witnessViolations(
         out.push(...witnessViolations(field.constraint, fieldValue, fieldPath, depth + 1));
       }
     }
+    if (cc.index) {
+      const actualSlots = (shape as { slots: Record<string, { value: Abs; internal?: boolean; symbolKey?: boolean }> }).slots;
+      for (const [key, slot] of Object.entries(actualSlots)) {
+        if (slot.internal === true || slot.symbolKey === true) continue;
+        const fieldPath = path === "" ? key : `${path}.${key}`;
+        out.push(...witnessViolations(cc.index.value, slot.value, fieldPath, depth + 1));
+      }
+      const actualIndex = (shape as { index?: { value: Abs } }).index;
+      if (actualIndex !== undefined) {
+        out.push(
+          ...witnessViolations(cc.index.value, actualIndex.value, path === "" ? "<index>" : `${path}.<index>`, depth + 1),
+        );
+      }
+    }
     return out;
   }
   // array：逐元素对账
@@ -441,6 +459,75 @@ function witnessViolations(
       out.push(...witnessViolations(cc.element!, el, `${path}[${i}]`, depth + 1));
     });
     return out;
+  }
+  // tuple：固定前缀 / 洞位 / rest 逐位对账
+  if (cc.tuple) {
+    const tc = cc.tuple;
+    if (w.shape.k !== "tuple") {
+      if (witnessNoInfo(w)) return [];
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    const ws = w.shape;
+    const out: WitnessViolation[] = [];
+    const targetHoles = new Set(tc.holes ?? []);
+    const witnessHoles = new Set(ws.holes ?? []);
+    if (!tc.rest) {
+      if (ws.rest !== undefined) return [];
+      if (ws.elements.length !== tc.elements.length) {
+        return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+      }
+      for (let i = 0; i < tc.elements.length; i++) {
+        const wantHole = targetHoles.has(i);
+        if (wantHole !== witnessHoles.has(i)) {
+          return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+        }
+        if (wantHole) continue;
+        out.push(
+          ...witnessViolations(tc.elements[i]!, ws.elements[i]!, `${path}[${i}]`, depth + 1),
+        );
+      }
+      return out;
+    }
+    if (ws.rest !== undefined) return [];
+    if (ws.elements.length < tc.elements.length) {
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    for (let i = 0; i < tc.elements.length; i++) {
+      const wantHole = targetHoles.has(i);
+      if (wantHole !== witnessHoles.has(i)) {
+        return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+      }
+      if (wantHole) continue;
+      out.push(
+        ...witnessViolations(tc.elements[i]!, ws.elements[i]!, `${path}[${i}]`, depth + 1),
+      );
+    }
+    for (let i = tc.elements.length; i < ws.elements.length; i++) {
+      if (witnessHoles.has(i)) return [];
+      out.push(
+        ...witnessViolations(tc.rest, ws.elements[i]!, `${path}[${i}]`, depth + 1),
+      );
+    }
+    return out;
+  }
+  // brand：名义 + 内层
+  if (cc.brand) {
+    if (w.shape.k !== "brand") {
+      if (witnessNoInfo(w)) return [];
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    if (w.shape.name !== cc.brand.name) {
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    return witnessViolations(cc.brand.shape, w.shape.shape, path, depth + 1);
+  }
+  // eff：效应 kind + 内层
+  if (cc.eff) {
+    if (w.shape.k !== "eff" || w.shape.eff !== cc.eff.kind) {
+      if (witnessNoInfo(w)) return [];
+      return [{ actual: w, expected: formatConstraint(cc), path, missing: false }];
+    }
+    return witnessViolations(cc.eff.inner, w.shape.inner, path, depth + 1);
   }
   // fn 约束：Phase 1 只展示不执法 ⇒ 判不了，不猜
   if (cc.fn) return [];
@@ -508,7 +595,8 @@ export function scanCaseInconsistency(
 ): CheckIssue[] {
   const out: CheckIssue[] = [];
   // 快路径：无 case 指令则免整树 walk；无契约来源时 case 不可能 ⊄ 契约
-  // 指令住注释——字符串里的同形文本不算命中
+  // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:case")) return out;
   const directiveSrc = stripStringsKeepComments(source);
   if (!directiveSrc.includes("@nudo:case")) return out;
   const hasContractOrigin =
@@ -522,10 +610,16 @@ export function scanCaseInconsistency(
     args: string[],
     line: number | undefined,
   ): void => {
+    const caseInject =
+      opts.fromFile &&
+      opts.inject?.filename === undefined &&
+      opts.inject?.compilerFilename === undefined
+        ? { ...(opts.inject ?? {}), compilerFilename: opts.fromFile }
+        : opts.inject;
     const g = generalizeFromAst(fnName, source, {
       ...(file ? { file } : {}),
       modules: opts.modules,
-      ...(opts.inject ? { inject: opts.inject } : {}),
+      ...(caseInject ? { inject: caseInject } : {}),
     });
     if (!g) return;
     const paramNames = g.params;
@@ -633,7 +727,7 @@ export function scanCaseInconsistency(
       //    永不上报（假绿）。
       // 现在两者合流到同一条逐字段对账通道（口径对齐调用点面）。
       const cc = derefDeepConstraint(entry.constraint);
-      if (cc.fields || witnessIsStructure(arg)) {
+      if (cc.fields || cc.index || cc.tuple || cc.brand || cc.eff || witnessIsStructure(arg)) {
         for (const v of witnessViolations(cc, arg, "", 0)) {
           out.push({
             severity: "error",

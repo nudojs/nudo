@@ -1,0 +1,1030 @@
+/**
+ * Heap transaction / COW overlay for fork/switch arms (Phase 0/1).
+ *
+ * Lifecycle:
+ *   beginHeapFork()
+ *     pushHeapArm(); run arm; (copy escaped values while shared writes visible)
+ *     popHeapArm();  // capture after-state + restore baseline
+ *   endHeapFork()      // join per-arm states with joinAbs + apply in place
+ *
+ * Freshness: an Abs born after a frame's startSeq is arm-private and never
+ * snapshotted/merged for that frame (its in-arm mutations survive unchanged).
+ */
+import type { Abs, Shape } from "../../abs.ts";
+import { cloneAbsFacets, confJoin, isAbsLike, noteInPlaceWrite } from "../../abs.ts";
+import { joinAbs } from "../../objects.ts";
+import { fnProtoOf } from "../../state/class-registry.ts";
+import {
+  beginHeapAllocationTracking,
+  currentHeapAllocationSeq,
+  endHeapAllocationTracking,
+  heapAllocationSeqOf,
+  noteHeapBorn,
+  resetHeapBirthForTest,
+} from "../../state/heap-birth.ts";
+import {
+  addHeapWriteObserver,
+  noteHeapWrite,
+  setHeapWriteHandler,
+  type HeapWriteTarget,
+} from "../../state/heap-barrier.ts";
+import { $copy, registerLiveSnapshotCopy } from "./containers/obj.ts";
+import { isInjectedModuleValue } from "../../diagnostics/module-init.ts";
+import {
+  applyMergedHeapSide,
+  captureHeapSide,
+  restoreHeapSide,
+  type HeapSideState,
+} from "../../state/heap-side-tables.ts";
+
+// Side-table codecs register at module load (registration lives in owners).
+import "../../accessors.ts";
+import "../../abs-fn.ts";
+import "../../class-mark.ts";
+import "../../objects.ts";
+import "../../builtins/invariants.ts";
+import "../../key/instance-id.ts";
+import "../../state/class-registry.ts";
+import "./members.ts";
+import "./containers/member.ts";
+import "../../state/match-iter.ts";
+import "../../state/promise-side.ts";
+import "../../state/gen-suspend-side.ts";
+import "./url-live.ts";
+import "../super-access.ts";
+
+export { noteHeapWrite };
+
+type TargetSnapshot = {
+  /** Snapshot Abs view (cloned immediate containers, shared child Abs refs). */
+  view: Abs;
+  /** Side-table captures aligned with registered codecs. */
+  side: HeapSideState[];
+};
+
+type ArmEntry = {
+  baseline: TargetSnapshot;
+  after?: TargetSnapshot;
+};
+
+type ArmFrame = {
+  fork: ForkFrame;
+  /** Lazy: most fork arms write no shared heap targets (no Map allocation). */
+  touched: Map<Abs, ArmEntry> | null;
+  sharedWrites: boolean;
+  /** Arm-end path-copy views shared by all bindings in this arm. */
+  snapViews?: WeakMap<object, Abs | null>;
+};
+
+type ForkFrame = {
+  startSeq: number;
+  arms: ArmFrame[];
+};
+
+const forkStack: ForkFrame[] = [];
+const armStack: ArmFrame[] = [];
+
+// ---------------------------------------------------------------------------
+// Lazy COW snapshots (loop pack / generator capture / other snapshot sites)
+//
+// A snapshot is created as a shallow view (immediate shape containers cloned,
+// child Abs refs shared) plus a pending group. Nothing is deep-copied until a
+// write to a *reachable* target is about to happen. The write barrier then
+// materializes the affected snapshot group (deep-isolating only reachable
+// mutable nodes with a per-group memo) BEFORE the mutation. Snapshots whose
+// graph is never mutated stay lazy (O(immediate slots) at creation, no deep
+// copy), and unrelated writes do not materialize them (reachability check).
+// ---------------------------------------------------------------------------
+type PendingRecord = {
+  sourceRef: WeakRef<Abs>;
+  snapRef: WeakRef<Abs>;
+  /** Cached reachable mutable-object set (WeakSet: never retains the graph). */
+  reach?: WeakSet<object>;
+};
+
+type PendingGroup = {
+  memoRef: WeakRef<object>;
+  records: PendingRecord[];
+  birthSeq: number;
+};
+
+let pendingGroups: PendingGroup[] = [];
+let groupByMemo: WeakMap<object, PendingGroup> = new WeakMap();
+let pendingBySnap: WeakMap<object, PendingGroup> = new WeakMap();
+let materializingSnapshots = false;
+let writesSinceSnapshotPrune = 0;
+
+function isLeafShape(k: Shape["k"]): boolean {
+  return k === "prim" || k === "never" || k === "any" || k === "unknown";
+}
+
+function eachMutableChild(a: Abs, fn: (child: Abs) => void): void {
+  const s = a.shape;
+  switch (s.k) {
+    case "obj": {
+      const slots = s.slots;
+      for (const k in slots) {
+        if (Object.prototype.hasOwnProperty.call(slots, k)) fn(slots[k]!.value);
+      }
+      if (s.index) {
+        fn(s.index.key);
+        fn(s.index.value);
+      }
+      break;
+    }
+    case "arr":
+      fn(s.element);
+      break;
+    case "tuple":
+      for (const e of s.elements) fn(e);
+      if (s.rest) fn(s.rest);
+      break;
+    case "fn":
+      if (s.paramTypes) for (const p of s.paramTypes) fn(p);
+      if (s.returnType) fn(s.returnType);
+      if (s.slots) {
+        for (const k in s.slots) {
+          if (Object.prototype.hasOwnProperty.call(s.slots, k)) fn(s.slots[k]!.value);
+        }
+      }
+      break;
+    case "brand":
+      if (s.shape) fn(s.shape);
+      break;
+    case "eff":
+      if (s.inner) fn(s.inner);
+      if (s.rejected) fn(s.rejected);
+      break;
+    case "sum":
+      for (const m of s.members) fn(m);
+      break;
+    default:
+      break;
+  }
+}
+
+/** DFS from a snapshot view: true when target is reachable through live child
+ * refs. When the search misses, the visited mutable-node set is cached so
+ * later unrelated writes are O(1) Set membership checks. */
+function targetReachableFrom(rec: PendingRecord, snap: Abs, target: object): boolean {
+  const cached = rec.reach;
+  if (cached !== undefined) return cached.has(target);
+  if (snap === (target as unknown as Abs)) return true;
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [snap];
+  let found = false;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur)) continue;
+    if (isLeafShape(cur.shape.k)) continue;
+    if (cur === (target as unknown as Abs)) {
+      found = true;
+      break;
+    }
+    const id = cur as object;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    eachMutableChild(cur, (child) => {
+      if (!isAbsLike(child)) return;
+      if (isLeafShape(child.shape.k)) return;
+      if (child === (target as unknown as Abs)) {
+        found = true;
+        return;
+      }
+      stack.push(child);
+    });
+    if (found) break;
+  }
+  if (!found) rec.reach = seen;
+  return found;
+}
+
+function mapViewChildrenOf(view: Abs, mapChild: (child: Abs) => Abs): void {
+  const s = view.shape;
+  switch (s.k) {
+    case "obj": {
+      const slots = s.slots;
+      for (const k in slots) {
+        if (!Object.prototype.hasOwnProperty.call(slots, k)) continue;
+        const slot = slots[k]!;
+        slot.value = mapChild(slot.value);
+      }
+      if (s.index) {
+        s.index.key = mapChild(s.index.key);
+        s.index.value = mapChild(s.index.value);
+      }
+      break;
+    }
+    case "arr":
+      s.element = mapChild(s.element);
+      break;
+    case "tuple":
+      for (let i = 0; i < s.elements.length; i++) s.elements[i] = mapChild(s.elements[i]!);
+      if (s.rest) s.rest = mapChild(s.rest);
+      break;
+    case "fn":
+      if (s.paramTypes) {
+        for (let i = 0; i < s.paramTypes.length; i++) s.paramTypes[i] = mapChild(s.paramTypes[i]!);
+      }
+      if (s.returnType) s.returnType = mapChild(s.returnType);
+      if (s.slots) {
+        for (const k in s.slots) {
+          if (!Object.prototype.hasOwnProperty.call(s.slots, k)) continue;
+          const slot = s.slots[k]!;
+          slot.value = mapChild(slot.value);
+        }
+      }
+      break;
+    case "brand":
+      s.shape = mapChild(s.shape);
+      break;
+    case "eff":
+      s.inner = mapChild(s.inner);
+      if (s.rejected) s.rejected = mapChild(s.rejected);
+      break;
+    case "sum":
+      for (let i = 0; i < s.members.length; i++) s.members[i] = mapChild(s.members[i]!);
+      break;
+    default:
+      break;
+  }
+}
+
+function isolateChildrenOf(view: Abs, memo: WeakMap<object, Abs>): void {
+  mapViewChildrenOf(view, (child) => {
+    if (!isAbsLike(child)) return child;
+    if (isLeafShape(child.shape.k)) return child;
+    const hit = memo.get(child as object);
+    if (hit) return hit;
+    const copy = makeSnapshotView(child);
+    const side = captureHeapSide(child);
+    restoreHeapSide(copy, side);
+    memo.set(child as object, copy);
+    isolateChildrenOf(copy, memo);
+    return copy;
+  });
+}
+
+type LiveRecord = { source: Abs | undefined; snap: Abs };
+
+function liveRecordsOf(group: PendingGroup): LiveRecord[] {
+  const out: LiveRecord[] = [];
+  for (const rec of group.records) {
+    const snap = rec.snapRef.deref();
+    if (!snap) continue;
+    out.push({ source: rec.sourceRef.deref(), snap });
+  }
+  return out;
+}
+
+function materializeGroup(group: PendingGroup): void {
+  const live = liveRecordsOf(group);
+  if (live.length === 0) return;
+  const memo = new WeakMap<object, Abs>();
+  for (const rec of live) {
+    if (rec.source) memo.set(rec.source as object, rec.snap);
+  }
+  const done = new WeakSet<object>();
+  for (const rec of live) {
+    const id = rec.snap as object;
+    if (done.has(id)) continue;
+    done.add(id);
+    isolateChildrenOf(rec.snap, memo);
+  }
+}
+
+function prunePendingGroups(): void {
+  if (pendingGroups.length === 0) return;
+  let changed = false;
+  const kept: PendingGroup[] = [];
+  for (const g of pendingGroups) {
+    const live: PendingRecord[] = [];
+    for (const rec of g.records) {
+      if (rec.snapRef.deref() !== undefined) live.push(rec);
+      else {
+        rec.reach = undefined;
+        changed = true;
+      }
+    }
+    if (live.length > 0) {
+      if (live.length !== g.records.length) changed = true;
+      g.records = live;
+      kept.push(g);
+    } else {
+      changed = true;
+    }
+  }
+  if (changed) {
+    pendingGroups = kept;
+    rebuildPendingMaps();
+  }
+}
+
+/** Test/debug surface for pending snapshot bookkeeping (no public API). */
+export function pendingSnapshotDebugForTest(): {
+  groups: number;
+  records: number;
+  reachCached: number;
+} {
+  let records = 0;
+  let reachCached = 0;
+  for (const g of pendingGroups) {
+    for (const rec of g.records) {
+      records++;
+      if (rec.reach !== undefined) reachCached++;
+    }
+  }
+  return { groups: pendingGroups.length, records, reachCached };
+}
+
+export function prunePendingSnapshotsForTest(): void {
+  prunePendingGroups();
+  rebuildPendingMaps();
+}
+
+function rebuildPendingMaps(): void {
+  const nextSnap = new WeakMap<object, PendingGroup>();
+  const nextMemo = new WeakMap<object, PendingGroup>();
+  for (const g of pendingGroups) {
+    const memo = g.memoRef.deref();
+    if (memo) nextMemo.set(memo, g);
+    for (const rec of g.records) {
+      const snap = rec.snapRef.deref();
+      if (snap) nextSnap.set(snap as object, g);
+    }
+  }
+  groupByMemo = nextMemo;
+  pendingBySnap = nextSnap;
+}
+
+function materializeGroups(groups: PendingGroup[]): void {
+  if (groups.length === 0) return;
+  materializingSnapshots = true;
+  const chosen = new Set(groups);
+  pendingGroups = pendingGroups.filter((g) => !chosen.has(g));
+  rebuildPendingMaps();
+  try {
+    for (const g of groups) materializeGroup(g);
+  } finally {
+    materializingSnapshots = false;
+    syncWriteHandler();
+  }
+}
+
+function materializeForWrite(target: HeapWriteTarget): void {
+  if (pendingGroups.length === 0) return;
+  if (pendingGroups.length > 32 || ++writesSinceSnapshotPrune >= 64) {
+    writesSinceSnapshotPrune = 0;
+    prunePendingGroups();
+  }
+  const snapGroup = pendingBySnap.get(target as object);
+  if (snapGroup) {
+    materializeGroups([snapGroup]);
+    return;
+  }
+  const tBirth = heapAllocationSeqOf(target as object);
+  const affected: PendingGroup[] = [];
+  for (const g of pendingGroups) {
+    if (tBirth !== undefined && tBirth > g.birthSeq) continue;
+    let hit = false;
+    for (const rec of g.records) {
+      const snap = rec.snapRef.deref();
+      if (!snap) continue;
+      if (targetReachableFrom(rec, snap, target as object)) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) affected.push(g);
+  }
+  if (affected.length > 0) materializeGroups(affected);
+}
+
+/** Materialize every pending lazy snapshot now (explicit checkpoint / before
+ * transaction rollback/merge mutates shared targets in place). */
+export function materializePendingSnapshots(): void {
+  if (pendingGroups.length === 0 || materializingSnapshots) return;
+  prunePendingGroups();
+  materializeGroups(pendingGroups.slice());
+}
+
+/**
+ * Lazy COW snapshot: shallow view of `a` registered for copy-on-first-write.
+ * `memo` is shared across one snapshot batch so aliases keep identity (like
+ * `$copy`'s memo). Leaf shapes return themselves. Host non-Abs values pass
+ * through unchanged (same fail-closed contract as `$copy`).
+ */
+export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
+  if (!isAbsLike(a)) return a;
+  if (isLeafShape(a.shape.k)) return a;
+  const m = memo ?? new WeakMap<object, Abs>();
+  const hit = m.get(a as object);
+  if (hit) return hit;
+  let group = groupByMemo.get(m as object);
+  if (!group) {
+    if (pendingGroups.length > 64) prunePendingGroups();
+    group = {
+      memoRef: new WeakRef(m),
+      records: [],
+      birthSeq: currentHeapAllocationSeq(),
+    };
+    groupByMemo.set(m as object, group);
+    pendingGroups.push(group);
+  }
+  const view = makeSnapshotView(a);
+  const side = captureHeapSide(a);
+  restoreHeapSide(view, side);
+  m.set(a as object, view);
+  const rec: PendingRecord = { sourceRef: new WeakRef(a), snapRef: new WeakRef(view) };
+  group.records.push(rec);
+  pendingBySnap.set(view as object, group);
+  syncWriteHandler();
+  return view;
+}
+
+// Fork baselines for injected module values: the module table holds process-wide
+// singletons whose identity must not be mutated in place by an arm transaction.
+// Deep-copy the baseline and mark it so each arm entry deep-copies again (the
+// pre-Phase-2 isolation semantics for imported values).
+const injectedForkBaselines = new WeakSet<object>();
+
+/** 对象图是否可达注入模块值（局部包装 `{ a: box }` / 嵌套容器写也须隔离：
+ * 只按根本身是否带标记会漏掉包装层，臂写会经共享子对象污染模块图）。只在
+ * 根未带标记时走（快照根必须已在 forkMemberRootNames 里，范围受限）。 */
+export function absGraphReachesInjected(a: Abs): boolean {
+  return graphReachesInjected(a);
+}
+
+function graphReachesInjected(a: Abs): boolean {
+  const seen = new Set<object>();
+  const stack: Abs[] = [a];
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur)) continue;
+    const id = cur as object;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (isInjectedModuleValue(cur)) return true;
+    if (isLeafShape(cur.shape.k)) continue;
+    eachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return;
+      if (!seen.has(child as object)) stack.push(child);
+    });
+  }
+  return false;
+}
+
+export function $forkBaseline(a: Abs, memo?: WeakMap<object, Abs>): Abs {
+  if (!isAbsLike(a)) return a;
+  if (isLeafShape(a.shape.k)) return a;
+  if (!isInjectedModuleValue(a) && !graphReachesInjected(a)) return a;
+  const m = memo ?? new WeakMap<object, Abs>();
+  const hit = m.get(a as object);
+  if (hit) {
+    injectedForkBaselines.add(hit as object);
+    return hit;
+  }
+  const copy = $copy(a, m);
+  injectedForkBaselines.add(copy as object);
+  return copy;
+}
+
+/**
+ * Shallow arm copy for union (sum) bindings: clone the sum root and each
+ * member root's immediate shape/side tables (recursively through nested sums),
+ * sharing deeper children. Sum receivers distribute in-place writes to member
+ * containers; leaving them shared would make the heap transaction track/merge
+ * huge abstract graphs across nested recursive forks (lodash _baseFlatten).
+ */
+function shallowArmCopy(a: Abs, memo: WeakMap<object, Abs>): Abs {
+  if (!isAbsLike(a) || isLeafShape(a.shape.k)) return a;
+  const hit = memo.get(a as object);
+  if (hit) return hit;
+  const copy = makeSnapshotView(a);
+  const side = captureHeapSide(a);
+  restoreHeapSide(copy, side);
+  if (a.shape.k === "tuple" || a.shape.k === "arr") registerLiveSnapshotCopy(copy, a);
+  memo.set(a as object, copy);
+  if (a.shape.k === "sum" && copy.shape.k === "sum") {
+    const members = (a.shape as Extract<Shape, { k: "sum" }>).members;
+    copy.shape.members = members.map((m) => shallowArmCopy(m, memo));
+  }
+  return copy;
+}
+
+export function $forkArmInit(snap: Abs, memo?: WeakMap<object, Abs>): Abs {
+  if (!isAbsLike(snap)) return snap;
+  if (isLeafShape(snap.shape.k)) return snap;
+  const m = memo ?? new WeakMap<object, Abs>();
+  const hit = m.get(snap as object);
+  if (hit) return hit;
+  if (injectedForkBaselines.has(snap as object)) return $copy(snap, m);
+  const k = snap.shape.k;
+  if (k === "sum") return shallowArmCopy(snap, m);
+  return snap;
+}
+
+/** Path-copy only nodes in `top.touched` and their ancestors reachable from
+ * `root`, sharing untouched subtrees. Preserves aliases/cycles and side tables
+ * via a per-arm view cache. */
+function buildArmView(root: Abs, top: ArmFrame): Abs {
+  const views = (top.snapViews ??= new WeakMap<object, Abs | null>());
+  const cached = views.get(root as object);
+  if (cached !== undefined) return cached ?? root;
+  const touched = top.touched;
+  if (touched === null || touched.size === 0) {
+    views.set(root as object, null);
+    return root;
+  }
+  const nodes = new Map<Abs, Abs[]>();
+  const parents = new Map<Abs, Abs[]>();
+  const seen = new Set<object>();
+  const stack: Abs[] = [root];
+  let anyTouched = false;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur) || isLeafShape(cur.shape.k)) continue;
+    const id = cur as object;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (touched.has(cur)) anyTouched = true;
+    const kids: Abs[] = [];
+    eachMutableChild(cur, (ch) => {
+      if (!isAbsLike(ch) || isLeafShape(ch.shape.k)) return;
+      kids.push(ch);
+      let ps = parents.get(ch);
+      if (!ps) {
+        ps = [];
+        parents.set(ch, ps);
+      }
+      ps.push(cur);
+      if (!seen.has(ch as object)) stack.push(ch);
+    });
+    nodes.set(cur, kids);
+  }
+  if (!anyTouched) {
+    for (const n of nodes.keys()) {
+      if (views.get(n as object) === undefined) views.set(n as object, null);
+    }
+    return root;
+  }
+  const need = new Set<Abs>();
+  const q: Abs[] = [];
+  for (const n of nodes.keys()) {
+    if (touched.has(n as Abs)) {
+      need.add(n);
+      q.push(n);
+    }
+  }
+  while (q.length > 0) {
+    const cur = q.pop()!;
+    const ps = parents.get(cur);
+    if (!ps) continue;
+    for (const p of ps) {
+      if (!need.has(p)) {
+        need.add(p);
+        q.push(p);
+      }
+    }
+  }
+  if (!need.has(root)) {
+    for (const n of nodes.keys()) {
+      if (views.get(n as object) === undefined) views.set(n as object, null);
+    }
+    return root;
+  }
+  const created: Abs[] = [];
+  for (const n of need) {
+    if (views.get(n as object) !== undefined) continue;
+    const view = makeSnapshotView(n);
+    const side = captureHeapSide(n);
+    restoreHeapSide(view, side);
+    views.set(n as object, view);
+    created.push(view);
+  }
+  for (const view of created) {
+    mapViewChildrenOf(view, (child) => {
+      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return child;
+      const v = views.get(child as object);
+      if (v !== undefined) return v ?? child;
+      views.set(child as object, null);
+      return child;
+    });
+  }
+  for (const n of nodes.keys()) {
+    if (!need.has(n) && views.get(n as object) === undefined) {
+      views.set(n as object, null);
+    }
+  }
+  return views.get(root as object) ?? root;
+}
+
+/**
+ * Arm-end slot snapshot for fork/switch: path-copy touched descendants and
+ * their ancestors when the current arm actually mutated shared heap state,
+ * otherwise the value itself. Rebound bindings carry the rebound value directly.
+ */
+export function $forkArmSnap(a: Abs, baseline: Abs): Abs {
+  if (!isAbsLike(a)) return a;
+  if (isLeafShape(a.shape.k)) return a;
+  const top = armStack[armStack.length - 1];
+  if (!top || !top.sharedWrites) return a;
+  void baseline;
+  return buildArmView(a, top);
+}
+
+/** Read a snapshot value into live code: if it is a lazy snapshot, materialize
+ * its group first so the returned value is a plain Abs with no pending lazy
+ * state; callers that need an independent live copy should still `$copy`. */
+export function materializeSnapshotValue(a: Abs): Abs {
+  if (!isAbsLike(a)) return a;
+  const g = pendingBySnap.get(a as object);
+  if (g) materializeGroups([g]);
+  return a;
+}
+
+/** Runtime helper for codegen: freeze a snapshot value before it is joined into
+ * a live binding (so no pending lazy view escapes into mutable user state). */
+export function $snapFreeze(a: Abs): Abs {
+  return materializeSnapshotValue(a);
+}
+
+function cloneSlotRecord<T extends { value: Abs }>(slot: T): T {
+  return { ...slot };
+}
+
+function cloneSlotsMap(slots: Record<string, { value: Abs }>): Record<string, { value: Abs }> {
+  const out: Record<string, { value: Abs }> = {};
+  for (const k of Object.keys(slots)) {
+    if (k === "__proto__") {
+      Object.defineProperty(out, k, {
+        value: cloneSlotRecord(slots[k]!),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    } else {
+      out[k] = cloneSlotRecord(slots[k]!);
+    }
+  }
+  return out;
+}
+
+function copyOwnSymbolDescriptors(from: object, to: object): void {
+  for (const sym of Object.getOwnPropertySymbols(from)) {
+    const desc = Object.getOwnPropertyDescriptor(from, sym);
+    if (desc) Object.defineProperty(to, sym, desc);
+  }
+}
+
+/** Clone the target's immediate shape containers while keeping child Abs refs. */
+export function cloneImmediateShape(s: Shape): Shape {
+  switch (s.k) {
+    case "obj": {
+      const shape: Extract<Shape, { k: "obj" }> = {
+        k: "obj",
+        slots: cloneSlotsMap(s.slots) as typeof s.slots,
+      };
+      if (s.index) shape.index = { ...s.index };
+      if (s.open) shape.open = true;
+      if (s.view) shape.view = s.view;
+      return shape;
+    }
+    case "arr":
+      return { k: "arr", element: s.element };
+    case "tuple": {
+      const shape: Extract<Shape, { k: "tuple" }> = {
+        k: "tuple",
+        elements: s.elements.slice(),
+      };
+      if (s.rest) shape.rest = s.rest;
+      if (s.holes) shape.holes = s.holes.slice();
+      return shape;
+    }
+    case "fn": {
+      const shape: Extract<Shape, { k: "fn" }> = { ...s };
+      if (s.params) shape.params = s.params.slice();
+      if (s.optionalParams) shape.optionalParams = s.optionalParams.slice();
+      if (s.paramTypes) shape.paramTypes = s.paramTypes.slice();
+      if (s.overloads) shape.overloads = s.overloads.map((o) => ({ ...o, paramTypes: o.paramTypes.slice() }));
+      if (s.slots) shape.slots = cloneSlotsMap(s.slots) as typeof s.slots;
+      copyOwnSymbolDescriptors(s, shape);
+      return shape;
+    }
+    case "brand": {
+      const shape: Extract<Shape, { k: "brand" }> = {
+        k: "brand",
+        name: s.name,
+        shape: s.shape,
+      };
+      if (s.ctor !== undefined) shape.ctor = s.ctor;
+      if (s.tv !== undefined) shape.tv = s.tv;
+      if (s.qid !== undefined) shape.qid = s.qid;
+      if (s.args) shape.args = s.args.slice();
+      return shape;
+    }
+    case "eff": {
+      const shape: Extract<Shape, { k: "eff" }> = { k: "eff", eff: s.eff, inner: s.inner };
+      if (s.rejected) shape.rejected = s.rejected;
+      if (s.unsettled) shape.unsettled = true;
+      return shape;
+    }
+    case "sum":
+      return { k: "sum", members: s.members.slice() };
+    default:
+      return { ...s };
+  }
+}
+
+function makeSnapshotView(target: Abs): Abs {
+  const view: Abs = {
+    shape: cloneImmediateShape(target.shape),
+    term: target.term,
+    pred: target.pred,
+    conf: target.conf,
+  };
+  if (target.pathNote !== undefined) view.pathNote = target.pathNote;
+  if (target.facets !== undefined) view.facets = cloneAbsFacets(target.facets);
+  noteHeapBorn(view);
+  return view;
+}
+
+function snapshotTarget(target: Abs): TargetSnapshot {
+  const view = makeSnapshotView(target);
+  const side = captureHeapSide(target);
+  restoreHeapSide(view, side);
+  return { view, side };
+}
+
+function assignRootFrom(target: Abs, snapView: Abs): void {
+  target.shape = cloneImmediateShape(snapView.shape);
+  target.term = snapView.term;
+  target.pred = snapView.pred;
+  target.conf = snapView.conf;
+  if (snapView.pathNote !== undefined) target.pathNote = snapView.pathNote;
+  else delete target.pathNote;
+  if (snapView.facets !== undefined) target.facets = cloneAbsFacets(snapView.facets);
+  else delete target.facets;
+}
+
+function restoreTarget(target: Abs, snap: TargetSnapshot): void {
+  assignRootFrom(target, snap.view);
+  restoreHeapSide(target, snap.side);
+}
+
+function combinedWriteHandler(target: HeapWriteTarget): void {
+  if (materializingSnapshots) return;
+  if (pendingGroups.length > 0) materializeForWrite(target);
+  noteHeapWriteImpl(target as Abs);
+}
+
+function syncWriteHandler(): void {
+  setHeapWriteHandler(
+    armStack.length > 0 || pendingGroups.length > 0 ? combinedWriteHandler : null,
+  );
+}
+
+function noteHeapWriteImpl(target: Abs, seen?: Set<Abs>): void {
+  if (armStack.length === 0) return;
+  if (!target || typeof target !== "object" || !("shape" in (target as object))) return;
+  if (seen?.has(target)) return;
+  const birth = heapAllocationSeqOf(target as object);
+  for (let i = armStack.length - 1; i >= 0; i--) {
+    const arm = armStack[i]!;
+    // Arm-private (born after this fork began): never baseline/rollback/merged.
+    if (birth !== undefined && birth > arm.fork.startSeq) continue;
+    arm.sharedWrites = true;
+    let touched = arm.touched;
+    if (touched === null) {
+      touched = new Map();
+      arm.touched = touched;
+    }
+    if (!touched.has(target)) {
+      touched.set(target, { baseline: snapshotTarget(target) });
+    }
+  }
+  // Brand receivers own their inner Abs (class instance / Arguments / Proxy):
+  // writes mutate the inner's slot/shape state through the brand, so track it
+  // as its own location before mutation.
+  if (target.shape.k === "brand") {
+    const inner = target.shape.shape;
+    if (inner && inner !== target) {
+      const s = seen ?? new Set<Abs>();
+      s.add(target);
+      noteHeapWriteImpl(inner, s);
+    }
+  }
+}
+
+export function beginHeapFork(): void {
+  // Lazy snapshots taken before the fork must be isolated while targets still
+  // hold their pre-arm state; also avoids marking materialized copies as born
+  // inside the fork (they are pre-existing shared values for the transaction).
+  materializePendingSnapshots();
+  const frame: ForkFrame = { startSeq: currentHeapAllocationSeq(), arms: [] };
+  forkStack.push(frame);
+  beginHeapAllocationTracking();
+}
+
+export function pushHeapArm(): void {
+  const fork = forkStack[forkStack.length - 1];
+  if (!fork) return;
+  const arm: ArmFrame = { fork, touched: null, sharedWrites: false };
+  armStack.push(arm);
+  syncWriteHandler();
+}
+
+export function heapArmHasSharedWrites(): boolean {
+  const top = armStack[armStack.length - 1];
+  return top ? top.sharedWrites : false;
+}
+
+export function popHeapArm(): void {
+  const arm = armStack.pop();
+  if (!arm) return;
+  try {
+    // Snapshot views must be isolated before baseline restore mutates targets.
+    materializePendingSnapshots();
+    arm.snapViews = undefined;
+    if (arm.touched !== null) {
+      for (const [target, entry] of arm.touched) {
+        entry.after = snapshotTarget(target);
+        restoreTarget(target, entry.baseline);
+      }
+    }
+  } finally {
+    arm.snapViews = undefined;
+    arm.fork.arms.push(arm);
+    syncWriteHandler();
+  }
+}
+
+function mergeForkFrame(frame: ForkFrame): void {
+  if (frame.arms.length === 0) return;
+  const targets = new Set<Abs>();
+  for (const arm of frame.arms) {
+    if (arm.touched !== null) for (const target of arm.touched.keys()) targets.add(target);
+  }
+  if (targets.size === 0) return;
+  for (const target of targets) {
+    let baseline: TargetSnapshot | undefined;
+    for (const arm of frame.arms) {
+      const entry = arm.touched?.get(target);
+      if (entry) {
+        baseline = entry.baseline;
+        break;
+      }
+    }
+    if (!baseline) continue;
+    const views: Abs[] = [];
+    const armSide: HeapSideState[][] = [];
+    for (const arm of frame.arms) {
+      const entry = arm.touched?.get(target);
+      if (entry?.after) {
+        views.push(entry.after.view);
+        armSide.push(entry.after.side);
+      } else {
+        views.push(baseline.view);
+        armSide.push(baseline.side);
+      }
+    }
+    let merged = views[0]!;
+    for (let i = 1; i < views.length; i++) merged = joinAbs(merged, views[i]!);
+    if (target.shape.k === "fn") merged = mergeFnTargetViews(target, views, merged);
+    assignRootFrom(target, merged);
+    applyMergedHeapSide(target, merged, armSide, baseline.side);
+    noteInPlaceWrite(target);
+  }
+}
+
+/**
+ * Heap transaction merge for a stable fn Abs target (host function facade /
+ * function-expression expando): keep one fn shape and join its slots, marking
+ * slots that are absent in some arm optional instead of collapsing the whole
+ * target into a sum of function values. Prototype override absent in an arm
+ * joins the target's default prototype (not "absent = undefined").
+ */
+function mergeFnTargetViews(target: Abs, views: Abs[], fallback: Abs): Abs {
+  if (!views.every((v) => v.shape.k === "fn")) return fallback;
+  const firstShape = views[0]!.shape as Extract<Shape, { k: "fn" }>;
+  const keys = new Set<string>();
+  for (const v of views) {
+    const slots = (v.shape as Extract<Shape, { k: "fn" }>).slots;
+    if (slots) for (const k of Object.keys(slots)) keys.add(k);
+  }
+  if (keys.size === 0) return fallback;
+  const defaultProto = target.shape.k === "fn" ? fnProtoOf(target) : undefined;
+  const slots: NonNullable<Extract<Shape, { k: "fn" }>["slots"]> = {};
+  for (const k of keys) {
+    let joined: Abs | undefined;
+    let missing = false;
+    let optional = false;
+    let readonly = true;
+    for (const v of views) {
+      const sh = v.shape as Extract<Shape, { k: "fn" }>;
+      const slot = sh.slots && Object.prototype.hasOwnProperty.call(sh.slots, k) ? sh.slots[k] : undefined;
+      if (!slot) {
+        missing = true;
+        readonly = false;
+        continue;
+      }
+      if (slot.optional) optional = true;
+      if (slot.readonly !== true) readonly = false;
+      joined = joined === undefined ? slot.value : joinAbs(joined, slot.value);
+    }
+    if (joined === undefined) continue;
+    if (missing) {
+      if (k === "prototype") {
+        joined = joinAbs(joined, defaultProto ?? fnProtoOf(views[0]!));
+      } else {
+        optional = true;
+      }
+    }
+    slots[k] = {
+      value: joined,
+      ...(optional ? { optional: true } : {}),
+      ...(readonly ? { readonly: true } : {}),
+    };
+  }
+  const shape = cloneImmediateShape(firstShape) as Extract<Shape, { k: "fn" }>;
+  shape.slots = slots;
+  let conf = views[0]!.conf;
+  for (let i = 1; i < views.length; i++) conf = confJoin(conf, views[i]!.conf);
+  const merged: Abs = {
+    shape,
+    ...(views[0]!.term !== undefined ? { term: views[0]!.term } : {}),
+    ...(views[0]!.pred !== undefined ? { pred: views[0]!.pred } : {}),
+    conf,
+  };
+  if (views[0]!.facets !== undefined) merged.facets = cloneAbsFacets(views[0]!.facets);
+  if (views[0]!.pathNote !== undefined) merged.pathNote = views[0]!.pathNote;
+  return merged;
+}
+
+export function endHeapFork(): void {
+  const frame = forkStack.pop();
+  if (!frame) return;
+  endHeapAllocationTracking();
+  materializePendingSnapshots();
+  mergeForkFrame(frame);
+}
+
+/**
+ * 顶层导出调用期间的注入模块值隔离：
+ * 依赖模块导出的稳定 Abs 图由多次分析共享；fork 臂事务与普通堆写只负责
+ * 本次调用的前后一致性，若把臂终态/普通写留在共享图上，会污染后续函数分析
+ * （尤其经别名 / 形参 / 回调传入时，它们不在词法 import 根快照集里）。
+ *
+ * 在宿主入口最外层用 write observer 记录每个首次被写的注入节点基线快照，
+ * 调用结束（含抛错）原地恢复；单次分析内的别名/形参/回调看到同一对象图，
+ * 跨分析/跨函数模块表仍回到初始态。嵌套导出调用共享同一外层快照。
+ */
+let injectedIsolationDepth = 0;
+let injectedSnapshots: Map<Abs, TargetSnapshot> | null = null;
+
+function observeInjectedWrite(target: HeapWriteTarget): void {
+  if (injectedSnapshots === null) return;
+  const a = target as unknown as Abs;
+  if (!isAbsLike(a) || !isInjectedModuleValue(a)) return;
+  if (injectedSnapshots.has(a)) return;
+  // 写入发生在 arm 事务 / 普通 `$set` 之前；记录首次写的基线视图。
+  injectedSnapshots.set(a, snapshotTarget(a));
+}
+
+export function runWithInjectedModuleIsolation<T>(fn: () => T): T {
+  if (injectedIsolationDepth > 0) {
+    injectedIsolationDepth++;
+    try {
+      return fn();
+    } finally {
+      injectedIsolationDepth--;
+    }
+  }
+  injectedIsolationDepth = 1;
+  const snapshots = new Map<Abs, TargetSnapshot>();
+  injectedSnapshots = snapshots;
+  const dispose = addHeapWriteObserver(observeInjectedWrite);
+  let result: T | undefined;
+  try {
+    result = fn();
+  } finally {
+    dispose();
+    injectedIsolationDepth = 0;
+    injectedSnapshots = null;
+    for (const [target, snap] of snapshots) restoreTarget(target, snap);
+  }
+  return result as T;
+}
+
+export function resetHeapTransactionForTest(): void {
+  forkStack.length = 0;
+  armStack.length = 0;
+  pendingGroups = [];
+  groupByMemo = new WeakMap();
+  pendingBySnap = new WeakMap();
+  materializingSnapshots = false;
+  injectedIsolationDepth = 0;
+  injectedSnapshots = null;
+  setHeapWriteHandler(null);
+  resetHeapBirthForTest();
+}

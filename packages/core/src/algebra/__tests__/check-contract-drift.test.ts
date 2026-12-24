@@ -55,6 +55,27 @@ area(7);
     expect(r.ok).toBe(true);
   });
 
+  it("elided namespace-projection calls do not hide user call-site drift evidence", () => {
+    const { loadModule } = makeFiles({
+      "/t/get.nudo.js": GEN(`export const get = fn({ x: number().gt(0) });`),
+    });
+    const src = `
+export function get(x) {
+  const getDesc = Object.getOwnPropertyDescriptor;
+  const d = getDesc({}, "x");
+  return x + (d ? 1 : 0);
+}
+get(5);
+get(-1);
+`;
+    const r = checkSource("/t/get.js", src, pTrue, {
+      loadModule,
+      fromFile: "/t/get.js",
+    });
+    const drifts = r.issues.filter((i) => i.code === "nudo:contract-drift");
+    expect(drifts.map((i) => i.fn)).toEqual(["get"]);
+  });
+
   it("emit 后快照与今日字面量域一致（union(lit…)）→ 无 issue", () => {
     // joinThenProject 的字面量快路径产出 union(lit…)，快照与今日同构时零 drift。
     // 快照若是 number() 而今日是 {1,-2} 字面量集——语义不等，会报 drift（见下一条）。

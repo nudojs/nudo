@@ -21,7 +21,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { DIAG } from "@nudojs/core/internal";
+import { DIAG, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 
 export type EntryVariantInfo = {
   pkgPath: string;
@@ -210,7 +210,16 @@ function normalizeTarget(t: string): string {
 export function findOwningPackage(
   fromFile: string,
 ): { path: string; dir: string; pkg: Record<string, unknown> } | null {
-  let dir = dirname(resolve(fromFile));
+  const startDir = dirname(resolve(fromFile));
+  return memoizeDepFingerprintEpoch(`entry-variant-owning:${startDir}`, () =>
+    findOwningPackageUncached(startDir),
+  );
+}
+
+function findOwningPackageUncached(
+  startDir: string,
+): { path: string; dir: string; pkg: Record<string, unknown> } | null {
+  let dir = startDir;
   const root = resolve("/");
   for (;;) {
     const pkgPath = join(dir, "package.json");
@@ -287,10 +296,17 @@ export function entryVariantMessage(info: EntryVariantInfo): string {
   );
 }
 
-export function entryVariantSuggestion(): string {
+export function entryVariantSuggestion(role?: EntryVariantInfo["role"]): string {
+  const envGuidance =
+    role === "browser"
+      ? "browser entry files can add `/// @nudo:env web` (or set project `package.json#nudo.env` where appropriate)"
+      : role === "node"
+        ? "node entry files can add `/// @nudo:env node` (or set project `package.json#nudo.env` where appropriate)"
+        : "browser entry files can add `/// @nudo:env web`, node entry files can add `/// @nudo:env node` (or set project `package.json#nudo.env` where appropriate)";
   return (
     "analyze the entry you ship and mock or skip the other variant; " +
-    "browser/node records stay file-scoped (limits: dual package entrypoints)"
+    "browser/node records stay file-scoped (limits: dual package entrypoints); " +
+    envGuidance
   );
 }
 
@@ -326,7 +342,7 @@ export function entryVariantIssueForFile(filePath: string): EntryVariantIssue | 
     severity: "info",
     code: DIAG.dualEntry,
     message: entryVariantMessage(info),
-    suggestion: entryVariantSuggestion(),
+    suggestion: entryVariantSuggestion(info.role),
     line: DUAL_ENTRY_ANCHOR_LINE,
     column: DUAL_ENTRY_ANCHOR_COLUMN,
   };

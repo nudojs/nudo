@@ -69,7 +69,7 @@ L2 requires entry/export functions not to carry **undeclared, uncaptured** throw
 
 1. Declare it: `@nudo:throws RangeError` above the function — [`@nudo:throws`](../concepts/directives.md#nudothrows--declare-intentional-throws)
 2. Digest it: `try`/`catch` at the boundary, or refine the parameter so the throwing path narrows away
-3. Migration relief only: `--ignore-throws`, `--entry-throws warning`, or `--profile adoption`, persisted in `package.json#nudo.check` ([CLI Reference](../api/cli-reference.md#nudo-check))
+3. Migration relief only: `--profile near-strict` (unconstrained entries warn; entries with an explicit contract stay error), `--ignore-throws`, `--entry-throws warning`, or `--profile adoption`, persisted in `package.json#nudo.check` ([CLI Reference](../api/cli-reference.md#nudo-check))
 
 ## Where did `infer` / `types` / `interface` / `refine` go?
 
@@ -79,12 +79,10 @@ Current per-package notes: [Releases](../releases.md).
 
 ## Signatures print even on success — is that a bug?
 
-No — that is the observation face. `check` prints signatures on success *and* failure; only the `FAILED` / issues block and the exit code (1 on any error-level diagnostic) tell you whether the gate passed ([nudo check](../guides/check.md); output below quoted from [Quick Start](./quick-start.md)):
+No — that is the observation face. `check` prints signatures on success *and* failure; only the `OK` / `FAILED` status in the header, the issues block, and the exit code (1 on any error-level diagnostic) tell you whether the gate passed ([nudo check](../guides/check.md); output below quoted from [Quick Start](./quick-start.md)):
 
 ```text
-nudo check  calc.js
-FAILED
-  2 error · 0 warning · 0 info · 2 fn
+nudo check  calc.js  FAILED  2 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: any) => number | string  throws TypeError
   formatName(first: any, last: any) => string  throws TypeError

@@ -241,7 +241,7 @@ export function presentCallResultFace(r: Abs, faces: FnContractFaces): Abs {
 function violatesDeclaredReturn(r: Abs, c: NudoConstraint | undefined): boolean {
   if (!c) return false;
   const cc = derefConstraint(c);
-  if (cc.fields || cc.element || cc.fn) return false; // 结构域判不了
+  if (cc.fields || cc.index || cc.element || cc.fn || cc.tuple || cc.brand || cc.eff) return false; // 结构域判不了
   const term = r.term;
   if (!term || term.op !== "lit") return false; // 非字面量：无确定证据
   const v = term.value;

@@ -1,5 +1,10 @@
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { resolve, join, dirname, relative, isAbsolute, sep } from "node:path";
+import {
+  parsePackageContractSignature,
+  type PackageContractSignature,
+} from "../package-contract-api.ts";
+import { memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 
 /** target 必须落在 dir 内（禁止 `..` 逃逸出包目录）。 */
 function isInsideDir(dir: string, target: string): boolean {
@@ -218,6 +223,14 @@ function pickNudoExport(
     }
   }
   return null;
+}
+
+function hasNudoCondition(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object") return false;
+  if (Array.isArray(entry)) return entry.some((item) => hasNudoCondition(item));
+  const o = entry as Record<string, unknown>;
+  if (Object.hasOwn(o, "nudo")) return true;
+  return Object.values(o).some((v) => hasNudoCondition(v));
 }
 
 type ExportsEntry = { target: unknown; substitution: string | null };
@@ -497,10 +510,21 @@ export function resolveNpmJsEntryDetailed(
   fromDir: string,
   mode?: NpmLoadMode,
 ): ResolveNpmJsEntryResult {
-  const none: ResolveNpmJsEntryResult = { path: null, exportsUnresolved: false };
   if (!source || source.startsWith(".") || source.startsWith("/") || source.startsWith("node:")) {
-    return none;
+    return { path: null, exportsUnresolved: false };
   }
+  return memoizeDepFingerprintEpoch(
+    `npm-js-entry:${source}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => resolveNpmJsEntryDetailedUncached(source, fromDir, mode),
+  );
+}
+
+function resolveNpmJsEntryDetailedUncached(
+  source: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): ResolveNpmJsEntryResult {
+  const none: ResolveNpmJsEntryResult = { path: null, exportsUnresolved: false };
   // Node 的 #imports（包内子路径映射）——不是包名，走导入方的 imports 字段
   if (source.startsWith("#")) {
     return resolveHashImport(source, fromDir, mode);
@@ -598,30 +622,490 @@ export function resolveNpmJsEntry(
   return resolveNpmJsEntryDetailed(source, fromDir, mode).path;
 }
 
+/** 包级契约 manifest 入口来源（P2 包契约协议）。 */
+export type NpmNudoContractSource = "nudo.contracts" | "exports.nudo";
+
+export type NpmNudoContractCandidate = {
+  /** 公共子路径："." 或 "./sub" */
+  subpath: string;
+  path: string;
+  source: NpmNudoContractSource;
+};
+
+export type PackageContractManifestScan = {
+  pkgDir: string;
+  manifestPath: string;
+  pkgName?: string;
+  version?: string;
+  /** `nudo.contractApiHashes`: subpath → expected `sha256:<hex>` API hash. */
+  apiHashes?: Record<string, string>;
+  /** `nudo.contractSignatures`: subpath → Ed25519 signature declaration. */
+  signatures?: Record<string, PackageContractSignature>;
+  /** 按协议优先级解析后的有效契约入口（同子路径 nudo.contracts 覆盖 exports.nudo）。 */
+  entries: NpmNudoContractCandidate[];
+  /** 决定终态的 manifest/目标校验错误（fail-closed）。 */
+  errors: Array<{ message: string; path?: string }>;
+};
+
+const PACKAGE_CONTRACT_TARGET_EXT = /\.nudo\.(?:js|mjs)$/;
+
+function normalizeContractSubpath(raw: string): string | null {
+  if (raw === ".") return ".";
+  if (!raw.startsWith("./")) return null;
+  if (raw.length <= 2) return null;
+  if (raw.includes("*")) return null;
+  const segs = raw.slice(2).split("/");
+  if (segs.some((seg) => seg === "" || seg === "." || seg === "..")) return null;
+  return raw;
+}
+
+function contractSubpathToInternal(subpath: string): string {
+  return subpath === "." ? "." : subpath.slice(2);
+}
+
+function globToRegExp(pattern: string): RegExp {
+  let out = "^";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        out += ".*";
+        i++;
+        if (pattern[i + 1] === "/") i++;
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += "[^/]";
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`${out}$`);
+}
+
+function contractListedInPackageFiles(files: readonly unknown[], relTarget: string): boolean {
+  const rel = relTarget.replace(/\\/g, "/").replace(/^\.\//, "");
+  let included = false;
+  for (const raw of files) {
+    if (typeof raw !== "string" || raw.length === 0) continue;
+    const negated = raw.startsWith("!");
+    let pat = (negated ? raw.slice(1) : raw).replace(/\\/g, "/").replace(/^\.\//, "");
+    if (pat.endsWith("/")) pat = pat.slice(0, -1);
+    if (!pat) continue;
+    let match: boolean;
+    if (pat.includes("*") || pat.includes("?")) {
+      match = globToRegExp(pat).test(rel);
+    } else {
+      match = rel === pat || rel.startsWith(`${pat}/`);
+    }
+    if (match) included = !negated;
+  }
+  return included;
+}
+
+function validatePackageContractTarget(
+  pkgDir: string,
+  target: unknown,
+  label: string,
+  manifestPath: string,
+): { path?: string; error?: { message: string; path?: string } } {
+  if (typeof target !== "string" || target.length === 0) {
+    return {
+      error: {
+        message: `package contract ${label} must be a non-empty relative file path`,
+        path: manifestPath,
+      },
+    };
+  }
+  if (isAbsolute(target) || escapesPackageRoot(target)) {
+    return {
+      error: {
+        message: `package contract ${label} escapes package root: ${JSON.stringify(target)}`,
+        path: manifestPath,
+      },
+    };
+  }
+  if (!PACKAGE_CONTRACT_TARGET_EXT.test(target)) {
+    return {
+      error: {
+        message: `package contract ${label} must target a *.nudo.js (or *.nudo.mjs) file, got ${JSON.stringify(target)}`,
+        path: manifestPath,
+      },
+    };
+  }
+  const abs = resolve(pkgDir, target);
+  if (!isInsideDir(pkgDir, abs)) {
+    return {
+      error: {
+        message: `package contract ${label} escapes package root: ${JSON.stringify(target)}`,
+        path: manifestPath,
+      },
+    };
+  }
+  let st: ReturnType<typeof statSync> | undefined;
+  try {
+    st = statSync(abs, { throwIfNoEntry: false });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") {
+      return {
+        error: {
+          message: `package contract ${label} target is unreadable (${code ?? "EREAD"}): ${JSON.stringify(target)}`,
+          path: manifestPath,
+        },
+      };
+    }
+    st = undefined;
+  }
+  if (!st) {
+    return {
+      error: {
+        message: `package contract ${label} target does not exist: ${JSON.stringify(target)}`,
+        path: manifestPath,
+      },
+    };
+  }
+  if (!st.isFile()) {
+    return {
+      error: {
+        message: `package contract ${label} target is not a file: ${JSON.stringify(target)}`,
+        path: manifestPath,
+      },
+    };
+  }
+  return { path: abs };
+}
+
+/**
+ * 读取包 manifest 并按协议收集包契约入口（`nudo.contracts` 优先，`exports.nudo`
+ * 回退）。校验失败全部进 `errors`（调用方 fail-closed，不静默回退）。
+ */
+export function scanPackageContractManifest(pkgDir: string): PackageContractManifestScan {
+  const manifestPath = join(pkgDir, "package.json");
+  const scan: PackageContractManifestScan = { pkgDir, manifestPath, entries: [], errors: [] };
+  let pkg: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      scan.errors.push({ message: `package manifest not found: ${manifestPath}`, path: manifestPath });
+    } else {
+      scan.errors.push({
+        message: `package manifest is unreadable/invalid JSON (${manifestPath}): ${e instanceof Error ? e.message : String(e)}`,
+        path: manifestPath,
+      });
+    }
+    return scan;
+  }
+  if (typeof pkg.name === "string") scan.pkgName = pkg.name;
+  if (typeof pkg.version === "string") scan.version = pkg.version;
+
+  const bySubpath = new Map<string, NpmNudoContractCandidate>();
+
+  // ① nudo.contracts（同名子路径权威）
+  const nudo = pkg.nudo;
+  if (nudo !== undefined && nudo !== null && typeof nudo === "object" && !Array.isArray(nudo)) {
+    const contracts = (nudo as Record<string, unknown>).contracts;
+    if (contracts !== undefined) {
+      if (typeof contracts !== "object" || contracts === null || Array.isArray(contracts)) {
+        scan.errors.push({
+          message: `package manifest nudo.contracts must be an object mapping subpaths to *.nudo.js files`,
+          path: manifestPath,
+        });
+      } else {
+        for (const [rawSubpath, target] of Object.entries(contracts as Record<string, unknown>)) {
+          const subpath = normalizeContractSubpath(rawSubpath);
+          if (!subpath) {
+            scan.errors.push({
+              message: `package manifest nudo.contracts has invalid subpath key ${JSON.stringify(rawSubpath)} (expected "." or "./subpath" without patterns)`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          const v = validatePackageContractTarget(
+            pkgDir,
+            target,
+            `nudo.contracts[${JSON.stringify(subpath)}]`,
+            manifestPath,
+          );
+          if (v.error) scan.errors.push(v.error);
+          else if (v.path) {
+            if (Array.isArray(pkg.files)) {
+              const relTarget = relative(pkgDir, v.path);
+              if (!contractListedInPackageFiles(pkg.files, relTarget)) {
+                scan.errors.push({
+                  message: `package contract nudo.contracts[${JSON.stringify(subpath)}] target ${JSON.stringify(relTarget.replace(/\\/g, "/"))} is not included in package.json#files`,
+                  path: manifestPath,
+                });
+                continue;
+              }
+            }
+            bySubpath.set(subpath, { subpath, path: v.path, source: "nudo.contracts" });
+          }
+        }
+      }
+    }
+    const rawApiHashes = (nudo as Record<string, unknown>).contractApiHashes;
+    if (rawApiHashes !== undefined) {
+      if (
+        rawApiHashes === null ||
+        typeof rawApiHashes !== "object" ||
+        Array.isArray(rawApiHashes)
+      ) {
+        scan.errors.push({
+          message: `package manifest nudo.contractApiHashes must be an object mapping subpaths to sha256:<hex> API hashes`,
+          path: manifestPath,
+        });
+      } else {
+        const apiHashes: Record<string, string> = {};
+        for (const [rawSubpath, rawHash] of Object.entries(
+          rawApiHashes as Record<string, unknown>,
+        )) {
+          const subpath = normalizeContractSubpath(rawSubpath);
+          if (!subpath) {
+            scan.errors.push({
+              message: `package manifest nudo.contractApiHashes has invalid subpath key ${JSON.stringify(rawSubpath)} (expected "." or "./subpath" without patterns)`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          if (typeof rawHash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(rawHash)) {
+            scan.errors.push({
+              message: `package manifest nudo.contractApiHashes[${JSON.stringify(subpath)}] must be a sha256:<64 lowercase hex> API hash string`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          apiHashes[subpath] = rawHash;
+        }
+        if (Object.keys(apiHashes).length > 0) scan.apiHashes = apiHashes;
+      }
+    }
+    const rawSignatures = (nudo as Record<string, unknown>).contractSignatures;
+    if (rawSignatures !== undefined) {
+      if (
+        rawSignatures === null ||
+        typeof rawSignatures !== "object" ||
+        Array.isArray(rawSignatures)
+      ) {
+        scan.errors.push({
+          message: `package manifest nudo.contractSignatures must be an object mapping subpaths to Ed25519 signature declarations`,
+          path: manifestPath,
+        });
+      } else {
+        const signatures: Record<string, PackageContractSignature> = {};
+        for (const [rawSubpath, rawSignature] of Object.entries(
+          rawSignatures as Record<string, unknown>,
+        )) {
+          const subpath = normalizeContractSubpath(rawSubpath);
+          if (!subpath) {
+            scan.errors.push({
+              message: `package manifest nudo.contractSignatures has invalid subpath key ${JSON.stringify(rawSubpath)} (expected "." or "./subpath" without patterns)`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          const parsed = parsePackageContractSignature(rawSignature);
+          if (!parsed.ok) {
+            scan.errors.push({
+              message: `package manifest nudo.contractSignatures[${JSON.stringify(subpath)}] is invalid: ${parsed.reason}`,
+              path: manifestPath,
+            });
+            continue;
+          }
+          signatures[subpath] = parsed.signature;
+        }
+        if (Object.keys(signatures).length > 0) scan.signatures = signatures;
+      }
+    }
+  }
+
+  // ② exports 的 "nudo" 条件（未由 nudo.contracts 声明的子路径回退）
+  const exportsField = pkg.exports;
+  if (exportsField !== undefined && exportsField !== null) {
+    const subpaths = new Set<string>(["."]);
+    if (typeof exportsField === "object" && !Array.isArray(exportsField)) {
+      for (const key of Object.keys(exportsField as Record<string, unknown>)) {
+        if (!key.startsWith("./")) continue;
+        const norm = normalizeContractSubpath(key);
+        if (norm) subpaths.add(norm);
+      }
+    }
+    for (const subpath of subpaths) {
+      if (bySubpath.has(subpath)) continue;
+      const entry = findExportsEntry(exportsField, contractSubpathToInternal(subpath));
+      if (!entry) continue;
+      const tryTarget = makeTryTarget(pkgDir, entry.substitution);
+      let hit: string | null = null;
+      try {
+        hit = pickNudoExport(entry.target, tryTarget);
+      } catch {
+        hit = null;
+      }
+      if (!hit) {
+        if (hasNudoCondition(entry.target)) {
+          scan.errors.push({
+            message: `package contract exports.nudo target for ${JSON.stringify(subpath)} is missing or invalid`,
+            path: manifestPath,
+          });
+        }
+        continue;
+      }
+      const rel = relative(pkgDir, hit).replace(/\\/g, "/");
+      if (!PACKAGE_CONTRACT_TARGET_EXT.test(rel)) {
+        scan.errors.push({
+          message: `package contract exports.nudo target for ${JSON.stringify(subpath)} must be a *.nudo.js (or *.nudo.mjs) file, got ${JSON.stringify(rel)}`,
+          path: manifestPath,
+        });
+        continue;
+      }
+      if (Array.isArray(pkg.files) && !contractListedInPackageFiles(pkg.files, rel)) {
+        scan.errors.push({
+          message: `package contract exports.nudo target for ${JSON.stringify(subpath)} (${JSON.stringify(rel)}) is not included in package.json#files`,
+          path: manifestPath,
+        });
+        continue;
+      }
+      bySubpath.set(subpath, { subpath, path: hit, source: "exports.nudo" });
+    }
+  }
+
+  scan.entries = [...bySubpath.values()].sort((a, b) =>
+    a.subpath === "." ? -1 : b.subpath === "." ? 1 : a.subpath.localeCompare(b.subpath),
+  );
+  if (scan.signatures !== undefined) {
+    for (const subpath of Object.keys(scan.signatures)) {
+      if (!bySubpath.has(subpath)) {
+        scan.errors.push({
+          message: `package manifest nudo.contractSignatures[${JSON.stringify(subpath)}] does not match any declared explicit contract entry`,
+          path: manifestPath,
+        });
+      }
+    }
+  }
+  return scan;
+}
+
+/** 详细解析结果（P2 resolver；区别 manifest/缺失/非法错误）。 */
+export type NpmNudoResolution = {
+  path: string | null;
+  source: NpmNudoContractSource | null;
+  pkgName: string;
+  pkgDir: string | null;
+  subpath: string;
+  manifestPath?: string;
+  error?: { message: string; path?: string };
+};
+
+export function resolveNpmNudoDetailed(
+  source: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): NpmNudoResolution {
+  return memoizeDepFingerprintEpoch(
+    `npm-nudo-entry:${source}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => resolveNpmNudoDetailedUncached(source, fromDir, mode),
+  );
+}
+
+function resolveNpmNudoDetailedUncached(
+  source: string,
+  fromDir: string,
+  mode?: NpmLoadMode,
+): NpmNudoResolution {
+  const isRelative = source.startsWith(".") || source.startsWith("/");
+  const none = (pkgName: string, subpath: string): NpmNudoResolution => ({
+    path: null,
+    source: null,
+    pkgName,
+    pkgDir: null,
+    subpath,
+  });
+  if (isRelative) return none("", ".");
+  const parts = source.startsWith("@")
+    ? source.split("/").slice(0, 2)
+    : source.split("/").slice(0, 1);
+  const pkgName = parts.join("/");
+  const rawSub = source.slice(pkgName.length).replace(/^\//, "");
+  const subpath = rawSub === "" ? "." : `./${rawSub}`;
+  if (!normalizeContractSubpath(subpath)) return none(pkgName, subpath);
+
+  // 逐级向上找包（与 resolveNpmJsEntryDetailed 同口径）
+  for (const pkgDir of findPackageDirs(fromDir, pkgName)) {
+    const manifestPath = join(pkgDir, "package.json");
+    let pkg: Record<string, unknown>;
+    try {
+      pkg = JSON.parse(readFileSync(manifestPath, "utf-8")) as Record<string, unknown>;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException | undefined)?.code;
+      if (code === "ENOENT") continue;
+      return {
+        path: null,
+        source: null,
+        pkgName,
+        pkgDir,
+        subpath,
+        manifestPath,
+        error: {
+          message: `package manifest is unreadable/invalid JSON (${manifestPath}): ${e instanceof Error ? e.message : String(e)}`,
+          path: manifestPath,
+        },
+      };
+    }
+    // 单子路径模式下的 nudo.contracts 校验先做（与 scan 同一路径）
+    const scan = scanPackageContractManifest(pkgDir);
+    if (scan.errors.length > 0) {
+      return {
+        path: null,
+        source: null,
+        pkgName: scan.pkgName ?? pkgName,
+        pkgDir,
+        subpath,
+        manifestPath,
+        error: scan.errors[0],
+      };
+    }
+    const hit = scan.entries.find((e) => e.subpath === subpath);
+    if (hit) {
+      return {
+        path: hit.path,
+        source: hit.source,
+        pkgName: scan.pkgName ?? pkgName,
+        pkgDir,
+        subpath,
+        manifestPath,
+      };
+    }
+    // 仍保留 exports.nudo 模式回退（scan 已覆盖精确子路径；此处兜底 picks 已有的 pattern/exports 逻辑）
+    const legacyHit = resolveNudoInPkgDir(pkgDir, rawSub === "" ? "." : rawSub, mode);
+    if (legacyHit) {
+      return {
+        path: legacyHit,
+        source: "exports.nudo",
+        pkgName: scan.pkgName ?? pkgName,
+        pkgDir,
+        subpath,
+        manifestPath,
+      };
+    }
+  }
+  return none(pkgName, subpath);
+}
+
 export function resolveNpmNudo(
   source: string,
   fromDir: string,
   mode?: NpmLoadMode,
 ): string | null {
-  const isRelative = source.startsWith(".") || source.startsWith("/");
-  if (isRelative) return null;
-
-  const parts = source.startsWith("@")
-    ? source.split("/").slice(0, 2)
-    : source.split("/").slice(0, 1);
-  const pkgName = parts.join("/");
-  // exports 键是 "./sub" / "."，不是 "/sub"（与 resolveNpmJsEntry 同口径）
-  const subpath = source.slice(pkgName.length).replace(/^\//, "") || ".";
-
-  // 逐级向上找包（与 resolveNpmJsEntryDetailed 同口径）
-  for (const pkgDir of findPackageDirs(fromDir, pkgName)) {
-    const hit = resolveNudoInPkgDir(pkgDir, subpath, mode);
-    if (hit) return hit;
+  const r = resolveNpmNudoDetailed(source, fromDir, mode);
+  if (!r.path && r.error && /\((E[A-Z0-9_]+)\)/.test(r.error.message)) {
+    console.error(`[nudo] package contract read failed: ${r.error.message}`);
   }
-  return null;
+  return r.path;
 }
 
-/** 包目录内的 nudo 侧车条件解析。 */
+/** 包目录内的 nudo 侧车条件解析（legacy exports.nudo；保留 pattern 支持）。 */
 function resolveNudoInPkgDir(
   pkgDir: string,
   subpath: string,

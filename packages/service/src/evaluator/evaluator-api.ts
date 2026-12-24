@@ -6,6 +6,8 @@
  * TypeValue AST 解释器（evaluator.ts）已从生产路径删除；本子路径只保留
  * 宿主仍需要的 env/config/prototype 表与 CallRecord。
  */
+import "../babel/register.ts";
+
 export type { CallRecord } from "./call-record.ts";
 
 export {
@@ -41,4 +43,10 @@ export {
   type DiagnosticsLevel,
 } from "./config.ts";
 
-export { resolveNpmNudo } from "./resolve-npm.ts";
+export {
+  resolveNpmNudo,
+  resolveNpmNudoDetailed,
+  scanPackageContractManifest,
+  type NpmNudoResolution,
+  type PackageContractManifestScan,
+} from "./resolve-npm.ts";

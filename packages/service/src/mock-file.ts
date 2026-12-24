@@ -95,6 +95,7 @@ export function evalMockFileWithDeps(
     // exec: mock files must evaluate top-level bindings/exports
     run = tryRunTranspiled(source, {
       mode: "exec",
+      filename: entryFile,
       modules: modules as never,
     });
   } catch {

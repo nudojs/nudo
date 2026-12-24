@@ -6,7 +6,7 @@
  */
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { parseJsonText } from "../read-json.ts";
-import { resolve, dirname, isAbsolute } from "node:path";
+import { resolve, dirname, isAbsolute, basename } from "node:path";
 import type { File } from "@babel/types";
 import { paint } from "../ui.ts";
 import {
@@ -16,7 +16,6 @@ import {
   listFnDirectiveScopes,
   pTrue,
   parseSource,
-  resetGeneralizeMemo,
   setEvalFallbackCollector,
   sidecarPathOf,
   type CheckAction,
@@ -33,6 +32,7 @@ import {
   analysisConfig,
   analysisFileCacheKey,
   analyzeFileAsync,
+  analyzeFileCheckDiagnosticsAsync,
   buildEvalInjection,
   checkCacheKey,
   checkConfig,
@@ -50,6 +50,7 @@ import {
   mergeCheckIssues,
   mockFromErrorIssues,
   openDiskCache,
+  peekDefaultLoadModuleContent,
   resolveModule,
   SYNTAX_ERROR_CODE,
   type CallRecord,
@@ -61,11 +62,19 @@ import {
   parse,
   type DirectiveDiag,
 } from "@nudojs/parser";
-import { applyTextEdits, materializeAction, unifiedDiff } from "@nudojs/service/emit";
 import {
   DIAG,
   defaultExportLocalName,
+  getCapabilityMode,
+  memoizeDepFingerprintEpoch,
+  resetGeneralizeMemoForTarget,
 } from "@nudojs/core/internal";
+import {
+  checkLocatorKey,
+  readCheckCacheBundleReport,
+  sha256Hex,
+} from "./check-cache-locator.ts";
+import { getBatchDepSha, getBatchMemo, readBatchText } from "./check-batch-cache.ts";
 import {
   preloadPathEnvs,
   getPathEnvLoadErrors,
@@ -95,6 +104,7 @@ import {
   mergeIgnoreThrows,
   resolveEntryThrows,
   type EntryThrowsMode,
+  type EntryThrowsPolicy,
   type GateProfile,
 } from "../check-gate-config.ts";
 import {
@@ -112,6 +122,7 @@ import {
   type FromCallsiteFile,
 } from "../check-json-map.ts";
 import { shouldComputeCacheKey, shouldUseDiskCache } from "../check-ci-flags.ts";
+import type { CheckSummaryBatch } from "./check-summary.ts";
 import {
   CONFIG_SHAPE_CODE,
   projectCacheShapeIssue,
@@ -192,7 +203,7 @@ export const CACHE_HINT =
 /** CLI 门禁选项形状（--entry-throws / --profile / --ignore-throws） */
 type GateCliOptions = {
   ignoreThrows?: string[];
-  entryThrows?: EntryThrowsMode;
+  entryThrows?: EntryThrowsPolicy;
   profile?: GateProfile;
 };
 
@@ -212,7 +223,7 @@ type GateCliOptions = {
 const warnedGateConfig = new Set<string>();
 function warnInvalidGateConfig(
   config: Parameters<typeof checkConfig>[0],
-  effective: { mode: EntryThrowsMode; isDefault: boolean },
+  effective: { mode: EntryThrowsPolicy; isDefault: boolean },
 ): void {
   const invalid = invalidGateConfig(config);
   if (invalid.profile === undefined) return;
@@ -224,7 +235,7 @@ function warnInvalidGateConfig(
   if (warnedGateConfig.has(key)) return;
   warnedGateConfig.add(key);
   console.error(
-    `warning: package.json nudo.check.profile: unknown value "${invalid.profile}" (expected: adoption | strict) — ${suffix}`,
+    `warning: package.json nudo.check.profile: unknown value "${invalid.profile}" (expected: adoption | near-strict | strict) — ${suffix}`,
   );
 }
 
@@ -263,7 +274,7 @@ function warnInvalidIgnoreThrowsConfig(
 function resolveGateForConfig(
   config: Parameters<typeof checkConfig>[0],
   cli: GateCliOptions,
-): { entryThrows: EntryThrowsMode; ignoreThrows: string[] } {
+): { entryThrows: EntryThrowsPolicy; ignoreThrows: string[] } {
   const cCfg = checkConfig(config);
   const gate = checkGateFromConfig(config);
   const entryThrows = resolveEntryThrows(cli, gate, cCfg.entryThrows);
@@ -289,7 +300,7 @@ function resolveGateForConfig(
 function resolveGateForFile(
   file: string,
   cli: GateCliOptions,
-): { entryThrows: EntryThrowsMode; ignoreThrows: string[] } {
+): { entryThrows: EntryThrowsPolicy; ignoreThrows: string[] } {
   return resolveGateForConfig(findProjectConfig(dirname(file))?.config, cli);
 }
 
@@ -309,6 +320,8 @@ function resolveGateForFile(
  */
 export type GateFlagsChannel = {
   injectionSetupFailed?: boolean;
+  /** Files whose injection setup failed (compact JSON keeps their reports). */
+  injectionFailedPaths?: string[];
   syntaxPathErrors?: Array<{
     path: string;
     code: typeof SYNTAX_ERROR_CODE | typeof DIAG.pathIo;
@@ -336,7 +349,7 @@ export type RunCheckOptions = {
   abs?: boolean;
   absView?: { fn?: string; assume?: string[]; generalize?: boolean };
   ignoreThrows?: string[];
-  entryThrows?: EntryThrowsMode;
+  entryThrows?: EntryThrowsPolicy;
   /** 门禁命名档（CLI --profile）；与 entryThrows 在 runCheck 内组合 */
   profile?: GateProfile;
   /** GitHub Actions 行内注解（或 GITHUB_ACTIONS=true 自动） */
@@ -357,6 +370,19 @@ export type RunCheckOptions = {
    * （--json / --gitlab 机器契约不受影响）。
    */
   quiet?: boolean;
+  /**
+   * --summary：紧凑摘要输出（人类面批次聚合；--json 时由 action 层产出
+   * `kind:"summary"` 文档）。仅人类面渲染分支消费；--json 聚合由
+   * check-command 构建。
+   */
+  summary?: boolean;
+  /** 人类面 --summary 的批次聚合通道（action 层每轮新建） */
+  summaryBatch?: CheckSummaryBatch;
+  /**
+   * P4.3 `--lint`：从报告签名派生 warning 级类型 lint（未约束 any 形参 /
+   * 推导失败 unknown）。additive：warning 不挡门禁，默认（无旗标）零产出。
+   */
+  lint?: boolean;
   /**
    * ABS-02：`--explain-unknown` —— 在人类报告之后打印 unknown / any 来源清单
    * （纯观察面；默认输出零变化；A/B 分支不受影响）。
@@ -392,7 +418,7 @@ export type CheckCacheState = {
   allEnvNames: string[];
   /** env 装配（项目级 / 文件级分层——Bug 647）：基准目录供诊断过滤与 --fix 面复用 */
   envs: EnvAssembly;
-  entryThrows: EntryThrowsMode;
+  entryThrows: EntryThrowsPolicy;
   ignoreThrows: string[];
   disk: DiskCache;
   cacheKey: string | undefined;
@@ -402,6 +428,9 @@ export type CheckCacheState = {
   cachedJson: CheckJson | undefined;
   /** package.json#nudo 键形状问题（468/936）或 nudo.env 非数组（934）——报告面可见（不要静默） */
   configShape: ConfigShapeIssue | null;
+  /** Warm-path locator key + dependency contents (only when a cache key exists). */
+  locatorKey?: string;
+  locatorDepContents?: Array<{ path: string; content: string | null }>;
 };
 
 /**
@@ -500,7 +529,7 @@ async function assembleEnvs(
   const projectEnvNames = Array.isArray(rawProjectEnv) ? rawProjectEnv : [];
   // 文件级 @nudo:env 命名 env（es/node/web）与项目配置合并——check 的
   // 符号面必须与 test 同口径注入，否则 @nudo:env 文件整体退化 unknown。
-  const fileEnvNames = extractFileEnvNames(source);
+  const fileEnvNames = extractFileEnvNames(source, filePath);
   const fileEnvBaseDir = dirname(filePath);
   const projectEnvBaseDir = proj?.projectDir ?? fileEnvBaseDir;
   const projectEnvSpec = projectEnvNames.map((name) =>
@@ -563,23 +592,61 @@ async function loadCheckCache(
   source: string,
   opts: GateCliOptions & { from?: CallRecord[]; verbose?: boolean; abs?: boolean },
 ): Promise<CheckCacheState> {
-  const proj = findProjectConfig(dirname(filePath));
-  const { entryThrows, ignoreThrows } = resolveGateForConfig(proj?.config, opts);
-  const autoBind = contractConfig(proj?.config).autoBind;
-  const aCfg = analysisConfig(proj?.config);
-  // env 名装配（项目级 / 文件级分层）+ path env 预载见 assembleEnvs
-  // （Array.isArray 守卫与 934 的形状问题同在那边）。
-  // openDiskCache：根目录 + 签名状态单源解析（nudo.cache.sign 误配置在
-  // action 层预检给分面错误形态；此处 throw 是漏检路径的 fail-closed 兜底）
-  const disk = openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" });
-  const dep = collectLoadDepContents(filePath, source, defaultLoadModule);
-  const hasBareMiss = (dep.depContents ?? []).some((d) => d.content == null);
-  const useDisk = shouldUseDiskCache({
-    diskEnabled: disk.enabled,
-    hasFrom: !!opts.from,
-    depTruncated: dep.truncated,
-    hasBareMiss,
-  });
+  const checkDir = dirname(filePath);
+  const projectSetup = getBatchMemo(
+    `check-setup:${checkDir}\u0000${opts.entryThrows ?? ""}\u0000${opts.profile ?? ""}\u0000${(opts.ignoreThrows ?? []).join("\u0001")}`,
+    () => {
+      const proj = memoizeDepFingerprintEpoch(
+        `check-project-config:${checkDir}`,
+        () => findProjectConfig(checkDir),
+      );
+      const gateMemoKey = `check-gate:${proj?.projectDir ?? ""}\u0000${opts.entryThrows ?? ""}\u0000${opts.profile ?? ""}\u0000${(opts.ignoreThrows ?? []).join("\u0001")}`;
+      const gate = memoizeDepFingerprintEpoch(gateMemoKey, () =>
+        resolveGateForConfig(proj?.config, opts),
+      );
+      const contractCfg = memoizeDepFingerprintEpoch(
+        `check-contract-config:${proj?.projectDir ?? ""}`,
+        () => contractConfig(proj?.config),
+      );
+      const aCfg = memoizeDepFingerprintEpoch(
+        `check-analysis-config:${proj?.projectDir ?? ""}`,
+        () => analysisConfig(proj?.config),
+      );
+      // openDiskCache：根目录 + 签名状态单源解析（nudo.cache.sign 误配置在
+      // action 层预检给分面错误形态；此处 throw 是漏检路径的 fail-closed 兜底）
+      const disk = memoizeDepFingerprintEpoch(
+        `check-disk-cache:${proj?.projectDir ?? ""}\u0000check`,
+        () => openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" }),
+      );
+      const configShape = memoizeDepFingerprintEpoch(
+        `check-config-shape:${checkDir}\u0000${proj?.projectDir ?? ""}`,
+        () =>
+          projectConfigShapeIssue(checkDir) ??
+          projectEnvShapeIssue(proj?.projectDir) ??
+          projectCacheShapeIssue(proj?.projectDir),
+      );
+      return { proj, gate, contractCfg, aCfg, disk, configShape };
+    },
+  );
+  const { proj, gate, contractCfg, aCfg, disk, configShape } = projectSetup;
+  const { entryThrows, ignoreThrows } = gate;
+  const autoBind = contractCfg.autoBind;
+  // Dependency closure / path-env contents are only consumed to build the disk
+  // cache key (and locator). Without an enabled cache there is nothing to hash
+  // or compare: skip reading the whole reachable dependency graph on cold
+  // default check runs.
+  let dep: ReturnType<typeof collectLoadDepContents> | undefined;
+  let useDisk = false;
+  if (disk.enabled) {
+    dep = collectLoadDepContents(filePath, source, defaultLoadModule);
+    const hasBareMiss = (dep.depContents ?? []).some((d) => d.content == null);
+    useDisk = shouldUseDiskCache({
+      diskEnabled: true,
+      hasFrom: !!opts.from,
+      depTruncated: dep.truncated,
+      hasBareMiss,
+    });
+  }
   let sidecarContent: string | null = null;
   if (autoBind !== false) {
     // sidecar 读取失败分类：ENOENT = 无 sidecar（合法 miss，静默 absent）；
@@ -588,15 +655,23 @@ async function loadCheckCache(
     // 读不了——说成「treating as absent」与事实相反（用户会去建一个
     // 已经存在的契约文件）。
     const scPath = sidecarPathOf(filePath);
-    try {
-      sidecarContent = readFileSync(scPath, "utf-8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-        console.error(
-          `warning: cannot read sidecar contract ${scPath}: ${(err as Error).message} — the contract is unreadable (not absent); its constraints are not applied`,
-        );
-      }
+    const sidecarSpec = `./${basename(scPath)}`;
+    const peeked = peekDefaultLoadModuleContent(sidecarSpec, filePath);
+    if (peeked.hit && typeof peeked.value === "string") {
+      sidecarContent = peeked.value;
+    } else if (peeked.hit && peeked.value === undefined && !existsSync(scPath)) {
       sidecarContent = null;
+    } else {
+      try {
+        sidecarContent = readFileSync(scPath, "utf-8");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+          console.error(
+            `warning: cannot read sidecar contract ${scPath}: ${(err as Error).message} — the contract is unreadable (not absent); its constraints are not applied`,
+          );
+        }
+        sidecarContent = null;
+      }
     }
   }
   // path 型 env（nudo.env / /// @nudo:env <path>）在 check 门禁下必须
@@ -606,11 +681,18 @@ async function loadCheckCache(
   // path env 文件内容纳入磁盘缓存指纹（mtime→content sha 变更即 cache miss）；
   // 按**各自**的 preload 目录过滤——批量 check 时其它项目的 env 内容折进
   // 缓存键会造成误 miss（进程级注册表无归属，见 getPathEnvDepContents）
-  const envDepContents = dedupeByKey(
-    [...getPathEnvDepContents(envs.fileEnvBaseDir), ...getPathEnvDepContents(envs.projectEnvBaseDir)],
-    (d) => d.path,
-  );
-  const depContentsForKey = [...(dep.depContents ?? []), ...envDepContents];
+  const envDepContents = useDisk
+    ? dedupeByKey(
+        [...getPathEnvDepContents(envs.fileEnvBaseDir), ...getPathEnvDepContents(envs.projectEnvBaseDir)],
+        (d) => d.path,
+      )
+    : [];
+  const depContentsForKey = [...(dep?.depContents ?? []), ...envDepContents];
+  let sourceSha: string | undefined;
+  const sourceSha256 = (): string => (sourceSha ??= sha256Hex(source));
+  let sidecarSha: string | undefined;
+  const sidecarSha256 = (): string | undefined =>
+    sidecarContent === null ? undefined : (sidecarSha ??= sha256Hex(sidecarContent));
   const cacheKey = shouldComputeCacheKey({
     useDisk,
     verbose: opts.verbose,
@@ -619,7 +701,11 @@ async function loadCheckCache(
     ? checkCacheKey(filePath, source, {
           autoBind,
           projectDir: proj?.projectDir,
+          ...(useDisk ? { sourceSha256: sourceSha256() } : {}),
           sidecarContent,
+          ...(sidecarContent !== null && sidecarSha256() !== undefined
+            ? { sidecarSha256: sidecarSha256()! }
+            : {}),
           depContents: depContentsForKey,
           projectEnvNames: envs.allEnvNames,
           analysisCfg: {
@@ -632,10 +718,57 @@ async function loadCheckCache(
           },
         })
     : undefined;
-  const cachedJson =
-    !strictParseFails(filePath, source) && cacheKey
-      ? disk.get<CheckJson>(cacheKey)
+  let locatorKey: string | undefined;
+  let locatorDepContents: Array<{ path: string; content: string | null }> | undefined;
+  if (cacheKey && proj?.projectDir) {
+    try {
+      const projectDir = proj.projectDir;
+      const packageJsonPath = memoizeDepFingerprintEpoch(
+        `check-package-json-path:${projectDir}`,
+        () => resolve(projectDir, "package.json"),
+      );
+      const packageJsonRaw = readBatchText(packageJsonPath);
+      if (packageJsonRaw === undefined) throw new Error("package.json unreadable");
+      locatorKey = checkLocatorKey({
+        filePath,
+        source,
+        sourceSha: sourceSha256(),
+        sidecarContent,
+        ...(sidecarContent !== null && sidecarSha256() !== undefined
+          ? { sidecarSha: sidecarSha256()! }
+          : {}),
+        projectDir: proj.projectDir,
+        packageJsonPath,
+        packageJsonRaw,
+        packageJsonSha: getBatchDepSha(packageJsonPath, packageJsonRaw, sha256Hex),
+        cwd: process.cwd(),
+        entryThrows,
+        ignoreThrows: ignoreThrows.join(","),
+        autoBind: autoBind !== false,
+        analysisMode: aCfg.mode,
+        evalMissingSlot: aCfg.evalMissingSlot,
+        callSiteBudget: aCfg.callSiteBudget,
+        maxForks: aCfg.maxForks,
+        envNames: envs.allEnvNames,
+        capabilityMode: getCapabilityMode(),
+      });
+      locatorDepContents = depContentsForKey.map((d) => ({ path: d.path, content: d.content }));
+    } catch {
+      locatorKey = undefined;
+      locatorDepContents = undefined;
+    }
+  }
+  const bundleReport =
+    cacheKey && disk.hadNamespaceAtOpen
+      ? readCheckCacheBundleReport(disk, locatorKey, cacheKey)
       : undefined;
+  const cachedJson = cacheKey
+    ? ((bundleReport !== undefined
+        ? bundleReport
+        : disk.hadNamespaceAtOpen
+          ? disk.get<CheckJson>(cacheKey)
+          : undefined) as CheckJson | undefined)
+    : undefined;
   return {
     proj,
     autoBind,
@@ -650,6 +783,7 @@ async function loadCheckCache(
     cached: cachedJson !== undefined,
     useDisk,
     cachedJson,
+    ...(locatorKey !== undefined ? { locatorKey, locatorDepContents } : {}),
     // package.json#nudo 键形状问题（468/936）：service 侧按「本包无配置」
     // 处理并给 stderr 提示，但报告面看不到 ⇒ 这里补一份报告面可见的诊断
     // （并让 onboarding 不再谎报「本项目还没有 nudo 配置」）。
@@ -659,10 +793,7 @@ async function loadCheckCache(
     // nudo.cache 对象形态的 typo（未知键 / sign·dir 形状，B3 信任面）同理：
     // dir 非法被宽松归一到默认根、sign 非法由 diskCacheSignState 拒绝运行
     // ——报告面仍要点名 typo 本身。
-    configShape:
-      projectConfigShapeIssue(dirname(filePath)) ??
-      projectEnvShapeIssue(proj?.projectDir) ??
-      projectCacheShapeIssue(proj?.projectDir),
+    configShape,
   };
 }
 
@@ -686,7 +817,7 @@ function buildCheckInjection(
   source: string,
   allEnvNames: string[],
   dirDiags: DirectiveDiag[],
-): { inject: RunTranspiledOptions; mockFromErrors: MockFromError[] } {
+): ReturnType<typeof buildEvalInjection> {
   return buildEvalInjection(filePath, source, allEnvNames, dirDiags, parseForCheck);
 }
 
@@ -717,22 +848,6 @@ function checkInjectionCacheKey(
   );
   if (k.noCache) return null;
   return `${k.filePath}\0${k.source}\0${k.auxKey}`;
-}
-
-/**
- * 严格解析（按扩展名）是否失败——**只**用于「不吃旧磁盘缓存」判定，不抛错。
- *
- * Bug 633：旧版本（typescript 插件无条件开）曾把 `.js` 里的 TS-only 语法判绿
- * 并把「OK」写进磁盘缓存 ⇒ 升级后命中那条陈旧条目 ⇒ 假绿继续存活。
- * ⇒ 严格解析失败时**跳过缓存命中**，走正常分析路径 ⇒ 语法错通道判红。
- */
-function strictParseFails(filePath: string, source: string): boolean {
-  try {
-    parseForCheck(filePath, source);
-    return false;
-  } catch {
-    return true;
-  }
 }
 
 /**
@@ -853,18 +968,24 @@ type CheckSourceInputs = {
   filePath: string;
   /** 文件源码（`skips` 从中抽） */
   source: string;
+  /** Already parsed AST from injection assembly (same source/parse policy). */
+  parsedFile?: File;
   /** 侧车环境绑定（`nudo.contract.autoBind`；false ⇒ 不绑定） */
   autoBind: ReturnType<typeof contractConfig>["autoBind"];
   /** 项目根（ambient 侧车 / 模块解析的项目基准） */
   projectDir: string | undefined;
-  /** L2 门禁档（error / warning / ignore） */
-  entryThrows: EntryThrowsMode;
+  /** L2 门禁档（error / warning / off / near-strict） */
+  entryThrows: EntryThrowsPolicy;
   /** 忽略的 throws 类 */
   ignoreThrows: string[];
   /** eval 注入包（modules / mocks / envGlobals / replacements / asOverrides） */
   inject: RunTranspiledOptions | undefined;
   /** `--from` 采集的执行态调用点证据（仅 plain check 有） */
   from?: AbsCallRecord[];
+  /** Diagnostics-only analyzer mode: emit entry-only in checkSource. */
+  emitContractEntryOnly?: boolean;
+  /** Root eval captured by the diagnostics-only analyzer (same file/run). */
+  precomputedRootEval?: CheckOptions["precomputedRootEval"];
 };
 
 function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
@@ -872,6 +993,7 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
   return {
     loadModule: defaultLoadModule,
     fromFile: filePath,
+    ...(inputs.parsedFile !== undefined ? { parsedFile: inputs.parsedFile } : {}),
     ...(inputs.autoBind === false ? { autoBind: false } : {}),
     ...(inputs.projectDir ? { projectDir: inputs.projectDir } : {}),
     entryThrows: inputs.entryThrows,
@@ -880,7 +1002,11 @@ function checkSourceOptions(inputs: CheckSourceInputs): CheckOptions {
       ? { modules: inputs.inject.modules as never, inject: inputs.inject }
       : {}),
     ...(inputs.from && inputs.from.length > 0 ? { from: inputs.from } : {}),
-    skips: collectSkipReturns(source),
+    ...(inputs.emitContractEntryOnly ? { emitContractEntryOnly: true } : {}),
+    ...(inputs.precomputedRootEval !== undefined
+      ? { precomputedRootEval: inputs.precomputedRootEval }
+      : {}),
+    skips: collectSkipReturns(source, inputs.parsedFile),
   };
 }
 
@@ -923,6 +1049,10 @@ function reportInputReadError(
     });
   } else {
     reportPathErrors([pathError]);
+  }
+  if (opts.summaryBatch) {
+    opts.summaryBatch.pathErrors += 1;
+    opts.summaryBatch.failed = true;
   }
   // BUG-284：文件级硬错误也必须进 CI 注解通道（--gitlab 恰好一份数组 /
   // --gha 至少一条 ::error）——旧实现只喂 --json 与人类面 ⇒ 两个机器通道
@@ -1011,6 +1141,11 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     const dirDiags: DirectiveDiag[] = [];
     // 段2 buildInjection：eval 注入包（模块图 + mocks + env 全局 + replace/as）
     let inject: RunTranspiledOptions | undefined;
+    let precomposed: ReturnType<typeof buildCheckInjection>["composed"] | undefined;
+    let parsedFile: File | undefined;
+    let injectedFunctions: ReturnType<typeof buildCheckInjection>["functions"] | undefined;
+    let injectedFileDirectives: ReturnType<typeof buildCheckInjection>["fileDirectives"] | undefined;
+    let injectedSeeds: ReturnType<typeof buildCheckInjection>["seeds"] | undefined;
     // ABS-18：watch 会话按「分析输入身份」复用注入对象（缺省不启用）——
     // `checkMemoKey` 含 `moduleMapId(modules)` 身份键，复用同一模块表对象
     // 才能让 check memo 命中；语义编辑/依赖或 env 变更 ⇒ 键变 ⇒ 重建。
@@ -1022,6 +1157,11 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       injectionKey !== null ? opts.injectionCache!.get(injectionKey) : undefined;
     if (cachedInjection !== undefined) {
       inject = cachedInjection.inject;
+      precomposed = cachedInjection.composed;
+      parsedFile = cachedInjection.ast;
+      injectedFunctions = cachedInjection.functions;
+      injectedFileDirectives = cachedInjection.fileDirectives;
+      injectedSeeds = cachedInjection.seeds;
       mockFromErrors = [...cachedInjection.mockFromErrors];
       // 装配期诊断必须原样重放（报告面不得因复用少诊断）
       dirDiags.push(...cachedInjection.dirDiags);
@@ -1030,11 +1170,21 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
       const built = buildCheckInjection(filePath, source, cache.allEnvNames, dirDiags);
       markCheckPhase("injection (built)");
       inject = built.inject;
+      precomposed = built.composed;
+      parsedFile = built.ast;
+      injectedFunctions = built.functions;
+      injectedFileDirectives = built.fileDirectives;
+      injectedSeeds = built.seeds;
       mockFromErrors = built.mockFromErrors;
       if (injectionKey !== null) {
         opts.injectionCache!.set(injectionKey, {
           inject,
           mockFromErrors: [...mockFromErrors],
+          composed: precomposed,
+          ast: parsedFile,
+          functions: injectedFunctions,
+          fileDirectives: injectedFileDirectives,
+          seeds: injectedSeeds,
           dirDiags: [...dirDiags],
         });
       }
@@ -1075,6 +1225,10 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         if (opts.gateFlags) opts.gateFlags.injectionSetupFailed = true;
         // #1 指纹：语法错是非 L2 error（不得触发 onboarding 块）
         if (opts.batchProbe) opts.batchProbe.nonL2Error = true;
+        if (opts.summaryBatch) {
+          opts.summaryBatch.pathErrors += 1;
+          opts.summaryBatch.failed = true;
+        }
         process.exitCode = 1;
         // 1145：早退路径也要卸掉回落 collector（否则下一文件的回落会被
         // 记到本文件名下 ⇒ 误判别的文件）。
@@ -1092,7 +1246,10 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         `error: analysis setup failed for ${filePath}: ${(err as Error).message}`,
       );
       injectionSetupFailed = true;
-      if (opts.gateFlags) opts.gateFlags.injectionSetupFailed = true;
+      if (opts.gateFlags) {
+        opts.gateFlags.injectionSetupFailed = true;
+        (opts.gateFlags.injectionFailedPaths ??= []).push(filePath);
+      }
     }
     // Bug 461：普通 check 路径（无 --from）也必须跑分析器 —— 否则
     // `nudo:contract-entry-only`（L1 info：「导出无契约根且无调用点域」）
@@ -1109,15 +1266,49 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     //
     // 白名单仍是 domainIssuesFromDiagnostics（contract 家族的唯一入口）——
     // 分析器的其它诊断不进 check 面，不放大诊断面。
+    const useDiagnosticsOnlyAnalyzer =
+      !(opts.from && opts.from.length > 0) &&
+      !(opts.fromPaths && opts.fromPaths.length > 0);
+    const prepared =
+      useDiagnosticsOnlyAnalyzer &&
+      parsedFile !== undefined &&
+      injectedFunctions !== undefined &&
+      injectedFileDirectives !== undefined &&
+      injectedSeeds !== undefined
+        ? {
+            parsedFile,
+            functions: injectedFunctions,
+            fileDirectives: injectedFileDirectives,
+            seeds: injectedSeeds,
+            envNames: cache.allEnvNames,
+            envPreloaded: true,
+          }
+        : undefined;
+    let precomputedRootEval: CheckOptions["precomputedRootEval"];
     try {
-      const analysis = await analyzeFileAsync(
-        filePath,
-        source,
-        undefined,
-        opts.from,
-        undefined,
-        "none",
-      );
+      const analysis = useDiagnosticsOnlyAnalyzer
+        ? await analyzeFileCheckDiagnosticsAsync(
+            filePath,
+            source,
+            undefined,
+            undefined,
+            precomposed,
+            prepared,
+          )
+        : await analyzeFileAsync(
+            filePath,
+            source,
+            undefined,
+            opts.from,
+            undefined,
+            "none",
+            undefined,
+            precomposed,
+          );
+      precomputedRootEval =
+        useDiagnosticsOnlyAnalyzer && cache.allEnvNames.length === 0
+          ? analysis.rootEval
+          : undefined;
       markCheckPhase("analyze");
       domainIssues = domainIssuesFromDiagnostics(analysis.diagnostics);
     } catch {
@@ -1130,7 +1321,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
     const externalAbsRecords = externalAbsCallRecords(
       filePath,
       opts.from,
-      defaultExportLocalName(source),
+      defaultExportLocalName(source, parsedFile, filePath),
     );
     // 分析输入装配**单源**（checkSourceOptions）——`--fix` 面走同一构造
     // （Bug 640：两条命令喂给分析器的输入集必须一致）。
@@ -1148,12 +1339,15 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
         checkSourceOptions({
           filePath,
           source,
+          ...(parsedFile !== undefined ? { parsedFile } : {}),
           autoBind: cache.autoBind,
           projectDir: cache.proj?.projectDir,
           entryThrows: cache.entryThrows,
           ignoreThrows: cache.ignoreThrows,
           inject,
           from: externalAbsRecords,
+          emitContractEntryOnly: useDiagnosticsOnlyAnalyzer,
+          ...(precomputedRootEval !== undefined ? { precomputedRootEval } : {}),
         }),
       ),
     );
@@ -1344,6 +1538,7 @@ export async function runCheckFix(opts: {
   entryThrows?: EntryThrowsMode;
   profile?: GateProfile;
 }): Promise<{ planned: number; written: number; residualErrors: number }> {
+  const { applyTextEdits, materializeAction, unifiedDiff } = await import("@nudojs/service/emit");
   const only = opts.only && opts.only.length > 0 ? new Set(opts.only) : undefined;
   // BUG-022/S5-004：profile 是 L2 预设（adoption→warning /
   // strict→error），显式 --entry-throws 优先——门禁解析走
@@ -1374,7 +1569,7 @@ export async function runCheckFix(opts: {
     // 实例 / 依赖函数泛化结果，预算观测与单独跑不同。
     if (targetIndex > 0) {
       clearAbsModuleCache();
-      resetGeneralizeMemo();
+      resetGeneralizeMemoForTarget();
     }
     let source: string;
     try {
@@ -1404,10 +1599,12 @@ export async function runCheckFix(opts: {
     const envs = await assembleEnvs(file, source, proj);
     const dirDiags: DirectiveDiag[] = [];
     let inject: RunTranspiledOptions | undefined;
+    let parsedFile: File | undefined;
     let mockIssues: CheckIssue[] = [];
     try {
       const built = buildCheckInjection(file, source, envs.allEnvNames, dirDiags);
       inject = built.inject;
+      parsedFile = built.ast;
       mockIssues = built.mockFromErrors.length > 0 ? mockFromErrorIssues(built.mockFromErrors) : [];
     } catch (err) {
       // 装配失败（语法错 / 注入装配错）——不得静默跳过（否则 --fix 面把
@@ -1436,6 +1633,7 @@ export async function runCheckFix(opts: {
         checkSourceOptions({
           filePath: file,
           source,
+          ...(parsedFile !== undefined ? { parsedFile } : {}),
           autoBind,
           projectDir: proj?.projectDir,
           entryThrows,
@@ -1514,6 +1712,7 @@ export async function runCheckFix(opts: {
           sidecarPath: sidecar,
           action,
           throwsKind,
+          actual: issue.actual,
           expected: issue.expected,
           suggestion: issue.suggestion,
           reason: issue.reason,
@@ -1628,6 +1827,7 @@ export async function runCheckFix(opts: {
           checkSourceOptions({
             filePath: file,
             source: gateSource,
+            ...(parsedFile !== undefined && gateSource === source ? { parsedFile } : {}),
             autoBind,
             projectDir: proj?.projectDir,
             entryThrows,

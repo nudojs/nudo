@@ -13,8 +13,9 @@ describe("checkConfig gate profile", () => {
     }
   });
 
-  it("profile adoption → L2 warning; strict → L2 error", () => {
+  it("profile adoption → L2 warning; near-strict → near-strict; strict → L2 error", () => {
     expect(checkConfig({ check: { profile: "adoption" } }).entryThrows).toBe("warning");
+    expect(checkConfig({ check: { profile: "near-strict" } }).entryThrows).toBe("near-strict");
     expect(checkConfig({ check: { profile: "strict" } }).entryThrows).toBe("error");
   });
 

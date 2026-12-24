@@ -6,6 +6,14 @@ import { type Abs } from "../abs.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import type { AbsCallRecord } from "../ast-records.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
+import type { EvalAbsAssignRecord, EvalCallRecord } from "../exec/calls.ts";
+import type { File as BabelFile } from "@babel/types";
+
+export type PrecomputedRootEval = {
+  run: Record<string, unknown>;
+  calls: readonly EvalCallRecord[];
+  assignRecords: readonly EvalAbsAssignRecord[];
+};
 
 /**
  * check 选项：core 不碰 fs；host 用 loadModule 喂 require 目标源码。
@@ -15,6 +23,21 @@ export type CheckOptions = {
   loadModule?: (spec: string, fromFile: string) => string | undefined;
   /** 当前文件路径（供 loadModule 解析相对 spec） */
   fromFile?: string;
+  /**
+   * Optional AST already parsed by the caller with the same source and parse
+   * policy (CLI check reuses the injection parse). Purely an I/O/parse cache:
+   * not part of semantic identity or memo keys. When absent `checkSource`
+   * parses `source` exactly as before.
+   */
+  parsedFile?: BabelFile;
+  /**
+   * Internal CLI check handoff: root module evaluation already completed by
+   * the diagnostics-only analyzer with equivalent options. checkSource skips
+   * its second root evaluation only when its sidecar/injection state is also
+   * equivalent (no skips/opaque overrides/mocks/envGlobals); otherwise the
+   * original root eval path runs. Never part of memo keys.
+   */
+  precomputedRootEval?: PrecomputedRootEval;
   /**
    * 侧车 ambient 绑定开关（host 从 package.json#nudo.contract.autoBind
    * 解析后下传；默认 true）。false = check/LSP 执法路径不自动加载侧车
@@ -28,13 +51,16 @@ export type CheckOptions = {
   projectDir?: string;
   /**
    * L2 入口 may-throw 执法档（design-cli-semantics §3）。
-   * error（默认）| warning | off。仅作用于 export/default/CJS 入口函数。
+   * error（默认）| warning | off | near-strict。仅作用于 export/default/CJS 入口函数。
+   * `near-strict`（P4 profile 派生）：有显式契约（侧车 fn / `@nudo:contract` /
+   * `@nudo:throws`）的入口保持 error，未约束入口降 warning；`nudo:module-throw`
+   * 仍按 error（fail-closed），`off` 才是该族总闸。
    *
    * 同时是该 L2 族的**总闸**：模块装载期必抛（`nudo:module-throw`，顶层
    * 无条件 `throw` ⇒ 模块未被分析）也按此档执法 / 静默 —— 零 FP 语料库
    * （check-real-packages 的 `entryThrows: "off"`）因此不受新码影响。
    */
-  entryThrows?: "error" | "warning" | "off";
+  entryThrows?: "error" | "warning" | "off" | "near-strict";
   /** L2 --ignore-throws：按 throws 类型名过滤；不吞 L1。
    *  `nudo:module-throw` 同样消费：句法上判得出的抛出类型名被 ignore 即放行。 */
   ignoreThrows?: string[];
@@ -66,4 +92,11 @@ export type CheckOptions = {
    * callLoc 省略 = 跨文件调用点在本文件内无位置）。
    */
   from?: readonly AbsCallRecord[];
+  /**
+   * Internal CLI check option: emit `nudo:contract-entry-only` in the check
+   * pipeline itself (from generalized entries + observed call records) so the
+   * analyzer can run in diagnostics-only mode without per-function synthesis.
+   * Not enabled for LSP/agent/vite callers, which keep analyzer diagnostics.
+   */
+  emitContractEntryOnly?: boolean;
 };

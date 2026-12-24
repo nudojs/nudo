@@ -25,6 +25,7 @@ import { NudoThrow } from "./diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "./diagnostics/may-throw.ts";
 import { isSymbolAbs } from "./key/symbol-id.ts";
 import { copyMatchIterTables } from "./state/match-iter.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
 import type { HofSite, RelSource } from "./hof-types.ts";
 
 // --- P2 types（定义在 hof-types.ts，重导出保持稳定导入路径）---
@@ -60,6 +61,7 @@ function snapshotOnPath(a: Abs, onPath: Map<Abs, Abs>): Abs {
     // 槽位容器是等价副本的一部分（A7 纪律：重建不得静默抹掉侧表面）。
     ...(a.facets !== undefined ? { facets: cloneAbsFacets(a.facets) } : {}),
   };
+  noteHeapBorn(out);
   onPath.set(a, out);
   out.shape = copyShapeOnPath(a.shape, onPath);
   onPath.delete(a);
@@ -249,7 +251,8 @@ function predAnyVar(p: Pred, f: (id: string) => boolean): boolean {
       case "not":
         return walk(q.arg);
       case "typeof":
-        return walkTerm(q.t);
+      case "startsWith":
+      case "endsWith":
       case "assumeFinite":
         return walkTerm(q.t);
     }
@@ -335,6 +338,13 @@ export function substPredAbs(
       }
       case "typeof":
         return q;
+      case "startsWith":
+      case "endsWith": {
+        const value = litOfTerm(q.t);
+        if (typeof value !== "string") return q;
+        const ok = q.op === "startsWith" ? value.startsWith(q.prefix) : value.endsWith(q.suffix);
+        return ok ? pTrue : pFalse;
+      }
       case "assumeFinite":
         return q;
     }
@@ -562,6 +572,7 @@ function substAbsInner(
       // 整 Abs 替换 ⇒ 槽位取替换值的（conf 合并已产出新对象，不搬会丢）。
       ...(repl.facets !== undefined ? { facets: cloneAbsFacets(repl.facets) } : {}),
     };
+    noteHeapBorn(out);
     // A7：替换值本身是带 impl 的 fn ⇒ 一并搬运（conf 合并已产出新 Abs，
     // 不搬则退化 shape-only）。shape 同引用 ⇒ relation 槽引用一致；行为面
     // 与 α 无关 ⇒ 共享同一 impl 对象（同源函数值，§3.3 同签名共享口径）。
@@ -942,18 +953,52 @@ export function instantiateReturn(fn: Abs, args: Abs[]): Abs {
   // 命中判据只用可证的 leq，宁可欠精确不可假红）。
   const overloads = shape.overloads;
   if (overloads && overloads.length > 1) {
+    const paramNames = shape.params ?? [];
+    const optionalFlags = shape.optionalParams;
+    const restPos = paramNames.findIndex((p) => p.startsWith("..."));
     for (const arm of overloads) {
-      if (arm.paramTypes.length !== args.length) continue;
+      const armArity = arm.paramTypes.length;
+      const hasRest = restPos >= 0 && restPos < armArity;
+      const fixedArity = hasRest ? restPos : armArity;
+      // Minimum arity is the last required position + 1 (optional markers and
+      // rest absorb missing trailing arguments). Mirrors leq.ts::fnMinArity.
+      let required = 0;
+      for (let i = 0; i < armArity; i++) {
+        const p = paramNames[i] ?? "";
+        if (i === restPos || p.startsWith("...")) continue;
+        const optional =
+          optionalFlags !== undefined ? optionalFlags[i] === true : p.endsWith("?");
+        if (optional) continue;
+        required = i + 1;
+      }
+      if (args.length < required) continue;
+      if (!hasRest && args.length > armArity) continue;
+      if (restPos >= armArity && args.length > armArity) continue;
       const armMap = new Map<string, Abs>();
-      arm.paramTypes.forEach((p, i) => {
-        bindTypeVars(p, normalizeCallArg(args[i] ?? unknown), armMap);
-      });
+      for (let i = 0; i < fixedArity && i < args.length; i++) {
+        bindTypeVars(arm.paramTypes[i]!, normalizeCallArg(args[i]!), armMap);
+      }
       let hit = true;
-      for (let i = 0; i < arm.paramTypes.length; i++) {
+      for (let i = 0; i < fixedArity && i < args.length; i++) {
         const want = substAbs(arm.paramTypes[i]!, armMap);
-        if (!leqAbs(normalizeCallArg(args[i] ?? unknown), want).ok) {
+        if (!leqAbs(normalizeCallArg(args[i]!), want).ok) {
           hit = false;
           break;
+        }
+      }
+      if (!hit) continue;
+      if (hasRest) {
+        const restAbs = arm.paramTypes[restPos]!;
+        const elemAbs = restAbs.shape.k === "arr" ? restAbs.shape.element : restAbs;
+        for (let j = fixedArity; j < args.length; j++) {
+          bindTypeVars(elemAbs, normalizeCallArg(args[j]!), armMap);
+        }
+        for (let j = fixedArity; j < args.length; j++) {
+          const want = substAbs(elemAbs, armMap);
+          if (!leqAbs(normalizeCallArg(args[j]!), want).ok) {
+            hit = false;
+            break;
+          }
         }
       }
       if (hit) return substAbs(arm.returnType, armMap);

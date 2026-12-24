@@ -37,7 +37,7 @@ import {
   diagnosticsLevelForFile,
   getSessionCacheLimits,
   isProjectConfigPath,
-  isNudoTargetPath,
+  isNudoTargetPathWithToolchain,
   checkSourceWithEvalGate,
   SYNTAX_ERROR_CODE,
   type AnalysisResult,
@@ -429,7 +429,7 @@ export async function handleNudoDepFileChanged(
     const open = deps.listOpenDocuments?.() ?? [];
     for (const doc of open) {
       const fp = uriToFilePath(doc.uri);
-      if (!fp || !isNudoTargetPath(fp)) continue;
+      if (!fp || !isNudoTargetPathWithToolchain(fp)) continue;
       await validateText(
         fp,
         doc.uri,
@@ -468,7 +468,7 @@ export async function handleNudoDepFileChanged(
   }
   // 普通 import/实现文件：从 module graph 取 transitive dependents
   // （外部编辑 utils.js 时打开中的 parent 必须失效）
-  if (isNudoTargetPath(p)) {
+  if (isNudoTargetPathWithToolchain(p)) {
     try {
       const { dependents } = buildModuleGraph([...knownFiles], moduleGraphCache);
       // 边目标是 resolveModuleFile 的 fs 原生形态，与 knownFiles 的 cacheKey 形态
@@ -608,8 +608,10 @@ export function getCachedOrAnalyze(
   // 活 Abs 已是陈旧世界——先让 service 丢弃会话缓存（本表的条目随之被清），再读。
   enforceSharedWriteBoundary();
   const key = cacheKey(filePath);
-  // 版本 + activeCases 指纹同时命中才复用：case 切换不 bump 文档 version，
-  // 漏掉 casesHash 会把上一 case 的分析结果/lens 原样吐回（B2）
+  // 版本 + source/cases/侧车/项目配置指纹同时命中才复用。sourceHash 必须参与：
+  // workspace/diagnostic 对未打开文件传固定 version=0，若只比 version，磁盘内容
+  // 变化后仍会命中旧 AnalysisResult（编辑器工作区诊断陈旧）。
+  const fp = sourceFingerprint(source);
   const casesHash = casesFingerprint(activeCases);
   const depsHash = depsFingerprint(filePath, source, loadModule);
   const cfgHash = projectConfigFingerprint(filePath);
@@ -620,6 +622,7 @@ export function getCachedOrAnalyze(
   if (
     cached &&
     cached.version === version &&
+    cached.sourceHash === fp &&
     (cached.casesHash ?? "-") === casesHash &&
     (cached.depsHash ?? "-") === depsHash &&
     (cached.cfgHash ?? "-") === cfgHash
@@ -927,7 +930,11 @@ export function makeBufferAwareLoadModule(
     const open = openText(p);
     return open;
   };
-  return (spec: string, fromFile: string) => {
+  const wrapped: ((spec: string, fromFile: string) => string | undefined) & {
+    resolvePath?: (spec: string, fromFile: string) => string | undefined;
+    loadExternalModule?: (spec: string, fromFile: string, mode?: unknown) => string | undefined;
+    packageContract?: unknown;
+  } = (spec: string, fromFile: string) => {
     try {
       // 只在解析结果等于候选路径时用 buffer；禁止「任意 .nudo.js spec → 父侧车」
       // （否则 @nudo:import ./std.nudo.js 会串到打开中的 lib.nudo.js）
@@ -960,6 +967,42 @@ export function makeBufferAwareLoadModule(
     }
     return defaultLoadModule(spec, fromFile);
   };
+  // Core check/scan/fingerprint paths read host capabilities from the
+  // loadModule function object (`packageContract`, `resolvePath`,
+  // `loadExternalModule`). The open-buffer wrapper must keep those capabilities
+  // (CLI passes defaultLoadModule directly) or LSP loses package-contract
+  // enforcement/cache invalidation. Copy non-enumerably, matching service's
+  // guarded loader wrapper.
+  const defaultCaps = defaultLoadModule as unknown as {
+    resolvePath?: (spec: string, fromFile: string) => string | undefined;
+    loadExternalModule?: (spec: string, fromFile: string, mode?: unknown) => string | undefined;
+    packageContract?: unknown;
+  };
+  if (defaultCaps.resolvePath !== undefined) {
+    Object.defineProperty(wrapped, "resolvePath", {
+      value: defaultCaps.resolvePath,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  if (defaultCaps.loadExternalModule !== undefined) {
+    Object.defineProperty(wrapped, "loadExternalModule", {
+      value: defaultCaps.loadExternalModule,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  if (defaultCaps.packageContract !== undefined) {
+    Object.defineProperty(wrapped, "packageContract", {
+      value: defaultCaps.packageContract,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return wrapped;
 }
 
 /**
@@ -1336,6 +1379,60 @@ export async function envUnresolvedDiags(
         lengths,
       ),
     );
+}
+
+/**
+ * Shared pull-diagnostics computation for one document text (no LSP
+ * transport): Abs check channel + env channel + evaluator channel, deduped
+ * and filtered by the file's `analysis.diagnostics` level.
+ *
+ * Used by `textDocument/diagnostic` (server) and workspace diagnostics
+ * (`workspace/diagnostic`) so the two pull faces cannot drift.
+ */
+export async function collectPullDiagnostics(opts: {
+  filePath: string;
+  uri: string;
+  text: string;
+  version: number;
+  activeCases?: Map<string, number>;
+  loadModule?: ValidateTextDeps["loadModule"];
+  workspaceRoots?: string[];
+}): Promise<LspDiagnostic[]> {
+  const { filePath, uri, text, version, activeCases, loadModule, workspaceRoots } = opts;
+  const level = diagnosticsLevelForFile(filePath);
+  const items: LspDiagnostic[] = [];
+  const seen = new Set<string>();
+  // 先建/命中 analysisCache 条目（与 push validateText 同源），check 通道
+  // 才能走条目内 checkDiags 缓存——pull 不再每次全量 checkSource
+  const result = getCachedOrAnalyze(filePath, text, version, activeCases, loadModule);
+  // Abs check 通道（与 push checkToLspDiagnostics 同源）
+  try {
+    const checkDiags = getCachedCheckDiags(filePath, text, loadModule, workspaceRoots);
+    // P2：与 push（validateText）同一档过滤 helper，避免 pull/push 诊断面不一致
+    for (const d of filterCheckLspByLevel(checkDiags, level)) {
+      seen.add(`${d.code ?? ""}\0${d.message}`);
+      items.push(d);
+    }
+  } catch {
+    /* check 通道失败不影响 evaluator 面 */
+  }
+  // path env 通道（Bug 781 / Bug 992）：push 侧（validateText）会把
+  // `@nudo:env` 指向的 path env 加载失败/缺失作为 `nudo:env-unresolved`
+  // 告警发出去；pull 侧此前**完全没有**这一通道 ⇒ 同一文件 push 有、
+  // pull 没有 ⇒ 两个诊断面互相打脸（IDE 与 CI 结论不一致）。
+  // 这里与 push 同源同档过滤（filterCheckLspByLevel + 同一 level）。
+  for (const d of filterCheckLspByLevel(await envUnresolvedDiags(filePath, text), level)) {
+    seen.add(`${d.code ?? ""}\0${d.message}`);
+    items.push(d);
+  }
+  const filtered = filterDiagnosticsByLevel(result.diagnostics, level);
+  for (const d of filtered) {
+    const ld = toLspDiagnostic(d, uri, text);
+    // 指令文法诊断双通道（check 显式 extract / analyzer drain）去重
+    if (seen.has(`${ld.code ?? ""}\0${ld.message}`)) continue;
+    items.push(ld);
+  }
+  return items;
 }
 
 /**

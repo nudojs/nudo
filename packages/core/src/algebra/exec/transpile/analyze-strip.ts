@@ -160,13 +160,12 @@ function shouldStripAnalyzeStatement(
     case "WhileStatement":
       return true;
     case "IfStatement":
-      // 与 emitIfStatement 的块包装判据同源：臂内有自由绑定写（含**臂内被调
-      // 命名函数**的写，见 collectForkBindingNamesScoped）⇒ 生成 BlockStatement
-      //（旧 post-pass 保留整块）；无 ⇒ 生成裸 `$fork(...)` 表达式语句（旧
-      // post-pass 剥）。
+      // 与 emitIfStatement 的块包装判据同源（词法绑定写）；analyze 层剥除
+      // 还必须保留会改堆状态的臂（成员写 / mutator / 被调写堆）——纯堆变异
+      // 虽不生成 fork 绑定槽，仍改变顶层对象的可观察状态，剥掉会自信错值。
       return (
-        collectForkBindingNamesScoped([stmt.consequent], scopeFns).length === 0 &&
-        collectForkBindingNamesScoped([stmt.alternate], scopeFns).length === 0
+        collectForkBindingNamesScoped([stmt.consequent], scopeFns, false).length === 0 &&
+        collectForkBindingNamesScoped([stmt.alternate], scopeFns, false).length === 0
       );
     case "LabeledStatement":
       // 标签循环在发射期标签并入内层（无包装语句）：`for` / `while` 直接

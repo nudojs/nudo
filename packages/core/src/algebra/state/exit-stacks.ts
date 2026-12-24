@@ -2,15 +2,11 @@
  * 函数求值作用域的退出栈（loop/throw 早期退出收集）+ try 标记栈 + soft
  * may-throw 帧标记 + NudoReturn 早退信号（#9 state.ts 拆分）。
  *
- * **#8 统一裁决记录——四条 ALS 保留原样，不合入 collector-scope 槽**：
- * `exec/runtime/async.ts` 生成器路径直接 `loopExitsAls.run(localExits, …)`
- * （真 AsyncLocalStorage.run——跨 `it.next()` settle 步**跨 await 隐式传播**，
- * 携带的帧栈在挂起/恢复间保持）+ `control.ts` 多处 `loopExitsAls.getStore()`
- * 直读；collector-scope 的 `createScopedSlot` 只表同步 save/restore，
- * 表达不了「以既有值为初始 store 进入」（runFresh 是全新 init）。语义必须
- * 恒等 ⇒ 保持真 ALS（任务书逃逸阀：无法恒等表达的槽保留 ALS + 注释）。
+ * 当前实现为同步作用域栈：所有求值步骤均为同步调用，异步生成器的微任务步骤
+ * 各自显式包 `loopExitsAls.run`。旧 AsyncLocalStorage 每个函数边界都创建
+ * AsyncContextFrame（semver 冷分析 4%+ CPU），已由同步帧替换（等价性见下方
+ * 实现注释）。
  */
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { Abs } from "../abs.ts";
 import {
   $tryDigestSoft,
@@ -22,20 +18,79 @@ import {
 import type { MayThrowEffect } from "../diagnostics/may-throw.ts";
 import { absKey } from "../key/abs-key.ts";
 
-// 退出栈（ALS）+ $try*
-export const loopExitsAls = new AsyncLocalStorage<Abs[]>();
-export const throwExitsAls = new AsyncLocalStorage<Abs[]>();
-export const tryMarksAls = new AsyncLocalStorage<number[]>();
+// 退出栈（同步作用域栈）+ $try*
+//
+// 四个命名域共享**一条**当前作用域帧（一层对象保存四个字段，`ExitAls.run`
+// 只覆盖本域并保留其余字段）。旧的 AsyncLocalStorage 实现让每个被抽象调用
+// 的函数边界都建一层 AsyncContextFrame（node:async_hooks），semver 冷分析
+// 实测 AsyncContextFrame+getStore 合计 ~4.2% CPU；但求值本身完全同步：
+// runWithLoopExits / ExitAls.run 的 body 在返回前消费完所有变更，异步
+// generator 的每个微任务步骤在 stepAsyncGen 里显式包自己的
+// loopExitsAls.run，queuePromiseMicro 只是同步队列并在本入口上下文内排干。
+// 因此同步作用域栈与 ALS 语义等价，且零 AsyncContextFrame 分配。
+type ExitScope = {
+  loopExits?: Abs[];
+  throwExits?: Abs[];
+  tryMarks?: number[];
+  softFrameActive?: boolean[];
+};
+
+let currentExitScope: ExitScope | undefined;
+
+export class ExitAls<T> {
+  private readonly field: keyof ExitScope;
+  constructor(field: keyof ExitScope) {
+    this.field = field;
+  }
+  getStore(): T | undefined {
+    return currentExitScope?.[this.field] as T | undefined;
+  }
+  run<R>(store: T, fn: () => R): R {
+    const cur = currentExitScope;
+    if (cur === undefined) {
+      currentExitScope = { [this.field]: store } as ExitScope;
+      try {
+        return fn();
+      } finally {
+        currentExitScope = undefined;
+      }
+    }
+    // 与旧 ALS `.run` 逐域覆盖一致：保存当前帧该字段、临时替换、同步还原；
+    // 其余字段仍引用外层数组（原地 push/pop 语义保持不变）。
+    const prev = cur[this.field] as T | undefined;
+    (cur as Record<keyof ExitScope, unknown>)[this.field] = store;
+    try {
+      return fn();
+    } finally {
+      if (prev === undefined) {
+        delete cur[this.field];
+      } else {
+        (cur as Record<keyof ExitScope, unknown>)[this.field] = prev;
+      }
+    }
+  }
+}
+
+export const loopExitsAls = new ExitAls<Abs[]>("loopExits");
+export const throwExitsAls = new ExitAls<Abs[]>("throwExits");
+export const tryMarksAls = new ExitAls<number[]>("tryMarks");
 /** 每个 try 是否仍有未消化的 soft may-throw 帧（digest/release 幂等） */
-export const softFrameActiveAls = new AsyncLocalStorage<boolean[]>();
+export const softFrameActiveAls = new ExitAls<boolean[]>("softFrameActive");
 
 /** 函数求值作用域：收集抽象分支上的 early-return / throw 值；try 标记栈同边界 */
 export function runWithLoopExits<T>(body: () => T): T {
-  return loopExitsAls.run([], () =>
-    throwExitsAls.run([], () =>
-      tryMarksAls.run([], () => softFrameActiveAls.run([], body)),
-    ),
-  );
+  const prev = currentExitScope;
+  currentExitScope = {
+    loopExits: [],
+    throwExits: [],
+    tryMarks: [],
+    softFrameActive: [],
+  };
+  try {
+    return body();
+  } finally {
+    currentExitScope = prev;
+  }
 }
 
 export function takeLoopExits(): Abs[] {
@@ -190,15 +245,25 @@ export function $tryReleaseSoftOut(): void {
 // 循环信号（NudoReturn / NudoLoopSignal）
 // --- early return from loop bodies (C2.1) ---
 
-/** 求值引擎「函数提前 return」信号（区别于 throw） */
-export class NudoReturn extends Error {
+/**
+ * 求值引擎「函数提前 return」信号（区别于 throw）。
+ *
+ * 不 `extends Error`：V8 对每个 Error 子类构造捕获栈，实测 `$fork` 循环里
+ * `new NudoReturn` 可占半分析 3–5% CPU（semver 20 文件）。这里只建普通对象并
+ * 把原型链接到藏着 Error.prototype（`instanceof Error` 仍为 true），需要时
+ * `name`/`message` 走原型；信号仅内部 throw/catch，不依赖 stack。
+ */
+export class NudoReturn {
   readonly absValue: Abs;
   constructor(absValue: Abs) {
-    super("nudo:return");
-    this.name = "NudoReturn";
     this.absValue = absValue;
   }
 }
+/** 保持原 `extends Error` 的公开类型面（运行时不捕获栈，原型链仍接 Error.prototype）。 */
+export interface NudoReturn extends Error {}
+Object.setPrototypeOf(NudoReturn.prototype, Error.prototype);
+(NudoReturn.prototype as { name?: string }).name = "NudoReturn";
+(NudoReturn.prototype as { message?: string }).message = "nudo:return";
 
 export function isNudoReturn(e: unknown): e is NudoReturn {
   return e instanceof NudoReturn;

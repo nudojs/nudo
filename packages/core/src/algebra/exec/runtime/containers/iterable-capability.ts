@@ -134,7 +134,7 @@ export function iterableExactElements(x: Abs): Abs[] | null {
   if (
     isSetAbs(x) ||
     isMapAbs(x) ||
-    matchIterElements(x) !== undefined ||
+    matchIterElements(x) != null ||
     genDrainViewOf(x) !== undefined
   ) {
     return iterableExpandElements(x);

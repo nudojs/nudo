@@ -242,6 +242,14 @@ export function judgeLiteralPred(
     if (!lvR.ok) return undefined;
     return typeof lvRaw === "number" && Number.isFinite(lvRaw);
   }
+  // P1.2.8：字符串前缀/后缀谓词——实参是字面量时直接判定（非字符串字面量
+  // 确定违反）；非字面量实参判不了（不猜）。
+  if (p.op === "startsWith" || p.op === "endsWith") {
+    if (p.t.op !== "var") return undefined;
+    if (!lvR.ok) return undefined;
+    if (typeof lvRaw !== "string") return false;
+    return p.op === "startsWith" ? lvRaw.startsWith(p.prefix) : lvRaw.endsWith(p.suffix);
+  }
   // typeof 原子（`ptypeof` 构造器产物）：union 的 prim 成员实例化成它。
   if (p.op === "typeof") {
     if (p.t.op !== "var") return undefined;

@@ -32,7 +32,7 @@ exports[`dts 类型 IR 快照 > 元组：位置 / 洞 / rest 1`] = `"[1, string]
 
 exports[`dts 类型 IR 快照 > 元组：位置 / 洞 / rest 2`] = `"[1, undefined]"`;
 
-exports[`dts 类型 IR 快照 > 元组：位置 / 洞 / rest 3`] = `"[number, ...number[]]"`;
+exports[`dts 类型 IR 快照 > 元组：位置 / 洞 / rest 3`] = `"[number, ...number[][]]"`;
 
 exports[`dts 类型 IR 快照 > 基础 prim / never / unknown / any 1`] = `"number"`;
 

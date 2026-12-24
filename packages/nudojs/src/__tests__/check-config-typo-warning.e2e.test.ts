@@ -34,7 +34,7 @@ describe("package.json nudo.check.profile typo warning", () => {
     try {
       const r = runCliTsx(["check", file], { cwd });
       expect(r.stderr).toContain(
-        'warning: package.json nudo.check.profile: unknown value "adpotion" (expected: adoption | strict) — using default strict',
+        'warning: package.json nudo.check.profile: unknown value "adpotion" (expected: adoption | near-strict | strict) — using default strict',
       );
       // 配置层警告不挡门禁：绿文件仍 exit 0
       expect(r.status).toBe(0);

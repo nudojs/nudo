@@ -1,6 +1,6 @@
 import { parseSource as babelParse } from "../parse-source.ts";
 import { literalConstValuesOf, memberKeyNameOf } from "../scan/member-keys.ts";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
 
 /**
  * 类成员键名（Bug 105）：Identifier（非计算）/ 字符串字面量 / 数字字面量 /
@@ -69,7 +69,7 @@ export function classMemberIsGetter(
     body?: { body?: unknown[] };
     superClass?: { type?: string; name?: string };
   };
-  const classes = buildSemanticIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
+  const classes = buildEntryExportIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
   const visited = new Set<string>();
   let curName: string | undefined = clsName;
   while (curName && !visited.has(curName)) {
@@ -135,7 +135,7 @@ export function classMethodIsStatic(
    * unknown 假绿）；块内 `var C = class` 与顶层同表（Bug 61：类表达式的导出身份
    * 是变量名，不是类表达式自身的内部 id）。
    */
-  const classes = buildSemanticIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
+  const classes = buildEntryExportIndex(file).moduleClasses as ReadonlyMap<string, ClassNode>;
   // Bug 64：own 方法优先；own 没有该键 ⇒ 沿 superClass 链找**内部基类**的
   // 继承方法（`new Derived().m()` 直接调到 Base.prototype.m）。Base 是否
   // export 不应改变 Derived 的公共成员集合。
@@ -168,4 +168,54 @@ export function classMethodIsStatic(
     curName = sc?.type === "Identifier" && typeof sc.name === "string" ? sc.name : undefined;
   }
   return undefined;
+}
+
+/**
+ * 点号入口名（`C.m` / 消歧名 `C.static.m`）的类名 / 方法名拆分。
+ *
+ * 值域桥（generalize 的类方法桥）与证据域桥（check-may-throw）必须同源：
+ * `C.static.m` 是静态方法与实例方法同名时的消歧名（指令侧同口径）⇒ 类名
+ * 取第一段、方法名去掉中段的 `static.`，`explicitStatic` 标记点名的是静态
+ * 方法；`C.m` 照旧。此前证据域按 `split(".", 2)` 切 ⇒ 方法名成了 `static`。
+ */
+export function classMethodNameOf(fnName: string): {
+  clsName: string;
+  methodName: string;
+  memberPath: string;
+  explicitStatic: boolean;
+} {
+  const dotAt = fnName.indexOf(".");
+  const clsName = dotAt > 0 ? fnName.slice(0, dotAt) : fnName;
+  const memberPath = dotAt > 0 ? fnName.slice(dotAt + 1) : "";
+  const explicitStatic = memberPath.startsWith("static.");
+  const methodName = explicitStatic ? memberPath.slice("static.".length) : memberPath;
+  return { clsName, methodName, memberPath, explicitStatic };
+}
+
+/**
+ * 裸对象成员入口是否为 getter（`export const api = { get x() {…} }` /
+ * `module.exports = { get x() {…} }`）：对象字面量 getter 与类 getter 同口径
+ * 进入口表（裸成员键），返回位是**读属性**的结果 ⇒ 值域/证据域桥对它发
+ * `$get` 而不是 `$invoke`。setter 不是入口。
+ */
+export function objectMemberIsGetter(
+  file: ReturnType<typeof babelParse> | undefined,
+  fnName: string,
+): boolean {
+  if (!file) return false;
+  try {
+    const entry = buildEntryExportIndex(file).entryInfos.find((e) => e.name === fnName);
+    if (!entry) return false;
+    if (
+      entry.form !== "object-member" &&
+      entry.form !== "object-member-indirect" &&
+      entry.form !== "object-member-collision"
+    ) {
+      return false;
+    }
+    const node = entry.node as { type?: string; kind?: string };
+    return node.type === "ObjectMethod" && node.kind === "get";
+  } catch {
+    return false;
+  }
 }

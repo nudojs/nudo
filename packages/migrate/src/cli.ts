@@ -10,6 +10,7 @@ import {
   loadPlanFile,
   planMigration,
 } from "./plan.ts";
+import { draftMigrationContracts } from "./contracts.ts";
 import {
   formatApplyReport,
   formatPlanReport,
@@ -48,16 +49,27 @@ program
   .option("--out <file>", "write the JSON plan to a file")
   .option("--diff", "include unified diffs for planned rewrites")
   .option("--allow-const-enum", "emit const enum as a runtime enum instead of rejecting it")
+  .option(
+    "--contracts",
+    "include contract draft/publish workflow suggestions (never edits package.json)",
+  )
   .action(
     (
       paths: string[],
-      options: { json?: boolean; out?: string; diff?: boolean; allowConstEnum?: boolean },
+      options: {
+        json?: boolean;
+        out?: string;
+        diff?: boolean;
+        allowConstEnum?: boolean;
+        contracts?: boolean;
+      },
     ) => {
       const cwd = process.cwd();
       const planOpts: PlanOptions = {
         cwd,
         allowConstEnum: options.allowConstEnum === true,
         diff: options.diff === true,
+        ...(options.contracts === true ? { contracts: true } : {}),
       };
       const plan = planMigration(paths, planOpts);
       if (options.out !== undefined) {
@@ -118,8 +130,12 @@ program
   .option("--tests", "also run nudo test --json per target during verification")
   .option("--dts <dir>", "also run nudo export --format dts --dts-gate on into <dir>")
   .option("--baseline <file>", "compare post-check issues against a baseline check --json file")
+  .option(
+    "--contracts",
+    "include contract workflow; with --write generate reviewable *.nudo.draft.js sidecars",
+  )
   .action(
-    (
+    async (
       args: string[],
       options: {
         write?: boolean;
@@ -132,6 +148,7 @@ program
         tests?: boolean;
         dts?: string;
         baseline?: string;
+        contracts?: boolean;
       },
     ) => {
       const cwd = process.cwd();
@@ -146,6 +163,7 @@ program
         ...(options.tests === true ? { tests: true } : {}),
         ...(options.dts !== undefined ? { dtsDir: options.dts } : {}),
         ...(options.baseline !== undefined ? { baseline: options.baseline } : {}),
+        ...(options.contracts === true ? { contracts: true } : {}),
         diff: options.write === true ? false : true,
       };
 
@@ -165,6 +183,14 @@ program
       }
 
       const result = applyMigration(input, applyOpts);
+      if (
+        options.contracts === true &&
+        options.write === true &&
+        result.ok &&
+        result.contracts !== undefined
+      ) {
+        result.contracts.drafts = await draftMigrationContracts(result, cwd);
+      }
       if (options.json === true) {
         writeOut(renderJsonEnvelope(result));
       } else {

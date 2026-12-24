@@ -128,7 +128,7 @@ describe("A1 步骤 3 · 生成器跨函数消费（R3-b 验收）", () => {
     expect(formatAbs(r.result)).toEqual("1  #exact");
   });
 
-  it("步骤 4 · .return() 落在未启动生成器上不推进时间轴（保留 sound join）", () => {
+  it("步骤 4 真挂起 · .return() 落在未启动生成器上体不跑（native 0 精确）", () => {
     const r = call(`export function f() {
       let n = 0;
       function* g() { n = 1; yield 1; n = 5; yield 2; }
@@ -136,8 +136,7 @@ describe("A1 步骤 3 · 生成器跨函数消费（R3-b 验收）", () => {
       it.return(9);
       return n;
     }`);
-    // 原生体根本不跑（n = 0）；引擎已在首消费点跑完体 ⇒ 只能给
-    // join(事前, 事后)。推进到时间轴末尾会产 wrong-exact 5，故不推进。
-    expect(formatAbs(r.result)).toEqual("0 | 5  #exact");
+    // 真挂起：.return 不驱动体段（原生 0）；之前 eager 收集只能给 join(0,5)。
+    expect(formatAbs(r.result)).toEqual("0  #exact");
   });
 });

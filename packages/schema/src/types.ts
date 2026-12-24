@@ -30,6 +30,8 @@ export type SchemaEntryReport = {
 
 export type SchemaProjection = {
   code: string;
+  /** TypeScript declaration text matching the generated module (`.d.ts`). */
+  declaration: string;
   diagnostics: readonly SchemaDiagnostic[];
   entries: readonly SchemaEntryReport[];
 };
@@ -37,4 +39,10 @@ export type SchemaProjection = {
 export type SchemaOptions = {
   /** Emit and validate the return schema; default true. */
   includeReturn?: boolean;
+  /**
+   * Module specifier exporting predicate functions (`(v: unknown) => boolean`)
+   * keyed by contract brand name. When set, non-standard `brand(name, ...)`
+   * names resolve by name at runtime; when absent they stay unsupported.
+   */
+  brandRegistry?: string;
 };

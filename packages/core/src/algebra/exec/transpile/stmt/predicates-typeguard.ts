@@ -1,6 +1,9 @@
 /** typeof / in / 用户类型谓词守卫与臂 thunk。 */
-import { parseSource } from "../../../parse-source.ts";
+import type { File } from "@babel/types";
+import { VISITOR_KEYS } from "../../../scan/ast-keys.ts";
+import { filenameParseVariant, parseSource } from "../../../parse-source.ts";
 import { getSourceRecord, type SourceRecord } from "../../../key/source-record.ts";
+import { buildSemanticIndex, type SymbolId } from "../../../scan/semantic-index.ts";
 import { isStrictIllegalBinding, narrowArmShadowWrap } from "./narrow-arm.ts";
 import {
   TYPEOF_NAMES,
@@ -34,24 +37,55 @@ export type TypeGuard = {
   arrayCheck?: boolean;
 };
 
-/** 用户定义类型谓词声明（BUG-282）：`function isStr(x): x is string` →
- *  { paramIndex: 0, typeOf: "string" }。只收顶层声明（模块作用域）——
- *  名字在调用点按模块绑定解析，嵌套作用域的同名谓词可能被遮蔽，保守不收。 */
+/** 用户定义类型谓词声明：`function isStr(x): x is string` →
+ *  { paramIndex: 0, typeOf: "string" }。源码全作用域收集，调用点按词法
+ *  绑定身份解析；仅模块顶层声明可走无偏移的旧名字回退。 */
 type TypePredicateDecl = { paramIndex: number; typeOf: string; asserts?: boolean };
+
+interface PredicateCandidate {
+  readonly name: string;
+  readonly decl: TypePredicateDecl;
+  readonly bindingStart?: number;
+  readonly topLevel: boolean;
+}
+
+interface PredicateSymbolTable {
+  readonly refByOffset: ReadonlyMap<number, SymbolId>;
+  readonly declBySymbol: ReadonlyMap<SymbolId, TypePredicateDecl>;
+}
+
+interface PredicateTable {
+  /** 模块顶层声明按名（无偏移可解时的兼容回退）。 */
+  readonly byName: ReadonlyMap<string, TypePredicateDecl>;
+  /** 全作用域候选（含嵌套函数 / 块内声明），按名索引。 */
+  readonly candidatesByName: ReadonlyMap<string, readonly PredicateCandidate[]>;
+  /** 延迟构建的词法绑定解析表；null = 源码解析失败。 */
+  symbolTable?: PredicateSymbolTable | null;
+}
 
 /** 当前转译单元的源码记录（由 statement.ts 的 transpileStatement 在每个
  *  语句入口喂入）：typeGuardOf 的签名没有 opts，用户谓词声明只能按源码查表。
  *  body-fn 单元（无 source）沿用最近一次模块转译的记录——同一文件的第一个
  *  body 编译必然发生在其模块转译之后；跨文件顺序由 statement 入口刷新。 */
 let typePredicateRecord: SourceRecord | undefined;
+let typePredicateFilename: string | undefined;
 
 /** 记录 → 谓词表（挂在统一 SourceRecord fact 下，不再按完整源码重复持有）。 */
-const TYPE_PREDICATE_FACT = "transpile:typePredicates";
-const EMPTY_TYPE_PREDICATES: ReadonlyMap<string, TypePredicateDecl> = new Map();
+const TYPE_PREDICATE_FACT = "transpile:typePredicates:";
+const EMPTY_PREDICATE_TABLE: PredicateTable = {
+  byName: new Map(),
+  candidatesByName: new Map(),
+};
 
 /** statement 入口喂入当前源码（undefined 不清空——body-fn 单元无 source）。 */
-export function setTypePredicateSource(source: string | undefined): void {
-  if (source) typePredicateRecord = getSourceRecord(source);
+export function setTypePredicateSource(
+  source: string | undefined,
+  filename?: string,
+): void {
+  if (source) {
+    typePredicateRecord = getSourceRecord(source);
+    typePredicateFilename = filename;
+  }
 }
 
 /** 谓词目标类型文本 → typeof 名（只认 typeof 可健全表达的分类；`x is
@@ -68,26 +102,24 @@ function predicateParamIndex(fn: unknown, paramName: string): number {
   return params.findIndex((p) => p?.type === "Identifier" && p.name === paramName);
 }
 
-function addPredicateDecl(name: string, fn: unknown, map: Map<string, TypePredicateDecl>): void {
+function predicateDeclOf(fn: unknown): TypePredicateDecl | undefined {
   const text = (fn as { nudoReturnTypeText?: unknown }).nudoReturnTypeText;
   if (typeof text !== "string") {
     // 无返回注解 ⇒ TS 5.5 的推断谓词：单语句返回的简单守卫形态。
-    const inferred = inferredPredicateOf(fn);
-    if (inferred) map.set(name, inferred);
-    return;
+    return inferredPredicateOf(fn);
   }
   // BUG-380：`asserts x is T` 的声明位是 `asserts` 前缀；调用 `assertS(x)`
   // 之后的路径可以直接把 x 窄化为 T。
   const assertsMatch = /^\s*asserts\s+([A-Za-z_$][\w$]*)\s+is\s+(.+?)\s*$/.exec(text);
   const m =
     assertsMatch ?? /^\s*([A-Za-z_$][\w$]*)\s+is\s+(.+?)\s*$/.exec(text);
-  if (!m) return;
+  if (!m) return undefined;
   const paramName = m[1]!;
   const typeOf = typeOfPredicateTarget(m[2]!);
-  if (typeOf === undefined) return;
+  if (typeOf === undefined) return undefined;
   const paramIndex = predicateParamIndex(fn, paramName);
-  if (paramIndex < 0) return;
-  map.set(name, { paramIndex, typeOf, ...(assertsMatch ? { asserts: true } : {}) });
+  if (paramIndex < 0) return undefined;
+  return { paramIndex, typeOf, ...(assertsMatch ? { asserts: true } : {}) };
 }
 
 /** 顶层 `|` 切分（跳过 `<…>` / `(…)` / `[…]` / `{…}` 内部——泛型实参里
@@ -206,61 +238,190 @@ function inferredPredicateOf(fn: unknown): TypePredicateDecl | undefined {
   return undefined;
 }
 
-/** 顶层语句 → 谓词声明（FunctionDeclaration / const fn = function|arrow）。 */
-function collectPredicateDecls(stmt: unknown, map: Map<string, TypePredicateDecl>): void {
-  const s = stmt as { type?: string; declaration?: unknown; declarations?: unknown[] };
-  if (s?.type === "ExportNamedDeclaration" || s?.type === "ExportDefaultDeclaration") {
-    collectPredicateDecls(s.declaration, map);
-    return;
-  }
-  if (s?.type === "FunctionDeclaration") {
-    const n = (s as { id?: { name?: string } }).id?.name;
-    if (n) addPredicateDecl(n, s, map);
-    return;
-  }
-  if (s?.type === "VariableDeclaration") {
-    for (const d of (s.declarations ?? []) as Array<{
-      id?: { type?: string; name?: string };
-      init?: { type?: string };
-    }>) {
-      const n = d.id?.type === "Identifier" ? d.id.name : undefined;
-      if (!n || !d.init) continue;
-      if (d.init.type === "FunctionExpression" || d.init.type === "ArrowFunctionExpression") {
-        addPredicateDecl(n, d.init, map);
+/**
+ * 全作用域语句 → 谓词候选（FunctionDeclaration / const fn = function|arrow）。
+ * 嵌套声明不按裸名直接消费，而由调用点经语义索引的词法绑定身份解析。
+ */
+function collectPredicateCandidates(
+  file: File,
+  byName: Map<string, PredicateCandidate[]>,
+): void {
+  const add = (
+    name: unknown,
+    fn: unknown,
+    topLevel: boolean,
+    bindingStart: unknown,
+  ): void => {
+    if (typeof name !== "string" || !name) return;
+    const decl = predicateDeclOf(fn);
+    if (!decl) return;
+    const candidate: PredicateCandidate = {
+      name,
+      decl,
+      topLevel,
+      ...(typeof bindingStart === "number" ? { bindingStart } : {}),
+    };
+    const list = byName.get(name);
+    if (list) list.push(candidate);
+    else byName.set(name, [candidate]);
+  };
+  const visit = (node: unknown, topLevel: boolean): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const child of node) visit(child, topLevel);
+      return;
+    }
+    const n = node as { type?: string; [key: string]: unknown };
+    const type = n.type ?? "";
+    if (type === "FunctionDeclaration") {
+      const id = n.id as { type?: string; name?: string; start?: number | null } | undefined;
+      if (id?.type === "Identifier") add(id.name, n, topLevel, id.start);
+    } else if (type === "VariableDeclarator") {
+      const id = n.id as { type?: string; name?: string; start?: number | null } | undefined;
+      const init = n.init as { type?: string } | null | undefined;
+      if (
+        id?.type === "Identifier" &&
+        init &&
+        (init.type === "FunctionExpression" || init.type === "ArrowFunctionExpression")
+      ) {
+        add(id.name, init, topLevel, id.start);
       }
     }
-  }
+    const keys = (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type];
+    if (!keys) return;
+    const keepTopLevel =
+      topLevel &&
+      (type === "ExportNamedDeclaration" ||
+        type === "ExportDefaultDeclaration" ||
+        type === "VariableDeclaration");
+    for (const key of keys) {
+      const child = n[key];
+      if (child === undefined || child === null) continue;
+      if (Array.isArray(child)) {
+        for (const item of child) visit(item, keepTopLevel);
+      } else if (typeof child === "object") {
+        visit(child, keepTopLevel);
+      }
+    }
+  };
+  for (const stmt of file.program.body) visit(stmt, true);
 }
 
-function typePredicatesOf(record: SourceRecord | undefined): ReadonlyMap<string, TypePredicateDecl> {
-  if (!record) return EMPTY_TYPE_PREDICATES;
+function typePredicatesOf(record: SourceRecord | undefined): PredicateTable {
+  if (!record) return EMPTY_PREDICATE_TABLE;
   try {
+    const filename = typePredicateFilename;
+    const variant = filenameParseVariant(filename);
     return record.getFact(
-      TYPE_PREDICATE_FACT,
-      (r) => {
-        const map = new Map<string, TypePredicateDecl>();
-        const ast = parseSource(r.source);
-        for (const stmt of ast.program.body) collectPredicateDecls(stmt, map);
-        return map;
+      `${TYPE_PREDICATE_FACT}${variant}`,
+      () => {
+        const candidatesByName = new Map<string, PredicateCandidate[]>();
+        const ast = parseSource(record.source, filename ? { filename } : undefined);
+        collectPredicateCandidates(ast, candidatesByName);
+        const byName = new Map<string, TypePredicateDecl>();
+        for (const [name, list] of candidatesByName) {
+          for (const candidate of list) {
+            if (candidate.topLevel) byName.set(name, candidate.decl);
+          }
+        }
+        return { byName, candidatesByName } satisfies PredicateTable;
       },
       {
-        sizeBytes: (map) => 64 + map.size * 128,
+        sizeBytes: (table) => {
+          let bytes = 64;
+          for (const [name, list] of table.candidatesByName) {
+            bytes += 64 + name.length * 2 + list.length * 128;
+          }
+          return bytes;
+        },
       },
     );
   } catch {
-    return EMPTY_TYPE_PREDICATES;
+    return EMPTY_PREDICATE_TABLE;
   }
 }
 
+/** 延迟构建词法绑定解析表（仅出现谓词候选且调用点带有效偏移时构建）。 */
+function symbolPredicateTableOf(
+  record: SourceRecord,
+  table: PredicateTable,
+): PredicateSymbolTable | null {
+  if (table.symbolTable !== undefined) return table.symbolTable;
+  try {
+    const index = buildSemanticIndex(parseSource(record.source));
+    const byStart = new Map<number, PredicateCandidate[]>();
+    for (const list of table.candidatesByName.values()) {
+      for (const candidate of list) {
+        if (candidate.bindingStart === undefined) continue;
+        const prev = byStart.get(candidate.bindingStart);
+        if (prev) prev.push(candidate);
+        else byStart.set(candidate.bindingStart, [candidate]);
+      }
+    }
+    const declBySymbol = new Map<SymbolId, TypePredicateDecl>();
+    for (const sym of index.symbols.values()) {
+      if (
+        sym.kind !== "function" &&
+        sym.kind !== "const" &&
+        sym.kind !== "let" &&
+        sym.kind !== "var"
+      ) {
+        continue;
+      }
+      const list = byStart.get(sym.declarationStart);
+      if (!list) continue;
+      const hit = list.find((candidate) => candidate.name === sym.name);
+      if (hit) declBySymbol.set(sym.id, hit.decl);
+    }
+    table.symbolTable = { refByOffset: index.refByOffset, declBySymbol };
+  } catch {
+    table.symbolTable = null;
+  }
+  return table.symbolTable ?? null;
+}
+
+/**
+ * 调用点 → 谓词声明：优先按当前 callee 偏移在语义索引里解析到的词法绑定
+ * 身份定位；被局部参数 / 变量遮蔽时返回 undefined（不收窄）。偏移不可用
+ * （如外部转换重排 AST）时仅回退模块顶层声明，嵌套声明保守不收。
+ */
+function resolvePredicateDecl(callee: unknown): TypePredicateDecl | undefined {
+  const c = callee as
+    | { type?: string; name?: string; start?: number | null; end?: number | null }
+    | undefined;
+  if (c?.type !== "Identifier" || typeof c.name !== "string") return undefined;
+  const record = typePredicateRecord;
+  const table = typePredicatesOf(record);
+  const candidates = table.candidatesByName.get(c.name);
+  if (!candidates || candidates.length === 0) return undefined;
+  const start = c.start;
+  const end = c.end;
+  if (
+    record &&
+    typeof start === "number" &&
+    typeof end === "number" &&
+    end > start &&
+    record.source.slice(start, end) === c.name
+  ) {
+    const symbolTable = symbolPredicateTableOf(record, table);
+    if (symbolTable !== null) {
+      const symId = symbolTable.refByOffset.get(start);
+      return symId === undefined ? undefined : symbolTable.declBySymbol.get(symId);
+    }
+  }
+  return table.byName.get(c.name);
+}
+
 /** 类型谓词调用事实（BUG-282）：`isStr(x)` / `isStr(o.v)` → 谓词目标事实。
- *  只认模块顶层声明的谓词（名字解析保守）。参数位非单个标识符/成员时放弃。 */
+ *  调用者按词法绑定解析（见 {@link resolvePredicateDecl}）。参数位非单个
+ *  标识符 / 成员时放弃。 */
 function predicateCallGuardOf(t: {
   callee?: unknown;
   arguments?: unknown;
 }): TypeGuard | undefined {
   const callee = t.callee as { type?: string; name?: string };
   if (callee?.type !== "Identifier" || !callee.name) return undefined;
-  const decl = typePredicatesOf(typePredicateRecord).get(callee.name);
+  const decl = resolvePredicateDecl(callee);
   // asserts 签名返回 void，不是布尔测试式；语句位的窄化见
   // assertionNarrowingOf。
   if (!decl || decl.asserts === true) return undefined;
@@ -303,7 +464,7 @@ export function assertionNarrowingOf(
   if (e?.type !== "CallExpression") return undefined;
   const callee = e.callee;
   if (callee?.type !== "Identifier" || !callee.name) return undefined;
-  const decl = typePredicatesOf(typePredicateRecord).get(callee.name);
+  const decl = resolvePredicateDecl(callee);
   if (!decl?.asserts) return undefined;
   const args = e.arguments;
   if (!Array.isArray(args)) return undefined;
@@ -514,8 +675,21 @@ export function narrowImplicitElseArmThunk(
   const lines: string[] = [];
   const seen = new Set<string>();
   for (const g of guards) {
-    if (g.arm !== "alt" || !names.has(g.name) || seen.has(g.name)) continue;
+    if (g.arm !== "alt" || seen.has(g.name)) continue;
     if (isStrictIllegalBinding(g.name)) continue;
+    if (g.memberKey !== undefined) {
+      // 成员守卫基名的成员槽窄化走堆原地变异（不重绑根绑定）：fork 臂无
+      // 词法写槽时由 heap transaction 合并 cons 臂写 / alt 臂窄化。
+      seen.add(g.name);
+      const key = JSON.stringify(g.memberKey);
+      lines.push(
+        g.grain === "truthy"
+          ? `$removeMemberFalsy(${g.name}, ${key}, true);`
+          : `$removeMemberNullish(${g.name}, ${key}, true);`,
+      );
+      continue;
+    }
+    if (!names.has(g.name)) continue;
     seen.add(g.name);
     lines.push(`${g.name} = ${nullishRemoveCallOf(g)};`);
   }

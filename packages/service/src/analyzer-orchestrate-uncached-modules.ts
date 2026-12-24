@@ -20,6 +20,7 @@ import {
   type RootEvalFailure,
   collectEnvGlobals,
   type ComposedEvalModules,
+  type EvalRunResult,
 } from "./eval-run.ts";
 import { collectEvalDiagnostics } from "./eval-diagnostics.ts";
 import { mockSeedsToAbsMocks, type AbsMockSeeds } from "./mock-abs.ts";
@@ -50,6 +51,11 @@ export type ModuleGraphResult = {
   evalHosted: boolean;
   /** eval 顶层 $callNamed 记录（call@ 合成的唯一来源——单引擎无第二采集路径） */
   evalTopCallRecords: CallRecord[];
+  /**
+   * 整文件根求值结果（仅 evalHosted 时非 undefined）：调用方复用同一份原始
+   * run（`exports`/`modules`）做顶层绑定投影，不再二次 transpile 根模块。
+   */
+  evalRun?: EvalRunResult;
 };
 
 /**
@@ -116,6 +122,8 @@ export function assembleModuleGraph(args: {
   seeds: AbsMockSeeds;
   loadModule?: AnalyzeLoadModule;
   fileDirectives: FileDirective[];
+  /** Caller-built graph from the same injection inputs (used when no mock seeds apply). */
+  precomposed?: ComposedEvalModules;
   /** 求值引擎已成功跑通时的 dep 指纹段（tryRunEval depKey） */
   fnDepSeg: string | null;
   diagnostics: Diagnostic[];
@@ -131,6 +139,7 @@ export function assembleModuleGraph(args: {
     seeds,
     loadModule,
     fileDirectives,
+    precomposed,
     fnDepSeg,
     diagnostics,
     pushModuleIssues: pushBModuleIssues,
@@ -140,6 +149,7 @@ export function assembleModuleGraph(args: {
   const evalTopCallRecords: CallRecord[] = [];
   /** 求值引擎成功宿主本文件（主流程分档用：调用记录来源 / nodeTypeMap 兜底） */
   let evalHosted = false;
+  let evalRunOut: EvalRunResult | undefined;
   // B 模块图：cycle/depth/missing + 顶层 memberDiags（注入 @nudo:mock，
   // 避免缩进 const 调到真 fetch；$callNamed 实参 loc 提供参数级 provenance）
   if (filePath) {
@@ -147,13 +157,25 @@ export function assembleModuleGraph(args: {
     // 整体递给 tryRunEval 复用，消除一次分析内的重复 parse/eval。
     let composed: ComposedEvalModules | undefined;
     try {
-      composed = composeEvalModules(source, filePath, {
-        envNames,
-        seedVars: seeds.seedVars,
-        seedFns: seeds.seedFns as never,
-        ...(loadModule ? { loadModule } : {}),
-        fileDirectives,
-      });
+      const seedsEmpty =
+        Object.keys(seeds.seedVars).length === 0 && Object.keys(seeds.seedFns).length === 0;
+      // Env modules carry harvest-conflict diagnostics produced during graph
+      // composition; the injection precomposition runs without the analyzer's
+      // collector, so only the env-free precomposed graph is safely reusable.
+      const envsMatch =
+        precomposed !== undefined &&
+        envNames.length === 0 &&
+        precomposed.envNames.length === 0;
+      composed =
+        precomposed !== undefined && seedsEmpty && loadModule === undefined && envsMatch
+          ? precomposed
+          : composeEvalModules(source, filePath, {
+              envNames,
+              seedVars: seeds.seedVars,
+              seedFns: seeds.seedFns as never,
+              ...(loadModule ? { loadModule } : {}),
+              fileDirectives,
+            });
       // @nudo:mock-module 应用失败 → 明确诊断（缺文件/缺绑定/重复声明），不静默丢弃
       for (const msg of composed.mockErrors) {
         // 码归因：重复声明 ⇒ nudo:mock-invalid（**不是** nudo:module-missing）
@@ -245,6 +267,7 @@ export function assembleModuleGraph(args: {
     }
     if (evalRun) {
       evalHosted = true;
+      evalRunOut = evalRun;
       if (evalRun.memberDiags?.length) {
         for (const d of evalRun.memberDiags) {
           pushBMemberDiag(d, 1);
@@ -258,7 +281,7 @@ export function assembleModuleGraph(args: {
       }
     }
   }
-  return { evalHosted, evalTopCallRecords };
+  return { evalHosted, evalTopCallRecords, ...(evalRunOut ? { evalRun: evalRunOut } : {}) };
 }
 
 export function pushEvalStaticDiagnostics(args: {

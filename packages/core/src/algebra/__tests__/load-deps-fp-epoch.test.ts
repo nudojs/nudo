@@ -12,6 +12,7 @@ import {
   beginDepFingerprintEpoch,
   endDepFingerprintEpoch,
   loadModuleDepsFingerprint,
+  memoizeDepFingerprintEpoch,
 } from "../key/load-deps-fp.ts";
 
 const ENTRY = `import { f } from "./dep.js";\nexport const g = f;\n`;
@@ -42,6 +43,22 @@ describe("ABS-18 · 轮内依赖指纹 memo", () => {
     loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
     loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
     expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
+  });
+
+  it("通用只读 epoch memo：轮内共享、嵌套共享、轮末清空", () => {
+    let computes = 0;
+    const compute = () => ++computes;
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(1);
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(2);
+    beginDepFingerprintEpoch();
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(3);
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(3);
+    beginDepFingerprintEpoch();
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(3);
+    endDepFingerprintEpoch();
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(3);
+    endDepFingerprintEpoch();
+    expect(memoizeDepFingerprintEpoch("fact", compute)).toBe(4);
   });
 
   it("轮内同一入口只算一次，轮末 end 后重算", () => {
@@ -81,6 +98,25 @@ describe("ABS-18 · 轮内依赖指纹 memo", () => {
     loadModuleDepsFingerprint(ENTRY, two.load, "/proj/entry.js");
     expect(one.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
     expect(two.calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+  });
+
+  it("嵌套 begin/end 共享当前轮内 memo，最外层 end 后清空", () => {
+    const { load, calls } = makeLoader(FILES);
+    beginDepFingerprintEpoch();
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+
+    beginDepFingerprintEpoch();
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    // 同一无写入窗口共享外层 memo（不重复依赖 BFS）
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+    endDepFingerprintEpoch();
+
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(1);
+    endDepFingerprintEpoch();
+    loadModuleDepsFingerprint(ENTRY, load, "/proj/entry.js");
+    expect(calls.filter((p) => p === "/proj/dep.js")).toHaveLength(2);
   });
 
   it("带 opts（ambient gating）不共享", () => {

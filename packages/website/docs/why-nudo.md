@@ -30,7 +30,7 @@ When developers say they “want types,” they usually mean outcomes, not machi
 - **Robustness** comes from precise, checkable constraints (bounds, shapes, entry may-throw), not from structural assignability.
 - **Velocity** comes from JavaScript remaining JavaScript; contracts are JS modules, so there is no migration into a type language.
 
-TypeScript encodes obligations as source annotations — capable, with explicit non-goals (no soundness promise, no reliance on runtime type information). Nudo takes a complementary path: **execute on JavaScript, observe from facts, diagnose through explicit contracts.**
+TypeScript encodes obligations as source annotations — capable, with explicit non-goals (no soundness promise, no reliance on runtime type information). Nudo's design targets gradual replacement through a different path: **execute on JavaScript, observe from facts, diagnose through explicit contracts.**
 
 ## How Nudo answers
 

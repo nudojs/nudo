@@ -137,8 +137,13 @@ const MASK_REGEX_KEYWORDS = new Set([
  * 代码；与 code-text 同口径，`if (x) /re/` 这类极端写法按除法处理）。
  */
 function maskCommentsAndStrings(source: string): string {
-  const out = source.split("");
   const n = source.length;
+  // 记录被掩码的连续区间（扁平 [start, end, ...]），扫描结束后再一次性
+  // 拼出等长字符串：避免 source.split("") 为大文件分配百万级单字符数组
+  // （9MB 源约 9M 槽位 + 每字符字符串对象 ⇒ 主要 GC 来源）。
+  const ranges: number[] = [];
+  let spanStart = -1;
+  let spanEnd = -1;
   // 正则字面量里的词（`/(?:export\s+)?/`）不是代码——打包产物里常见，必须
   // 掩码。`/` 是除法还是正则按前一有效字符启发。
   const regexAllowedAt = (idx: number): boolean => {
@@ -153,8 +158,14 @@ function maskCommentsAndStrings(source: string): string {
     return MASK_REGEX_KEYWORDS.has(source.slice(k + 1, j + 1));
   };
   const mask = (i: number): void => {
-    const c = out[i];
-    if (c !== undefined && c !== "\n" && c !== "\r") out[i] = " ";
+    if (i === spanEnd) {
+      spanEnd = i + 1;
+      return;
+    }
+    if (i >= spanStart && i < spanEnd) return;
+    if (spanStart >= 0) ranges.push(spanStart, spanEnd);
+    spanStart = i;
+    spanEnd = i + 1;
   };
   // 模板内容面 → `${` 进入插值代码面（braceDepth 配对 `}` 后回模板）。
   type Ctx = { template: boolean; braceDepth: number };
@@ -268,7 +279,24 @@ function maskCommentsAndStrings(source: string): string {
     }
     i++;
   }
-  return out.join("");
+  if (spanStart >= 0) ranges.push(spanStart, spanEnd);
+  if (ranges.length === 0) return source;
+  const parts: string[] = [];
+  let copyFrom = 0;
+  for (let r = 0; r < ranges.length; r += 2) {
+    const start = ranges[r]!;
+    const end = ranges[r + 1]!;
+    if (start > copyFrom) parts.push(source.slice(copyFrom, start));
+    const chunk = source.slice(start, end);
+    parts.push(
+      chunk.indexOf("\n") === -1 && chunk.indexOf("\r") === -1
+        ? " ".repeat(chunk.length)
+        : chunk.replace(/[^\n\r]/g, " "),
+    );
+    copyFrom = end;
+  }
+  if (copyFrom < n) parts.push(source.slice(copyFrom));
+  return parts.join("");
 }
 
 /**
@@ -322,6 +350,48 @@ export function filenameParseVariant(filename: string | undefined): string {
 
 function computeSourceType(filename: string | undefined, source: string): SourceType {
   const ext = filenameExtClassFor(filename);
+  // Fast path: a leading static `import` / `export` keyword (outside any
+  // comment/string because it is the first token) proves ESM syntax without
+  // masking the whole source. Dynamic `import(` / object key `export:` still
+  // fall through to the exact masked scan below.
+  let i = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (i < source.length) {
+    const c = source.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  const matchWord = (word: string): number => {
+    if (!source.startsWith(word, i)) return -1;
+    const end = i + word.length;
+    if (end < source.length) {
+      const c = source.charCodeAt(end);
+      if (
+        (c >= 48 && c <= 57) ||
+        (c >= 65 && c <= 90) ||
+        (c >= 97 && c <= 122) ||
+        c === 36 ||
+        c === 95
+      ) {
+        return -1;
+      }
+    }
+    let j = end;
+    while (j < source.length) {
+      const c = source.charCodeAt(j);
+      if (c === 32 || c === 9 || c === 10 || c === 13) j++;
+      else break;
+    }
+    return j;
+  };
+  const impEnd = matchWord("import");
+  if (impEnd >= 0) {
+    const c = source.charCodeAt(impEnd);
+    if (c !== 40 /* ( */ && c !== 58 /* : */) return "module";
+  }
+  const expEnd = matchWord("export");
+  if (expEnd >= 0) {
+    if (source.charCodeAt(expEnd) !== 58 /* : */) return "module";
+  }
   const code = maskCommentsAndStrings(source);
   // ESM 语法（含 `import.meta`）显式优先——`.cts` / `.cjs` 里也常写
   // `export function …`（tsc 会降级成 CJS 产物，nudo 的门禁同样按模块解析）。
@@ -447,8 +517,91 @@ export type ParseSourceOptions = {
   shared?: boolean;
 };
 
+/**
+ * 深拷贝 AST 供「从共享 keepTs 树派生分析树」使用：保留 start/end、注释与
+ * 不可枚举内部标记（如 `export =` 归一标记），避免 stripTypes 的就地改写
+ * 污染 raw 树。loc 对象只读共享（位置不复制/不改写）。
+ */
+function cloneAstForStrip<T>(value: T): T {
+  const memo = new Map<object, unknown>();
+  const clone = (v: unknown): unknown => {
+    if (Array.isArray(v)) {
+      const existing = memo.get(v);
+      if (existing !== undefined) return existing;
+      const out: unknown[] = new Array(v.length);
+      memo.set(v, out);
+      for (let i = 0; i < v.length; i++) out[i] = clone(v[i]);
+      return out;
+    }
+    if (v !== null && typeof v === "object") {
+      const rec = v as Record<string, unknown>;
+      if (typeof rec.type !== "string") return v;
+      const existing = memo.get(rec);
+      if (existing !== undefined) return existing;
+      const out: Record<string, unknown> = {};
+      memo.set(rec, out);
+      for (const key of Object.keys(rec)) {
+        if (key === "loc") {
+          out.loc = rec.loc;
+          continue;
+        }
+        if (key === "extra") {
+          const extra = rec.extra;
+          out.extra =
+            extra !== null && typeof extra === "object"
+              ? { ...(extra as Record<string, unknown>) }
+              : extra;
+          continue;
+        }
+        out[key] = clone(rec[key]);
+      }
+      // 不可枚举标记（CJS 导出归一 / enum 合并等）同样随树复制
+      for (const key of Object.getOwnPropertyNames(rec)) {
+        if (Object.prototype.propertyIsEnumerable.call(rec, key)) continue;
+        const desc = Object.getOwnPropertyDescriptor(rec, key);
+        if (desc !== undefined) Object.defineProperty(out, key, desc);
+      }
+      return out;
+    }
+    return v;
+  };
+  return clone(value) as T;
+}
+
+/**
+ * 从共享的 keepTs（raw）树派生分析树：一次 parse 同时服务外部工具链
+ * （Babel transformFromAstSync 消费 raw）与 Route A 分析面（clone → stripTypes）。
+ * raw 保持不变（只读共享）；分析树不含任何 TS-only 语法，位置/注释原样。
+ */
+function deriveAnalysisAstFromRaw(
+  raw: File,
+  source: string,
+  opts: ParseSourceOptions | undefined,
+): File {
+  const cloned = cloneAstForStrip(raw);
+  if (parseModeFor(opts?.filename) === "js") return cloned;
+  return stripTypes(cloned, source, {
+    exportAssignment: "cjs",
+    markMergedEnum: true,
+    preserveTypeAnnotations: opts?.preserveTypeAnnotations === true,
+  });
+}
+
 export function parseSource(source: string, opts?: ParseSourceOptions): File {
-  // errorRecovery 是兜底路径，不进缓存；keepTs 只在调用方声明只读（shared）时共享
+  // errorRecovery is a non-caching fallback path. If the exact same source/variant
+  // is already parsed normally (valid source), reuse that cached tree instead of
+  // paying a second Babel parse for source-fact scans. A cold errorRecovery call
+  // still bypasses the cache and creates no pooled record (fail-open semantics
+  // unchanged for malformed input).
+  if (opts?.errorRecovery === true && opts?.keepTs !== true) {
+    if (source.length <= MAX_AST_SOURCE_CHARS) {
+      const shape = opts?.preserveTypeAnnotations === true ? "ann" : "stripped";
+      const key = `${AST_FACT_PREFIX}${filenameParseVariant(opts?.filename)}:${shape}`;
+      const cached = peekSourceRecord(source)?.peekFact<File>(key);
+      if (cached !== undefined) return cached;
+    }
+    return parseUncached(source, opts);
+  }
   if (opts?.errorRecovery === true || (opts?.keepTs === true && opts?.shared !== true)) {
     return parseUncached(source, opts);
   }
@@ -462,9 +615,54 @@ export function parseSource(source: string, opts?: ParseSourceOptions): File {
   // `filenameExtClassFor`）。keepTs / 注解旁路与剥除是不同的树（剥除就地变异）⇒ 键带形态。
   const shape =
     opts?.keepTs === true ? "keepTs" : opts?.preserveTypeAnnotations === true ? "ann" : "stripped";
-  const key = `${AST_FACT_PREFIX}${filenameParseVariant(opts?.filename)}:${shape}`;
+  const variant = filenameParseVariant(opts?.filename);
+  const key = `${AST_FACT_PREFIX}${variant}:${shape}`;
   const record = getSourceRecord(source);
-  return record.getFact(key, (r) => parseUncached(r.source, opts), {
-    sizeBytes: estimateAstBytes,
-  });
+  if (shape === "keepTs") {
+    return record.getFact(key, (r) => parseUncached(r.source, opts), {
+      sizeBytes: estimateAstBytes,
+    });
+  }
+  // 单次 parse / 共享 raw：同源同变体的 keepTs 只读树已在记录里时，分析面
+  // 从它 clone + stripTypes 派生（免去第二次 Babel parse）；没有 raw 时保持
+  // 原路径（无 Babel 配置的项目零 clone/额外 parse 成本）。
+  const rawKey = `${AST_FACT_PREFIX}${variant}:keepTs`;
+  return record.getFact(
+    key,
+    (r) => {
+      const raw = r.peekFact<File>(rawKey);
+      return raw !== undefined
+        ? deriveAnalysisAstFromRaw(raw, r.source, opts)
+        : parseUncached(r.source, opts);
+    },
+    { sizeBytes: estimateAstBytes },
+  );
+}
+
+/**
+ * Parse for read-only source-fact scans: prefer the normal cached AST (so a
+ * following transpile/analysis reuses it) and fall back to error recovery only
+ * when the source does not parse cleanly. Invalid input keeps the lenient
+ * behavior these scanners relied on.
+ */
+export function parseSourceLenient(source: string, opts?: ParseSourceOptions): File {
+  try {
+    return parseSource(source, { ...opts, errorRecovery: false });
+  } catch {
+    // Preserve the historical lenient behavior: source-fact scans used a
+    // filename-less TS-plugin parse with error recovery when strict parsing
+    // failed (decorators / sidecar collision fixtures / partial sources).
+    try {
+      return parseSource(source, {
+        ...opts,
+        filename: undefined,
+        errorRecovery: true,
+      });
+    } catch {
+      if (opts?.filename !== undefined) {
+        return parseSource(source, { ...opts, errorRecovery: true });
+      }
+      throw new Error("parseSourceLenient: unreachable");
+    }
+  }
 }

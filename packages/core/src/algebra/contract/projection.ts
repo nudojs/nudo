@@ -13,11 +13,14 @@
  *     不可投影 → 整体 undefined；空对象 → shape({})）
  *   arr                                         → array(item)（元素可投影）；
  *     元素不可投影但 prim 均匀无 preds → array(number()) 之类退化
+ *   tuple                                       → tuple([...], { rest?, holes? })
+ *   brand                                       → brand(name, shape)（ctor 类值不投影）
+ *   eff                                         → eff(kind, inner)（rejected/unsettled 不投影）
  *
  * conf ∈ {exact, path} 才投影；widened/partial/opaque/mock → undefined。
  * preds 中含不可表达形态（length 于 number、ne、未锚定 self 的项、
- * 嵌套 or/not）→ undefined。bigint/symbol、tuple、fn、eff、brand、
- * any（无 or-pred）、never、unknown → undefined。
+ * 嵌套 or/not）→ undefined。bigint/symbol、fn、index、any（无 or-pred）、
+ * never、unknown → undefined。
  *
  * 注意：约束构建器从 "./constraint.ts" 导入（litC/andC 与 term/pred 的
  * lit/and 已消歧；侧车注入键名仍为 lit/and）。
@@ -25,7 +28,7 @@
 
 import type { Abs, Confidence } from "../abs.ts";
 import type { NudoConstraint, NudoField } from "../constraint.ts";
-import { number, string, boolean, litC, union, array, SELF } from "../constraint.ts";
+import { number, string, boolean, litC, union, array, tuple, brand, eff, SELF } from "../constraint.ts";
 import { joinAbs } from "../objects.ts";
 import { isHiddenInternalSlot } from "./slot-visibility.ts";
 import type { Pred, PrimName } from "../pred.ts";
@@ -88,6 +91,12 @@ function absToConstraintInner(a: Abs, budget: ProjectionBudget): NudoConstraint 
       return projectObj(a, s, budget);
     case "arr":
       return projectArr(s.element, budget);
+    case "tuple":
+      return projectTuple(s, budget);
+    case "brand":
+      return projectBrand(s, budget);
+    case "eff":
+      return projectEff(s, budget);
     case "sum":
       return projectSum(s.members);
     default:
@@ -323,7 +332,11 @@ function projectObj(
     // 读域（否则 zod / standard 面产出 z.undefined() 拒收函数自己的返回值）。
     const fc = absToConstraint(accessorReadDomain(a, k) ?? slot.value, budget);
     if (!fc) return undefined; // Phase 1 保守：任一字段不可投影 → 整体放弃
-    fields[k] = { constraint: fc, ...(slot.optional ? { optional: true } : {}) };
+    fields[k] = {
+      constraint: fc,
+      ...(slot.optional ? { optional: true } : {}),
+      ...(slot.readonly === true ? { readonly: true } : {}),
+    };
   }
   return { __nudoConstraint: true, preds: [], fields };
 }
@@ -341,6 +354,59 @@ function projectArr(element: Abs, budget: ProjectionBudget): NudoConstraint | un
     return array(primConstraint(element.shape.type));
   }
   return undefined;
+}
+
+function projectTuple(
+  s: Extract<Abs["shape"], { k: "tuple" }>,
+  budget: ProjectionBudget,
+): NudoConstraint | undefined {
+  const elements: NudoConstraint[] = [];
+  for (const el of s.elements) {
+    const c = absToConstraint(el, budget);
+    if (!c) return undefined;
+    elements.push(c);
+  }
+  let rest: NudoConstraint | undefined;
+  if (s.rest) {
+    rest = absToConstraint(s.rest, budget);
+    if (!rest) return undefined;
+  }
+  let holes: number[] | undefined;
+  if (s.holes && s.holes.length > 0) {
+    const sorted = [...s.holes].sort((a, b) => a - b);
+    for (let i = 0; i < sorted.length; i++) {
+      const h = sorted[i]!;
+      if (!Number.isInteger(h) || h < 0 || h >= s.elements.length) return undefined;
+      if (i > 0 && h === sorted[i - 1]) return undefined;
+    }
+    holes = sorted;
+  }
+  return tuple(elements, {
+    ...(rest ? { rest } : {}),
+    ...(holes ? { holes } : {}),
+  });
+}
+
+function projectBrand(
+  s: Extract<Abs["shape"], { k: "brand" }>,
+  budget: ProjectionBudget,
+): NudoConstraint | undefined {
+  // ctor 类值（class value）不等同于实例品牌；契约层尚无类构造器槽。
+  if (s.ctor === true) return undefined;
+  const inner = absToConstraint(s.shape, budget);
+  if (!inner) return undefined;
+  return brand(s.name, inner);
+}
+
+function projectEff(
+  s: Extract<Abs["shape"], { k: "eff" }>,
+  budget: ProjectionBudget,
+): NudoConstraint | undefined {
+  // rejected/unsettled 是分析态副作用；契约 eff 只声明容器与内层域。
+  if (s.rejected !== undefined || s.unsettled === true) return undefined;
+  const inner = absToConstraint(s.inner, budget);
+  if (!inner) return undefined;
+  return eff(s.eff, inner);
 }
 
 /** sum：全员可投影为字面量 → union(lit…)；never 成员是空域不贡献。

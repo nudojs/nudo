@@ -20,6 +20,7 @@ import { unknown } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
 import { NudoThrow, isNudoThrow } from "../../diagnostics/nudo-throw.ts";
 import { pushThrowExit } from "../../state/exit-stacks.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 
 /** 成员求值产物 + 成员抛出的载荷（settleSumMembers 的输入面）。 */
 export interface SumMemberParts<T = Abs> {
@@ -111,6 +112,7 @@ export function evalSumMembersInPlace(o: Abs, evalMember: (m: Abs) => Abs): Abs 
   if (parts.length === 1) return parts[0]!;
   // 换 shape 对象（不就地改旧 shape——它可能被别的 Abs 共享）；term / pred /
   // conf / 侧表标记都留在原 Abs 上。
+  noteHeapWrite(o);
   o.shape = { ...(o.shape as { k: "sum"; members: Abs[] }), members: parts };
   return o;
 }

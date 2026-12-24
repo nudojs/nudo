@@ -22,7 +22,7 @@
 5. **门禁只出现在带门禁语义的命令上**（exit 1）。
 6. **Debug 能力可以存在，不得占据一级 help**。
 7. **`any` 与 `unknown` 在产品语义上永不混用**（见 §2）。
-8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，默认不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 可选形参 / 重载，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
+8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 重载 / 可选形参 `?` 的可选位，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。需要表达 TS 可选形参时只能走显式侧车：`contract --from-dts` 草稿保留 `.optional()`，审阅并接受进运行时侧车后才生效；分析路径没有启用 TS 注解语义的开关。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
 
 ---
 
@@ -31,15 +31,15 @@
 ```text
 nudo — JavaScript types, computed
 
-  nudo init [path]                 # setup：写 adoption 基线配置进 package.json（幂等）
-  nudo check <path> [--watch|-w]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
+  nudo init [path] [--react] [--project-env <names>] [--write-react-model <file>]  # setup：写 adoption 基线配置（显式 opt-in 可维护 env / React 宿主模型）
+  nudo check <path> [--watch|-w] [--isolated]   # 门禁 + 签名表（Day 0/CI 唯一终端入口）
   nudo test <path> [--watch|-w]    # 逐 case 调用点真值 + 可选断言（debug；--both-paths 同轮对照指令/调用点见证）
   nudo contract <path>             # 契约：打印 / draft / emit 侧车契约
   nudo export <path>               # 投影：dts | guard | schema | standard
   nudo health [paths] [--watch]    # 体检：分析错误 + 固化漂移
 ```
 
-`init` 是 **setup 动词**（对齐 `tsc --init` 心智），不是一级产品动词：零配置项目首跑 `check` 全 L2 error 时，输出尾部会打印 `onboarding` 块指向 `init` / `contract --draft` / `--profile adoption`；有任一 `@nudo:*` 指令或 `package.json#nudo` 配置后即消失。门禁 exit 语义不因 onboarding 改变。
+`init` 是 **setup 动词**（对齐 `tsc --init` 心智），不是一级产品动词：零配置项目首跑 `check` 全 L2 error 时，输出尾部会打印 `onboarding` 块指向 `init` / `contract --draft` / `--profile near-strict`；有任一 `@nudo:*` 指令或 `package.json#nudo` 配置后即消失。门禁 exit 语义不因 onboarding 改变。
 
 `watch` 是模式不是任务：对应 `tsc --watch`。仅挂在有持续重跑意义的子命令上（`check` / `test`，`health` 可选）；**不**挂在 `export`（出货一次性投影）与 `contract --emit`（写盘）。
 
@@ -88,20 +88,25 @@ assertions
 
 | 命令 | 产品职责 |
 |------|----------|
-| `nudo init` | setup：写 `package.json#nudo = { check: { profile: "adoption" } }` 基线（幂等：**已有** nudo 键只打印不写；**形状非法**的 nudo 值（null / 标量 / 数组）被替换成基线并告警；祖先 package.json 已有**可继承**的 nudo 配置 ⇒ 拒绝写遮蔽键（exit 1）；最近的 package.json 是 workspace / 容器根 ⇒ 拒绝越界写盘（exit 1）） |
+| `nudo init` | setup：写 `package.json#nudo = { check: { profile: "near-strict" } }` 基线（P4：未约束入口 L2 warning、有显式契约入口保持 error；显式 `--project-env <names>` 维护 `nudo.env`、`--write-react-model <file>` 写项目侧 React 宿主模型模板；默认无 flag 不写这两项）；幂等：**已有** nudo 键只打印不写；**形状非法**的 nudo 值（null / 标量 / 数组）被替换成基线并告警；祖先 package.json 已有**可继承**的 nudo 配置 ⇒ 拒绝写遮蔽键（exit 1）；最近的 package.json 是 workspace / 容器根 ⇒ 拒绝越界写盘（exit 1） |
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
-| `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（**不执法**，审阅后复制进 `*.nudo.js` 才是 L1） |
-| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts` / `<stem>.nudo.guard.js` / `<stem>.nudo.schema.js` / `<stem>.nudo.standard.js`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
+| `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（草稿 `.nudo.draft.ts`，接在源声明/TS 源旁，**不执法**；审阅后复制进运行时 `*.nudo.ts` / `*.nudo.js` 侧车才是 L1；支持 `.d.mts`/`.d.cts`/`.mts`/`.cts` 与目录/包输入，TS 无类型标注可选形参保留 `.optional()`；`export default <本地声明>`/`export =` 解析本地声明投影为 `default`，具名 default 类以本地类名作为类/方法侧车键，类方法/构造器重载与顶层函数同口径合并并计入 `skipped`）；`--json` 覆盖 print / `--draft` / `--emit` / `--from-dts`（顶层恒为数组；`--from-dts` 元素含 `files`/`inputs`、`draftPath`/`draftSource`/`diff`、`acceptTargets`、`stats`（projectable/skipped）、`exports`、`requested`/`dryRun`/`changed`/`draftable`/`written`/`refused` 状态；路径/用法错误进 `pathErrors[]`） |
+| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts`；校验器格式成对写 `<stem>.nudo.<format>.js` + 兄弟 `<stem>.nudo.<format>.d.ts`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
+
+`nudo contract --api-docs <paths…> [--out <file>] [--json]`：从导出契约表面生成确定性 Markdown API 文档（与 `nudo contract` 打印同一批条目；省略本地辅助函数、包含并标注 `implicit`；路径/侧车/分析错误与不可满足导出契约 fail-closed exit 1 且不写 `--out`；`--out` 原子写盘并创建父目录；`--json` 输出 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }`）。
+
+`nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]`：从包目录（或其 `package.json`）与显式 `*.nudo.js` / `*.nudo.mjs` 构建确定性 JSON 契约注册表（`nudo-contract-registry-v1`）。包输入复用 `--health` 的 manifest 扫描（`nudo.contracts` / `exports.nudo`、`files`、`contractApiHashes`），缺失/非法声明、加载错误与期望 hash 不匹配 fail-closed exit 1 且不写 `--out`；显式文件附带最近包 name/version。条目按 file/subpath 排序，含 `apiHash`/`declaredApiHash`/`apiHashMatches`/`fingerprint` 与逐导出 `{ exportName, kind, hash, display, deprecation? }`；`--json` 输出 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`（诊断带 `actions[]`），`--out` 仅在 ok 时原子写入 `{ schema, entries }`。
 
 ### 1.3 exit code 契约
 
 | 命令 | exit 1 |
 |------|--------|
-| `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**）；幂等重跑 exit 0 |
-| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性门禁，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物） |
+| `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容）；幂等重跑 exit 0 |
+| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性闸门，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态）；`--api-docs` 路径/侧车/分析错误、不可满足导出契约或 `--out` 写盘错误也 exit 1；`--registry` 路径错误、manifest/加载/API hash 错误或 `--out` 写盘错误也 exit 1 |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
+| `check --isolated` | 同普通 `check`（子进程退出状态原样透传）；冲突旗标 / 启动或运行时权限能力不支持时 usage/启动错误 exit 1（fail-closed，不退回进程内分析） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |
 | `test`（含 `--json` / `--abs`） | 任一**声明断言**失败（合成 case / entry@ 不挡 exit） |
 | `health` | drift 或 analysis error；`--from` 路径错误（缺文件）也 exit 1（`--json` 下并入 `pathErrors[]` 且 `ok:false`） |
@@ -115,6 +120,7 @@ CI 门禁只认 `check`（及 `test` 的声明断言、`health` 的 drift）。
 | 旗标 | 作用 |
 |------|------|
 | `--watch` / `-w` | 持续重跑（模式旗标，不是一级动词） |
+| `--isolated` | 在 Node 权限模型隔离子进程中执行整条 check（只读文件系统、禁写盘/网络/子进程/addons/WASI/inspector/FFI；构建后的 CLI 禁 worker；仅传白名单 env、磁盘缓存关闭；子进程退出码透传）。拒绝 `--watch` / `--fix` / `--write` / `--only` / `--dry-run` / `--gitlab` 组合（usage error）；当前 Node 无 `--permission`/`--allow-net` 时 fail-closed（exit 1）。宿主文件只读仍可读；不作为 secrets 隔离 |
 | `--json` | CheckJson v1；**多文件**输出 `CheckJsonMulti` 信封（`kind:"multi"` + `reports[]`）。路径错误进信封 `pathErrors[]`（additive）并强制 `ok:false`；`--json` 下 stdout 永不为空 |
 | `--gha` | GitHub Actions 行内注解 `::error`/`::warning`（`GITHUB_ACTIONS=true` 时**自动**开；`--json` 下注解走 stderr） |
 | `--gitlab` | GitLab Code Quality JSON 数组（可写 `gl-code-quality-report.json`） |
@@ -124,7 +130,7 @@ CI 门禁只认 `check`（及 `test` 的声明断言、`health` 的 drift）。
 | `--from <paths…>` | 使用处调用记录。**variadic**：吞噬其后的位置参数——与路径混写时用 `--` 终止符分隔（`nudo check --from a.js -- b.js`）或把路径写在旗标前；paths 空且 variadic 非空 → 定向 usage error（BUG-024） |
 | `--ignore-throws <names>` | L2：忽略这些入口 may-throw 类型名（`TypeError,RangeError`） |
 | `--entry-throws <mode>` | L2：`error` \| `warning` \| `off`（默认 `error`；**显式值压过** `--profile`） |
-| `--profile <adoption\|strict>` | 门禁**命名档**（默认 `strict`）。`adoption` ≡ L2 `entryThrows: warning`（迁移档）；`strict` ≡ 今日默认。**不吞 L1**：契约违例始终 error |
+| `--profile <adoption\|near-strict\|strict>` | 门禁**命名档**（默认 `strict`）。`near-strict` ≡ 有显式契约（侧车 `fn(...)`/`@nudo:contract`/`@nudo:throws`）入口 L2 `entryThrows: error`、未约束入口降 warning（`nudo:module-throw` 保持 error）；`adoption` ≡ 全入口 L2 `entryThrows: warning`（迁移档）；`strict` ≡ 今日默认。**不吞 L1**：契约违例始终 error |
 | `--quiet` | 压 signatures 段（大仓 CI 日志降噪）：issues + summary + 门禁 exit 语义不变；成功且零 issue 时只打一行摘要（`文件 + OK + 计数`）。仅人类文本面——`--json` / `--gitlab` 机器契约不受影响 |
 | `--explain-unknown` | ABS-02：人类报告后追加 `unknown` / `any` 来源清单（预算截断 / 缺 env / 未建模构造 / 求值失败 / 无契约 / 显式 any / 推断失败）。纯观察面（旁路，不进 Abs / 键 / 缓存）：默认输出逐字节不变；`--json` / `--gitlab` 不动 |
 
@@ -132,12 +138,12 @@ CI 门禁只认 `check`（及 `test` 的声明断言、`health` 的 drift）。
 
 `--ignore-throws` / `package.json#nudo.check.ignoreThrows` **只**作用于 L2 入口 throws，**不**吞 L1 契约违例。
 
-`--profile` / `package.json#nudo.check.profile` 同理：`adoption` 只把 L2 entry may-throw 降为 **warning**，L1 显式契约违例仍是 **error**。profile 是 L2 预设，不是关闭门禁。
+`--profile` / `package.json#nudo.check.profile` 同理：`near-strict` 只把**未约束入口**的 L2 entry may-throw 降为 **warning**（有显式契约的入口保持 **error**，`nudo:module-throw` 保持 **error**）；`adoption` 把所有 L2 entry may-throw 降为 **warning**；L1 显式契约违例始终是 **error**。profile 是 L2 预设，不是关闭门禁。
 
 L2 `entryThrows` 解析顺序：
 
 1. CLI `--entry-throws`（显式，压过 profile）
-2. CLI `--profile`（`adoption`→`warning` / `strict`→`error`）
+2. CLI `--profile`（`adoption`→`warning` / `near-strict`→`near-strict` / `strict`→`error`）
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. 默认 `strict`（`error`）
@@ -145,7 +151,9 @@ L2 `entryThrows` 解析顺序：
 ```jsonc
 // package.json
 "nudo": { "check": { "ignoreThrows": ["TypeError"], "entryThrows": "error", "profile": "strict" } }
-// 迁移档：L2 降 warning，L1 仍 error
+// 新包基线：未约束入口 L2 warning、有契约入口保持 error，L1 仍 error
+"nudo": { "check": { "profile": "near-strict" } }
+// 迁移档：全部入口 L2 降 warning，L1 仍 error
 "nudo": { "check": { "profile": "adoption" } }
 ```
 
@@ -312,18 +320,14 @@ pnpm run nudo -- check path/to/file.js
 ### 5.3 报告示意
 
 ```
-nudo check  src/validators.js
-FAILED
-  1 error · 0 warning · 0 info · 1 fn
-
+nudo check  src/validators.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 signatures
   needsPositive(x: number) => number
-
 issues
   [ERROR L12 needsPositive] needsPositive[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   -1  #exact
-      expected: x > 0
-      → use a value satisfying x > 0, or relax the precondition on x
+    actual:   -1  #exact
+    expected: x > 0
+    → use a value satisfying x > 0, or relax the precondition on x
 ```
 
 - **signatures**：默认一行摘要且**成功也打印**；`--verbose` 展开 `term:` / `pred:` / `conf:`；代数面用 `check --abs`
@@ -490,7 +494,8 @@ npx tsx scripts/scan-real-packages.ts commander
 - **ext**：`args` / `result` 为 `formatShape(Abs)` 字符串（有损兼容）；入口无约束参数序列化为 **`any`**  
 - **intension**：无损 Abs（`abs` / `term` / `pred` / `conf`）  
 - **assertions**：`{passed,failed,unchecked}` 声明断言计数（`test --json` 追加；只增字段）  
-- 实现：`packages/service/src/case-json.ts`（`serializeCaseJson`）；契约测试：`case-json.test.ts`
+- **多文件信封**：单文件仍输出裸 `CaseJsonEnvelope`；多个目标（或目录展开为多个文件）输出 `CaseJsonMulti`：`kind:"multi"`、聚合 `summary`（`files` / `functions` / `externalFunctions` / `cases` / `diagnostics` / `errors` / `passed` / `failed` / `unchecked`，路径错误时追加 `pathErrors` 计数）、`pathErrors[]` / `targetErrors[]`（仅有错误时出现）与逐文件 `reports[]`。`ok` = 全部报告 `ok` 且无路径错误。
+- 实现：`packages/service/src/emit/case-json.ts`（`serializeCaseJson` / `serializeCaseJsonMulti`）；契约测试：`case-json.test.ts`
 
 ### 6.3 Agent / LSP 通道
 
@@ -508,7 +513,7 @@ npx tsx scripts/scan-real-packages.ts commander
 ## 7. 分析范围与噪声档（IDE / watch）
 
 > 配置入口：`package.json#nudo`（不引入 `nudo.json`）。
-> 与 `nudo.contract.autoBind` / `nudo.contract.emit` 同源。实现：`service/evaluator/config.ts` + `analysis-scope.ts`。
+> 与 `nudo.contract.autoBind` / `nudo.contract.emit` 同源。实现：`service/evaluator/config.ts` + `analysis-scope.ts`。包级契约产物入口 `nudo.contracts` 见 [package-contract-protocol.md](./package-contract-protocol.md)（P2 实施）。
 
 ```jsonc
 {
@@ -538,10 +543,11 @@ npx tsx scripts/scan-real-packages.ts commander
 |---|---|---|
 | `nudo.contract.autoBind` | 侧车 ambient 执行 | 是否分析该文件 |
 | `nudo.contract.emit` | emit 写盘白名单 | 分析范围 |
+| `nudo.contracts` | 包级契约产物入口映射（P2；规范见 [package-contract-protocol.md](./package-contract-protocol.md)） | 本地侧车 / 分析范围 |
 | `nudo.analysis.*` | **是否分析 + 诊断噪声 + C0.5** | 契约语义 |
 | `nudo.check.ignoreThrows` | L2 入口 throws 类型名过滤 | L1 / 分析范围 |
 | `nudo.check.entryThrows` | L2 入口 throws 严重级（`error`\|`warning`\|`off`） | L1 |
-| `nudo.check.profile` | 门禁命名档（`adoption`\|`strict`，默认 `strict`）；`adoption` ≡ L2 `entryThrows: warning`。**不吞 L1** | 分析范围 / L1 |
+| `nudo.check.profile` | 门禁命名档（`adoption`\|`near-strict`\|`strict`，默认 `strict`）；`near-strict` ≡ 未约束入口 L2 warning / 有契约入口 L2 error；`adoption` ≡ 全入口 L2 `entryThrows: warning`。**不吞 L1** | 分析范围 / L1 |
 | `nudo.sessionCache.*` | 会话 LRU 条数上限（多项目封内存） | 磁盘 `nudo.cache` |
 
 CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8 堆上限的 1/4；`0` = 关，不是 `package.json` 键）。条数上限约束不住字节量：一个包的依赖图在解析层 / 收割层 / 包入口的模块条目上各驻留几百 MB，大仓多文件扫描此前随「见过的包」累加到 V8 堆上限 abort（exit 134）。口径：每文件分析边界判一次——堆占用低于预算直接过；否则先强制一次 V8 全量 GC，按真实活跃堆判（堆占用含未回收垃圾，可达活跃堆的两倍）。活跃堆达到预算就做**冷释放**——丢解析层 + 收割层、别的文件的整文件 memo，逐出上一轮分析没用到的依赖模块条目（同目录的后续文件仍走缓存）；下一个窗口仍超才升级为整个会话缓存清空。只影响速度，不影响结论；每次释放向 stderr 打一行。单文件分析自身的瞬时峰值不在预算管辖内。另一条同根的口径：接了预算的宿主在每个异步分析入口**让出一个宏任务**——V8 的 WeakRef 保活表要到微任务队列清空才清空，纯 `await` 衔接的批处理循环永不清空，引擎用弱引用持有的 live import 表 / pure memo / 类值连同它们钉住的模块上下文整批保活（实测 200 文件后全清缓存仍驻留 1.3 GB，让出后 0.3 GB）。实现：`packages/service/src/analysis-memory-budget.ts`。
@@ -557,6 +563,8 @@ CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8
 **C0.5 `evalMissingSlot`**：默认 `off`。`"warning"` 时对**求值命中**的已知对象缺字段发 `nudo:missing-slot` warning。禁止 body AST 预扫描发明义务；草稿产品路径仍是 `nudo contract --draft`。详见 [`limitations.md`](./limitations.md)。
 
 **惰性 `@nudo:case`**：`analyzeFile(..., caseMode)` 三档——`none`（check / LSP validate / vite：不跑 case，有 case 的函数也走 `entry@` 出签名）/ `all`（`nudo test` / CaseJson / freeze / agent `nudo.test`）/ `selected`（LSP `selectCase` 后只跑选中）。库默认 `all` 保兼容；产品宿主必须显式 `none`。case 是 debug 见证，不是契约产品（AGENT.md）。
+
+**env 传播范围（模块求值与依赖）**：项目级 `package.json#nudo.env` 与入口文件级 `/// @nudo:env` 统一进入该入口的分析上下文，覆盖**入口模块顶层求值**、函数体/调用点扫描（generalize / literal call scan）以及**为该入口求值的导入依赖模块顶层**（env 全局与 env 模块同口径）。依赖模块自身的 `/// @nudo:env` 只并入该依赖及其传递依赖，不回漏父模块或兄弟模块；未配置任何 env 时行为不变。依赖模块的 env 身份（env 名 + path env 文件内容 + 异步预载状态）进入 abs 模块缓存键与子树指纹，不同 env 上下文不会命中彼此的缓存条目。
 
 ---
 

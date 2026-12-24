@@ -73,18 +73,204 @@ function guardUnitArity<T>(
 }
 
 /**
+ * Same full-argument contract as guardUnitArity, but the compiled unit only
+ * declares the runtime symbols actually referenced by its code. V8 pays to
+ * parse ~160-230 formal parameters on every `new Function`; module bodies use
+ * only a handful of operators, so filtering formals cuts compilation cost
+ * without changing the public spread-call interface.
+ */
+function guardFilteredUnit<T>(
+  unit: (...vals: unknown[]) => T,
+  expectedCount: number,
+  runtimeIndices: readonly number[],
+  extraIndices: readonly number[],
+  runtimeFormalCount: number,
+  helper: string,
+  valuesHelper: string,
+): (...vals: unknown[]) => T {
+  let verified = false;
+  const filteredRuntimeCount = runtimeIndices.length;
+  const filteredTotal = filteredRuntimeCount + extraIndices.length;
+  return function (this: unknown): T {
+    if (!verified) {
+      if (arguments.length !== expectedCount) {
+        throw new Error(
+          `${helper}: 形参 ${expectedCount} 个，实参 ${arguments.length} 个——` +
+            `必须按 [...${valuesHelper}(), ...extraValues] 同序传入` +
+            `（错配另一套 runtime*ArgValues 会静默把每个形参绑到错误的值）`,
+        );
+      }
+      verified = true;
+    }
+    const callArgs = new Array<unknown>(filteredTotal);
+    for (let i = 0; i < filteredRuntimeCount; i++) {
+      callArgs[i] = arguments[runtimeIndices[i]!];
+    }
+    for (let i = 0; i < extraIndices.length; i++) {
+      callArgs[filteredRuntimeCount + i] = arguments[runtimeFormalCount + extraIndices[i]!];
+    }
+    return Reflect.apply(unit, this, callArgs) as T;
+  };
+}
+
+function isIdentStartCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 36 ||
+    code === 95
+  );
+}
+
+function isIdentPartCode(code: number): boolean {
+  return isIdentStartCode(code) || (code >= 48 && code <= 57);
+}
+
+function usedIdentifiers(code: string): Set<string> {
+  const out = new Set<string>();
+  const len = code.length;
+  let i = 0;
+  while (i < len) {
+    if (!isIdentStartCode(code.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const start = i++;
+    while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
+    out.add(code.slice(start, i));
+  }
+  return out;
+}
+
+/**
+ * Module units in practice only reference `$` runtime operators and `__nudo*`
+ * host bindings. Scanning for those prefixes with native indexOf avoids
+ * slicing/inserting every user identifier in the generated module body.
+ */
+function usedPrefixedIdentifiers(code: string): Set<string> {
+  const out = new Set<string>();
+  const len = code.length;
+  let i = 0;
+  while (i < len) {
+    const dollar = code.indexOf("$", i);
+    const underscore = code.indexOf("_", i);
+    let p: number;
+    if (dollar < 0) p = underscore;
+    else if (underscore < 0) p = dollar;
+    else p = dollar < underscore ? dollar : underscore;
+    if (p < 0) break;
+    if (p > 0 && isIdentPartCode(code.charCodeAt(p - 1))) {
+      i = p + 1;
+      continue;
+    }
+    let end = p + 1;
+    while (end < len && isIdentPartCode(code.charCodeAt(end))) end++;
+    out.add(code.slice(p, end));
+    i = end;
+  }
+  return out;
+}
+
+const prefixedNameCache = new WeakMap<readonly string[], boolean>();
+function allNamesPrefixed(names: readonly string[]): boolean {
+  let cached = prefixedNameCache.get(names);
+  if (cached === undefined) {
+    cached = names.every((n) => {
+      const c = n.charCodeAt(0);
+      return c === 36 || c === 95;
+    });
+    prefixedNameCache.set(names, cached);
+  }
+  return cached;
+}
+
+function filteredRuntimeFormals(
+  runtimeNames: readonly string[],
+  extraNames: readonly string[],
+  code: string,
+  prefixedScan = false,
+): { runtimeNames: string[]; runtimeIndices: number[]; extraNames: string[]; extraIndices: number[] } {
+  const used = prefixedScan ? usedPrefixedIdentifiers(code) : usedIdentifiers(code);
+  const rtNames: string[] = [];
+  const rtIndices: number[] = [];
+  for (let i = 0; i < runtimeNames.length; i++) {
+    const name = runtimeNames[i]!;
+    if (!used.has(name)) continue;
+    rtNames.push(name);
+    rtIndices.push(i);
+  }
+  const exNames: string[] = [];
+  const exIndices: number[] = [];
+  for (let i = 0; i < extraNames.length; i++) {
+    const name = extraNames[i]!;
+    if (!used.has(name)) continue;
+    exNames.push(name);
+    exIndices.push(i);
+  }
+  return { runtimeNames: rtNames, runtimeIndices: rtIndices, extraNames: exNames, extraIndices: exIndices };
+}
+
+/**
  * 宿主单元编译：`new Function(...运行时形参, ...extraNames, code)`（全量
  * 运行时绑定面）。调用时必须配 `[...runtimeArgValues(), ...extraValues]`。
  *
  * 消费方：run.ts 的 evalExprAbs、exec/body-fn.ts 的 body 单元。
  */
+const MAX_COMPILED_UNITS = 128;
+const MAX_CACHED_UNIT_CODE = 512 * 1024;
+const compiledUnitCache = new Map<string, (...vals: unknown[]) => unknown>();
+
+function cachedCompiledUnit<T>(
+  namespace: string,
+  code: string,
+  extraNames: readonly string[],
+  compile: () => (...vals: unknown[]) => T,
+): (...vals: unknown[]) => T {
+  if (code.length > MAX_CACHED_UNIT_CODE) return compile();
+  const key = `${namespace}\0${extraNames.join("\0")}\0${code}`;
+  const hit = compiledUnitCache.get(key);
+  if (hit !== undefined) {
+    compiledUnitCache.delete(key);
+    compiledUnitCache.set(key, hit);
+    return hit as (...vals: unknown[]) => T;
+  }
+  const unit = compile();
+  if (compiledUnitCache.size >= MAX_COMPILED_UNITS) {
+    const oldest = compiledUnitCache.keys().next().value;
+    if (oldest !== undefined) compiledUnitCache.delete(oldest);
+  }
+  compiledUnitCache.set(key, unit as (...vals: unknown[]) => unknown);
+  return unit;
+}
+
 export function compileRuntimeUnit<T = unknown>(
   code: string,
   extraNames: readonly string[] = [],
 ): (...vals: unknown[]) => T {
-  const names = [...renamedRuntimeArgNames(requireEnv("compileRuntimeUnit").runtimeArgNames(), code), ...extraNames];
-  const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-  return guardUnitArity(unit, names.length, "compileRuntimeUnit", "runtimeArgValues");
+  return cachedCompiledUnit("unit", code, extraNames, () => {
+    const runtimeNames = renamedRuntimeArgNames(
+      requireEnv("compileRuntimeUnit").runtimeArgNames(),
+      code,
+    );
+    const filtered = filteredRuntimeFormals(runtimeNames, extraNames, code);
+    const formals = [...filtered.runtimeNames, ...filtered.extraNames];
+    const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
+    if (
+      filtered.runtimeIndices.length === runtimeNames.length &&
+      filtered.extraIndices.length === extraNames.length
+    ) {
+      return guardUnitArity(unit, formals.length, "compileRuntimeUnit", "runtimeArgValues");
+    }
+    return guardFilteredUnit(
+      unit,
+      runtimeNames.length + extraNames.length,
+      filtered.runtimeIndices,
+      filtered.extraIndices,
+      runtimeNames.length,
+      "compileRuntimeUnit",
+      "runtimeArgValues",
+    );
+  });
 }
 
 /**
@@ -97,12 +283,36 @@ export function compileRuntimeModuleUnit<T = unknown>(
   code: string,
   extraNames: readonly string[] = [],
 ): (...vals: unknown[]) => T {
-  const names = [
-    ...renamedRuntimeArgNames(requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(), code),
-    ...extraNames,
-  ];
-  const unit = new Function(...names, code) as (...vals: unknown[]) => T;
-  return guardUnitArity(unit, names.length, "compileRuntimeModuleUnit", "runtimeModuleArgValues");
+  return cachedCompiledUnit("module", code, extraNames, () => {
+    const runtimeNames = renamedRuntimeArgNames(
+      requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(),
+      code,
+    );
+    const prefixedScan = allNamesPrefixed(runtimeNames) && allNamesPrefixed(extraNames);
+    const filtered = filteredRuntimeFormals(runtimeNames, extraNames, code, prefixedScan);
+    const formals = [...filtered.runtimeNames, ...filtered.extraNames];
+    const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
+    if (
+      filtered.runtimeIndices.length === runtimeNames.length &&
+      filtered.extraIndices.length === extraNames.length
+    ) {
+      return guardUnitArity(
+        unit,
+        formals.length,
+        "compileRuntimeModuleUnit",
+        "runtimeModuleArgValues",
+      );
+    }
+    return guardFilteredUnit(
+      unit,
+      runtimeNames.length + extraNames.length,
+      filtered.runtimeIndices,
+      filtered.extraIndices,
+      runtimeNames.length,
+      "compileRuntimeModuleUnit",
+      "runtimeModuleArgValues",
+    );
+  });
 }
 
 /**
@@ -116,10 +326,10 @@ export function compileRuntimeModuleUnit<T = unknown>(
  *
  * 无标记（绝大多数模块）⇒ 名单逐字不变。
  */
-function renamedRuntimeArgNames(names: readonly string[], code: string): string[] {
+function renamedRuntimeArgNames(names: readonly string[], code: string): readonly string[] {
   const marker = code.indexOf(OP_RENAME_MARKER_PREFIX);
-  if (marker === -1) return [...names];
+  if (marker === -1) return names;
   const renames = parseOpRenameMarker(code);
-  if (renames.size === 0) return [...names];
+  if (renames.size === 0) return names;
   return names.map((n) => renames.get(n) ?? n);
 }

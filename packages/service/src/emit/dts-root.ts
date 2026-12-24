@@ -24,7 +24,12 @@ export function generateDts(result: AnalysisResult): string {
   // `Class_method` 投影（#494 口径——类声明要一次一类，只有模块面合成能保证）。
   const entries: Array<{ fn: FunctionAnalysis; projection: DtsFunctionProjection }> = [];
   for (const fn of result.functions) {
-    if (fn.noDeclaration && !/^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/.test(fn.name)) continue;
+    if (
+      fn.noDeclaration &&
+      !/^([A-Za-z_$][\w$]*)\.(?:@@)?[A-Za-z_$][\w$]*$/.test(fn.name)
+    ) {
+      continue;
+    }
     entries.push({ fn, projection: projectFunctionDts(fn) });
   }
   const mod = projectModuleDts(undefined, entries);

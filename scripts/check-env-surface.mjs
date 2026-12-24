@@ -390,6 +390,11 @@ const HOST_SURFACE_REQUIRED = [
   ["History", "props", "scrollRestoration"],
   ["Location", "props", "ancestorOrigins"],
   ["Event", "methods", "composedPath"],
+  ["Window", "props", "innerWidth"],
+  ["Window", "methods", "addEventListener"],
+  ["HTMLElement", "props", "offsetWidth"],
+  ["CSSStyleDeclaration", "props", "WebkitAppearance"],
+  ["CSSStyleDeclaration", "methods", "setProperty"],
 ];
 for (const [iface, which, name] of HOST_SURFACE_REQUIRED) {
   const names = hostSurfaceNames(iface, which);
@@ -426,6 +431,9 @@ for (const iface of [
   "Crypto",
   "SubtleCrypto",
   "Screen",
+  "Window",
+  "HTMLElement",
+  "CSSStyleDeclaration",
 ]) {
   if (!webWrapped.has(iface)) {
     report(`web.ts 的宿主对象缺 withHostSurface(…, "${iface}") — 名字集闭合没挂到该对象`);

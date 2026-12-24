@@ -11,14 +11,21 @@ import {
   collectionExactLen,
   isMapAbs,
   isSetAbs,
+  mapEntriesAbs,
+  setElementsAbs,
 } from "../../../collections.ts";
 import type { Abs } from "../../../abs.ts";
 import { litValue, strLit, unknown } from "../../../abs.ts";
 import {
+  genDrainViewOf,
   matchIterElements,
   replayGenDeferred,
   userIterOf,
 } from "../../../state/match-iter.ts";
+import {
+  isIterForkDiverged,
+  iterOpaqueElementOf,
+} from "../../../state/iter-transaction.ts";
 import { $arr } from "./arr-make.ts";
 import { $get } from "./member.ts";
 import { $call } from "../../call.ts";
@@ -50,20 +57,51 @@ export function $iterCheck(a: unknown, maxElements?: number): UserIterReader | n
       };
     }
   }
-  // 集合代表表（Set/Map brand：基数未知 / 元素可能碰撞）只声明元素域——
-  // 表长不是真实长度，用户协议采集会把代表表当精确序列（`const [a, second]
+  // Set/Map brand：解构按集合迭代协议（元素序）读取，而不是数字下标属性
+  // 读（原生 `new Set([1,2])[0]` 恒 undefined）。
+  // 代表表（基数未知 / 元素可能碰撞）只声明元素域——表长不是真实长度，
+  // 用户协议采集会把代表表当精确序列（`const [a, second]
   // = new Set(xs)` 折 undefined、`const [a, ...r]` 折 `[]`，均 wrong-exact）。
   // 与不精确数组臂同口径：任意位的读值 = 元素域 ∪ OOB undefined（基数
   // 未知 ⇒ 解构位可缺席），rest 退元素域数组（$arrRest 同一判据）。
-  // 精确表不进本臂，仍走下方既有路径。
-  if ((isSetAbs(v) || isMapAbs(v)) && collectionExactLen(v) === undefined) {
-    const domain = collectionElementJoin(v);
-    // 与 arr-index.ts joinArrIndexRead 同口径：any 已是顶，不降成 sum。
-    const read = (): Abs =>
-      domain.shape.k === "any" ? domain : joinAbs(domain, oobUndef());
+  // 精确表按条目表逐位读取（与迭代序一致），rest 仍走 $arrRest 的精确切片。
+  if (isSetAbs(v) || isMapAbs(v)) {
+    if (collectionExactLen(v) === undefined) {
+      const domain = collectionElementJoin(v);
+      // 与 arr-index.ts joinArrIndexRead 同口径：any 已是顶，不降成 sum。
+      const read = (): Abs =>
+        domain.shape.k === "any" ? domain : joinAbs(domain, oobUndef());
+      return {
+        get: (): Abs => read(),
+        rest: (i: number): Abs => $arrRest(v, i),
+      };
+    }
+    // 精确条目表：数组解构走集合迭代协议（元素序），而不是属性下标读
+    //（原生 `new Set([1,2])[0]` 恒 undefined）。
+    const els = isSetAbs(v) ? setElementsAbs(v) : mapEntriesAbs(v);
     return {
-      get: (): Abs => read(),
+      get: (i: number): Abs => (i < els.length ? els[i]! : undef()),
       rest: (i: number): Abs => $arrRest(v, i),
+    };
+  }
+  // 生成器对象：数组解构按迭代消费位视图读取（yield 元素域不再经数字下标
+  // 属性读暴露；原生 `g[0]` 恒 undefined）。逐位读不推进（与既有 peek 口径
+  // 一致），rest 走 $arrRest 排空（既有消费语义）。
+  const gv = genDrainViewOf(v);
+  if (gv) {
+    return {
+      get: (i: number): Abs => gv.peek(i) ?? undef(),
+      rest: (i: number): Abs => $arrRest(v, i),
+    };
+  }
+  // Fork-diverged iterators have an unknown-length conservative continuation:
+  // destructuring must not fall through to numeric index reads (undefined).
+  if (isIterForkDiverged(v)) {
+    const domain = iterOpaqueElementOf(v) ?? unknown;
+    const read = joinAbs(domain, oobUndef());
+    return {
+      get: (): Abs => read,
+      rest: (): Abs => unknown,
     };
   }
   const r = collectUserIterElems(

@@ -59,6 +59,8 @@ export {
 export {
   classMemberIsGetter,
   classMethodIsStatic,
+  classMethodNameOf,
+  objectMemberIsGetter,
 } from "./generalize/class-members.ts";
 
 export { entrySelfReferenceCount } from "./generalize/class-entry.ts";
@@ -96,4 +98,19 @@ export function resetGeneralizeMemo(): void {
   // 与整源 keepTs AST）
   clearReceiverMemos();
   resetKeepTsAstCache();
+}
+
+/**
+ * Per-target CLI isolation: clear live Abs/run/memo state between independent
+ * check targets while keeping immutable source-derived facts (parse ASTs,
+ * fn fingerprints, receiver facts). Those facts are deterministic functions of
+ * unchanged source text and never carry evaluator state, so recomputing them
+ * for every file only adds O(pool-size) invalidation scans without changing
+ * observed budgets or diagnostics.
+ */
+export function resetGeneralizeMemoForTarget(): void {
+  resetGeneralizeMemoCache();
+  resetHashSourceCache();
+  resetFnSummaryCache();
+  clearEvalRunMemo();
 }

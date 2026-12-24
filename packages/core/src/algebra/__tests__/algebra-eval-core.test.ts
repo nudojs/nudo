@@ -3808,6 +3808,7 @@ describe("listFunctionNames 是语义索引入口表的名字投影", () => {
     // 改前：[]（随声明导出的对象字面量的可调用成员）
     expect(listFunctionNames(`export const api = { a: () => 1, b: 2, get c() { return 1; } };\n`)).toEqual([
       "a",
+      "c",
     ]);
     // 改前：["boom"]（别名槽 greet / 出口槽 inner、h / 解构绑定 bb / 对象成员 m 都缺席）
     expect(

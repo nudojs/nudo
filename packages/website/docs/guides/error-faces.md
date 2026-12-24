@@ -14,10 +14,10 @@ Full CI-pinned suite: [`docs/examples/errors/`](https://github.com/nudojs/nudo/t
 ## The face every violation shares
 
 ```text
-      actual:   <Abs at the call site / RHS>
-      expected: <contract Pred or existing shape>
-      → <one line: how to change it>
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   <Abs at the call site / RHS>
+    expected: <contract Pred or existing shape>
+    → <one line: how to change it>
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 You see **values and predicates**, not invented type names. `fix:` always points at a reviewable contract draft — accepting a draft is what creates an L1 obligation (never silent).
@@ -75,44 +75,36 @@ npx nudojs check error-faces.js
 ```
 
 ```text
-nudo check  error-faces.js
-FAILED
-  5 error · 0 warning · 0 info · 4 fn
-
+nudo check  error-faces.js  FAILED  5 error · 0 warning · 0 info · 4 fn
 signatures
   setDelay(ms: number) => number
   bad() => 0
   tag(s: string) => string
   getName(user: any) => any  throws TypeError
-
 issues
   [ERROR L32 bad] bad: return value ⊭ @nudo:contract return positive  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: return > 0
-      → return a value satisfying > 0
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   0  #exact
+    expected: return > 0
+    → return a value satisfying > 0
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L24 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   getName(user: any) => any    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-
+    actual:   getName(user: any) => any    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
   [ERROR L31 setDelay] setDelay[ms]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: ms > 0
-      → use a value satisfying ms > 0, or relax the precondition on ms
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   0  #exact
+    expected: ms > 0
+    → use a value satisfying ms > 0, or relax the precondition on ms
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L33 tag] tag[s]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   ""  #exact
-      expected: length(s) ≥ 1
-      → use a value whose length is ≥ 1, or relax the precondition on s
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   ""  #exact
+    expected: length(s) ≥ 1
+    → use a value whose length is ≥ 1, or relax the precondition on s
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L29 config] config: assignment ⊭ existing shape  (nudo:assign-mismatch)
-      actual:   { host: "y" }  #exact
-      expected: { host: "localhost", port: 8080 }  #exact
-      → missing slot port
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   { host: "y" }  #exact
+    expected: { host: "localhost", port: 8080 }  #exact
+    → missing slot port
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 Each issue is independent — fix them in any order. On GitHub Actions / GitLab, `nudo check` also emits inline annotations / Code Quality rows. The `getName` L2 entry-may-throw face is the one walked through step by step in [nudo check](./check.md).

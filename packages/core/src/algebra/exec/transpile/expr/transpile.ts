@@ -67,6 +67,16 @@ function positionRecordWrap(expr: Expression, src: string): string {
 }
 
 function transpileExpressionImpl(expr: Expression, opts: TranspileOptions = {}): string {
+  // Phase 4 cell 原型：合成调用标记（`$cellNew/$cellGet/$cellSet`）直接按
+  // 原始运行时调用发射，不走普通 `$callNamed` / `$call` 抽象调用路径。
+  const cellOp = (expr as unknown as { __nudoCellOp?: string; arguments?: Node[] })
+    .__nudoCellOp;
+  if (cellOp !== undefined) {
+    const args = ((expr as unknown as { arguments?: Node[] }).arguments ?? [])
+      .map((arg) => transpileExpression(arg as Expression, opts))
+      .join(", ");
+    return `${cellOp}(${args})`;
+  }
   // @nudo:replace：节点源码文本匹配则换成注入变量
   const rep = matchReplacement(expr as Node, opts);
   if (rep) return rep;

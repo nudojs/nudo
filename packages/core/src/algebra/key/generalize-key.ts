@@ -10,6 +10,7 @@ import type { Term } from "../term.ts";
 import { v as termVar } from "../term.ts";
 import type { Pred, Phi } from "../pred.ts";
 import { absKey, absKeyWithConf, predKey, termKey, type VarRename } from "./abs-key.ts";
+import { noteHeapBorn } from "../state/heap-birth.ts";
 
 export { termKey, predKey, type VarRename };
 
@@ -135,6 +136,10 @@ export function renamePred(p: Pred, map: VarRename): Pred {
       return { op: "not", arg: renamePred(p.arg, map) };
     case "typeof":
       return { op: "typeof", t: renameTerm(p.t, map), type: p.type };
+    case "startsWith":
+      return { op: "startsWith", t: renameTerm(p.t, map), prefix: p.prefix };
+    case "endsWith":
+      return { op: "endsWith", t: renameTerm(p.t, map), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: renameTerm(p.t, map) };
   }
@@ -145,6 +150,7 @@ export function renameAbs(a: Abs, map: VarRename): Abs {
     shape: renameShape(a.shape, map),
     conf: a.conf,
   };
+  noteHeapBorn(out);
   if (a.term) out.term = renameTerm(a.term, map);
   if (a.pred) out.pred = renamePred(a.pred, map);
   // pathNote（分支 join 可解释标注）：Abs 级 facet。α-重命名是**语义等价

@@ -779,3 +779,75 @@ function host(script: string): string {
   });
 
 });
+
+// ---------------------------------------------------------------------------
+// window / self 共享 DOM 全局对象
+// ---------------------------------------------------------------------------
+describe("window / self 共享 DOM 全局对象面", () => {
+/**
+ * web env 曾把 `window` / `self` 声明为 `prim.unknown` ⇒ 浏览器成员读取
+ * （`window.document` / `self.navigator` / `window.localStorage` …）全部
+ * unknown，`debug/src/browser.js` 的 `useColors` 因 `window.process` /
+ * `document.documentElement.style` 报 unknown-inference。
+ *
+ * 现在 `window === self` 是同一个宿主对象（复用已建模全局 Abs），未建模的
+ * DOM Window / HTMLElement / CSSStyleDeclaration 成员按宿主名字集闭合为
+ * unknown，拼写错误仍确定缺失。
+ */
+  it("window === self；共享全局身份与成员读取零 error / 零 may-throw", () => {
+    const out = checkWeb(`
+      export function sameWindow(){ return window === self; }
+      export function sameDoc(){ return window.document === document; }
+      export function sameNav(){ return window.navigator === navigator; }
+      export function sameLoc(){ return window.location === location; }
+      export function sameStorage(){ return window.localStorage === localStorage; }
+      export function sameConsole(){ return window.console === console; }
+      export function docTitle(){ return window.document.title; }
+      export function navAgent(){ return self.navigator.userAgent; }
+      export function locHref(){ return window.location.href; }
+      export function storageGet(){ return window.localStorage.getItem("k"); }
+      export function timer(){ return window.setTimeout(() => {}, 0); }
+      export function logIt(){ window.console.log("x"); return 1; }
+      export function computed(){ return window.getComputedStyle(document.body).cssText; }
+    `);
+    expect(out.errorCodes).toEqual([]);
+    expect(out.throwBrands).toEqual([]);
+    const byName = new Map(out.signatures.map((s) => [s.name, s.display]));
+    for (const name of ["sameWindow","sameDoc","sameNav","sameLoc","sameStorage","sameConsole"]) {
+      expect(byName.get(name), name).toBe("true");
+    }
+    expect(byName.get("docTitle")).toBe("string");
+    expect(byName.get("navAgent")).toBe("string");
+    expect(byName.get("locHref")).toBe("string");
+    expect(byName.get("storageGet")).toBe("string | null");
+    expect(byName.get("timer")).toBe("number");
+    expect(byName.get("logIt")).toBe("1");
+    expect(byName.get("computed")).toBe("string");
+  });
+
+  it("documentElement / style 宿主面：已建模成员精确、未建模 unknown、vendor 别名不折 exact undefined", () => {
+    const out = checkWeb(`
+      export function docElTag(){ return document.documentElement.tagName; }
+      export function styleCss(){ return document.documentElement.style.cssText; }
+      export function styleSet(){ document.documentElement.style.setProperty("color", "red"); return 1; }
+      export function bodyStyle(){ return document.body.style.cssText; }
+      export function headStyle(){ return document.head.style.cssText; }
+      export function created(){ return document.createElement("div").style.cssText; }
+    `);
+    expect(out.errorCodes).toEqual([]);
+    expect(out.throwBrands).toEqual([]);
+    const byName = new Map(out.signatures.map((s) => [s.name, s.display]));
+    expect(byName.get("docElTag")).toBe("string");
+    expect(byName.get("styleCss")).toBe("string");
+    expect(byName.get("styleSet")).toBe("1");
+    expect(byName.get("bodyStyle")).toBe("string");
+    expect(byName.get("headStyle")).toBe("string");
+    expect(byName.get("created")).toBe("string");
+
+    // 未建模的真实浏览器成员保持 unknown（不折 exact undefined / 不假精确）。
+    expect(displayOf(checkWeb("export function f(){ return document.documentElement.style.WebkitAppearance; }"))).toBe("unknown");
+    expect(displayOf(checkWeb("export function f(){ return document.documentElement.offsetWidth; }"))).toBe("unknown");
+    expect(displayOf(checkWeb("export function f(){ return window.requestIdleCallback; }"))).toBe("() => unknown");
+    expect(displayOf(checkWeb("export function f(){ return window.innerWidth; }"))).toBe("unknown");
+  });
+});

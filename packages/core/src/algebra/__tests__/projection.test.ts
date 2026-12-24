@@ -425,7 +425,7 @@ describe("absToConstraint", () => {
   });
 
   describe("不可表达形态", () => {
-    it("never / unknown / any（无 or-pred）→ undefined；tuple / fn / eff / brand → undefined；pred false → undefined；嵌套 and 内 or → undefined", () => {
+    it("never / unknown / any（无 or-pred）→ undefined；fn → undefined；pred false → undefined；嵌套 and 内 or → undefined", () => {
     {
       expect(absToConstraint({ shape: { k: "never" }, conf: "exact" })).toBeUndefined();
       expect(absToConstraint({ shape: { k: "unknown" }, conf: "partial" })).toBeUndefined();
@@ -433,16 +433,7 @@ describe("absToConstraint", () => {
     }
     {
       expect(
-        absToConstraint(abs({ k: "tuple", elements: [numLit(1)] }, undefined, undefined, "exact")),
-      ).toBeUndefined();
-      expect(
         absToConstraint(abs({ k: "fn", params: ["x"] }, undefined, undefined, "exact")),
-      ).toBeUndefined();
-      expect(
-        absToConstraint(abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact")),
-      ).toBeUndefined();
-      expect(
-        absToConstraint(abs({ k: "brand", name: "b", shape: num() }, undefined, undefined, "exact")),
       ).toBeUndefined();
     }
     {
@@ -538,8 +529,55 @@ describe("constraintToEntryAbs 往返", () => {
   }
 });
 
+describe("P1 shape reverse projection", () => {
+  it("projects tuple/brand/eff Abs and refuses lossy facets", () => {
+    const tupleC = absToConstraint(
+      abs(
+        { k: "tuple", elements: [numLit(1), strLit("a")] },
+        undefined,
+        undefined,
+        "exact",
+      ),
+    );
+    expect(tupleC?.tuple?.elements).toHaveLength(2);
+    expect(tupleC?.tuple?.elements[0]?.prim).toBe("number");
 
+    const brandC = absToConstraint(
+      abs({ k: "brand", name: "Date", shape: obj({}) }, undefined, undefined, "exact"),
+    );
+    expect(brandC?.brand?.name).toBe("Date");
 
+    const effC = absToConstraint(
+      abs(
+        { k: "eff", eff: "promise", inner: numLit(1) },
+        undefined,
+        undefined,
+        "exact",
+      ),
+    );
+    expect(effC?.eff?.kind).toBe("promise");
 
+    expect(
+      absToConstraint(
+        abs(
+          { k: "brand", name: "C", shape: obj({}), ctor: true },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      ),
+    ).toBeUndefined();
+    expect(
+      absToConstraint(
+        abs(
+          { k: "eff", eff: "promise", inner: numLit(1), rejected: numLit(1) },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      ),
+    ).toBeUndefined();
+  });
+});
 
 });

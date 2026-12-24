@@ -35,7 +35,6 @@ import {
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
   assertForkDynamicWritesSafe,
-  expandAliasNames,
   internalTmpNameSet,
 } from "../helpers.ts";
 import type { ForkBindingNames } from "../helpers.ts";
@@ -108,10 +107,8 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   testOf?: (leftRef: string) => string;
   /** cons 臂表达式（|| 用 $removeNullish(left)）——入参是左操作数的绑定名；优先于 consSrc */
   consOf?: (leftRef: string) => string;
-  /** alt 臂表达式（?? 用 $removeNullish(left)）——入参是左操作数的绑定名；优先于 altSrc */
+  /** alt 臂表达式（`??` 用 `$removeNullish(left)`）——入参是左操作数的绑定名；优先于 altSrc */
   altOf?: (leftRef: string) => string;
-  /** 额外的 fork 绑定名（臂内写回的绑定——须走 fork 绑定-join 协议收口） */
-  extraBindingNames?: string[];
   /** nullish 守卫（issue #97 / #118 v3 多名）：指定臂内以 remove 串影子重绑各守卫名 */
   narrowGuards?: readonly NullishGuard[];
   /** typeof 类型守卫（Bug 23）：两臂分别绑匹配成员 / 补集 */
@@ -154,13 +151,16 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   const altEmits: ForkBindingNames[] = [];
   for (const n of parts.altNodes) altEmits.push(collectForkBindingNamesForEmitDetailed([n], opts));
   const alwaysNames = new Set<string>(collectForkBindingNamesForEmit(parts.alwaysNodes, opts));
-  const branchNames = new Set<string>(alwaysNames);
+  // 仅臂内（条件执行的 RHS / 三元分支）可能写的绑定需要 fork 快照/join；
+  // 左侧 always 表达式在快照前已求值并写回（alwaysRebinds），其写不属于
+  // 分支间隔离。此前把 alwaysNames 并入快照集导致测试式自身写的守卫名
+  // （`(m = s.match(re)) && m[1]`）被当作 fork 绑定 ⇒ 臂入口 `$forkArmInit`
+  // 覆盖守卫形参、narrowNullishArmThunks 整体跳过，短路臂丢失赋值即守卫。
+  const branchNames = new Set<string>();
   for (const d of consEmits) for (const id of d.names) branchNames.add(id);
   for (const d of altEmits) for (const id of d.names) branchNames.add(id);
-  // 臂内写回的绑定（逻辑赋值的写回根等）——必须进 fork 绑定-join 协议，
-  // 否则臂内的写会泄漏到 fork 之后的绑定（两臂都跑时后跑臂覆盖先跑臂）。
-  for (const n of parts.extraBindingNames ?? []) branchNames.add(n);
-  const names = expandAliasNames(branchNames, opts);
+  // 保留臂的类型面窄化已走原地槽（assignment.ts），不再需要额外根重绑名。
+  const names = [...branchNames];
   // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
   assertForkDynamicWritesSafe([...consEmits, ...altEmits], names, opts);
   const alwaysRebinds: string[] = [];
@@ -268,10 +268,11 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
   // nullish 守卫臂剪影与 stmt.ts IfStatement 同源（#97 / #118 v3 多名）：
   // 任一守卫名在 fork 绑定集（mutator 重绑/臂内写）时不收窄——影子参数会
   // 吞掉臂内写（narrowNullishArmThunks 内统一跳过）
+  const consBase = forkArmThunk(consLines, 0, names, opts);
   const consFinal = narrowNotNaNArmThunk(
     narrowRelArmThunk(
       narrowDiscriminantArmThunks(
-        narrowNullishArmThunks(forkArmThunk(consLines, 0, names, opts), guards, "cons", names),
+        narrowNullishArmThunks(consBase, guards, "cons", names),
         parts.discGuards,
         "cons",
         names,
@@ -285,11 +286,12 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     "cons",
     names,
   );
+  const altBase = forkArmThunk(altLines, 1, names, opts);
   const altFinal = narrowNotNaNArmThunk(
     narrowRelComplementArmThunk(
       narrowRelNegationArmThunk(
         narrowDiscriminantArmThunks(
-          narrowNullishArmThunks(forkArmThunk(altLines, 1, names, opts), guards, "alt", names),
+          narrowNullishArmThunks(altBase, guards, "alt", names),
           parts.discGuards,
           "alt",
           names,
@@ -305,12 +307,21 @@ export function transpileShortCircuitExpr(opts: TranspileOptions, parts: {
     "alt",
     names,
   );
+  const consArmRaw = narrowTypeArmThunks(
+    consFinal,
+    parts.typeGuards ?? (parts.typeGuard ? [parts.typeGuard] : []),
+    "cons",
+    names,
+  );
+  const altArmRaw = narrowTypeArmThunk(altFinal, parts.typeGuard, "alt", names);
+  const consArm = consArmRaw !== consBase ? `() => (${consArmRaw})()` : consArmRaw;
+  const altArm = altArmRaw !== altBase ? `() => (${altArmRaw})()` : altArmRaw;
   return [
     `(() => {`,
     `  const ${testName} = (${parts.alwaysSrc});`,
     ...alwaysRebinds.map((l) => `  ${l}`),
     ...(names.length ? forkBindingDecls(names, "  ", opts) : []),
-    `  const ${rName} = $fork(${forkTest}, ${narrowTypeArmThunks(consFinal, parts.typeGuards ?? (parts.typeGuard ? [parts.typeGuard] : []), "cons", names)}, ${narrowTypeArmThunk(altFinal, parts.typeGuard, "alt", names)});`,
+    `  const ${rName} = $fork(${forkTest}, ${consArm}, ${altArm});`,
     ...forkJoinBindings(names, "  ", opts),
     `  return ${rName};`,
     `})()`,

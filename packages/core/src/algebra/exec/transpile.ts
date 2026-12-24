@@ -15,7 +15,7 @@
 import type { File, Expression, Statement, Node } from "@babel/types";
 import { parseSource } from "../parse-source.ts";
 import { transpileStatement } from "./transpile/stmt.ts";
-import type { TranspileMeta, TranspileOptions } from "./transpile/types.ts";
+import type { ForkDeclScope, TranspileMeta, TranspileOptions } from "./transpile/types.ts";
 import { computeTranspileMeta } from "./transpile/meta.ts";
 import { analyzeTopLevelStatements } from "./transpile/analyze-strip.ts";
 import {
@@ -39,6 +39,7 @@ import {
   DEFAULT_RUNTIME_IMPORT,
   runtimeImportOf,
   splitOpRenameMarker,
+  CELL_PROTO_RUNTIME_OPS,
 } from "./transpile/runtime-import.ts";
 export { RUNTIME_IMPORT_NAMES } from "./transpile/runtime-import.ts";
 export { runtimeImportOf } from "./transpile/runtime-import.ts";
@@ -63,6 +64,7 @@ import {
   type OpHygiene,
 } from "./transpile/hygiene.ts";
 import { staticExportDeclNamesOfProgram } from "./export-names.ts";
+import { lowerCellPrototype } from "./transpile/cell-prototype.ts";
 export { transpileBodyNode } from "./transpile/stmt.ts";
 export { transpileExpression } from "./transpile/expr.ts";
 
@@ -89,6 +91,19 @@ export function transpileFile(file: File, opts: TranspileOptions = {}): string {
   return transpileFileDetailed(file, opts, false).code;
 }
 
+/**
+ * 与 `transpileFile` 同口径，但同时返回模块元数据。
+ *
+ * 供宿主工具链插件（如 Babel 内部插件）直接消费工具已解析/转换完成的
+ * AST，并一次得到 `{ code, meta }`；不是公共 API（仅 internal 出口）。
+ */
+export function transpileFileWithMeta(
+  file: File,
+  opts: TranspileOptions = {},
+): { code: string; meta: TranspileMeta } {
+  return transpileFileDetailed(file, opts, true);
+}
+
 function transpileFileDetailed(
   file: File,
   opts: TranspileOptions,
@@ -104,13 +119,33 @@ function transpileFileDetailed(
   opts: TranspileOptions,
   wantMeta: boolean,
 ): { code: string; meta: TranspileMeta | null } {
+  // Phase 4 原型 flag（默认关）：只在开启且存在可 cell 化绑定时克隆改写 AST；
+  // 原 parseSource 缓存树保持只读。改写后把生成 cell 名并入 userIdents，让
+  // 发射器内部临时名与 hygiene 占位名避开它们。
+  let targetFile = file;
+  let emitOpts = opts;
+  let extraRuntimeImports: readonly string[] | undefined;
+  const cellPrototypeOn =
+    opts.cellPrototype === true ||
+    (opts.cellPrototype !== false && process.env.NUDO_CELL_PROTOTYPE === "1");
+  if (cellPrototypeOn) {
+    const lowered = lowerCellPrototype(file, opts);
+    if (lowered.changed) {
+      targetFile = lowered.file;
+      extraRuntimeImports = CELL_PROTO_RUNTIME_OPS;
+      emitOpts = {
+        ...opts,
+        userIdents: new Set([...(opts.userIdents ?? []), ...lowered.generatedNames]),
+      };
+    }
+  }
   // 元数据按需计算：默认 esm target 的既有调用方不为未使用字段付扫描成本；
   // host target 需要 imports 面生成 live refresh，必须算。
   const meta =
-    wantMeta || opts.target === "host" ? computeTranspileMeta(file, opts) : null;
+    wantMeta || emitOpts.target === "host" ? computeTranspileMeta(targetFile, emitOpts) : null;
   // 静态导出名按**源名**算（占位化之前；见下方算子名卫生）。
   const staticExportSourceNames =
-    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(file.program);
+    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(targetFile.program);
   // BUG-164：算子名卫生（模块级 α-重命名）。**就地**改源 AST 里与运行时算子
   // 同名的用户标识符 ⇒ 占位名（发射后原样还原，见 finally）。无冲突时原样
   // 返回且不碰 AST（产物逐字不变）。
@@ -122,9 +157,16 @@ function transpileFileDetailed(
   // 空间；live import 的绑定声明与其刷新 setter 同取 AST 上的占位名，亦无
   // 按源名另拼的文本）。占位名只改 Identifier 的 name（不改节点身份 / 源
   // 偏移）⇒ analyze 剥离的判定面不受影响。
-  const hygiene = prepareOpHygiene(file.program, opts);
+  const hygiene = prepareOpHygiene(targetFile.program, emitOpts);
   try {
-    return emitModuleUnit(file, withOpHygieneOpts(opts, hygiene), hygiene, meta, staticExportSourceNames);
+    return emitModuleUnit(
+      targetFile,
+      withOpHygieneOpts(emitOpts, hygiene),
+      hygiene,
+      meta,
+      staticExportSourceNames,
+      extraRuntimeImports,
+    );
   } finally {
     // 源 AST 是 parse-source 的进程级缓存对象：占位名必须还原（异常路径也要
     // 还），否则同源二次转译会看到占位名（同源不同产物）。
@@ -139,6 +181,7 @@ function emitModuleUnit(
   hygiene: OpHygiene,
   meta: TranspileMeta | null,
   staticExportSourceNames: readonly string[],
+  extraRuntimeImports?: readonly string[],
 ): { code: string; meta: TranspileMeta | null } {
   const runtime =
     opts.target === "host" || opts.runtimeImport === null
@@ -223,8 +266,14 @@ function emitModuleUnit(
   // exec 模式一致，调用方无需再解析生成产物做二次剥离。
   // 模块作用域的函数表（顶层 function / 函数表达式绑定）同时喂给剥离谓词
   // 与发射器：`if (x) set()` 的行数/快照集合两面同源，不得一面剥一面发块。
-  const moduleScopeFns = mergeScopeFns(undefined, file.program.body, new Set());
   const moduleShadowNames = collectScopeShadowNames(file.program.body);
+  const moduleDeclScope: ForkDeclScope = { names: moduleShadowNames };
+  const moduleScopeFns = mergeScopeFns(
+    undefined,
+    file.program.body,
+    new Set(),
+    moduleDeclScope,
+  );
   const emitBody =
     opts.mode === "analyze"
       ? analyzeTopLevelStatements(file.program.body, moduleScopeFns)
@@ -259,6 +308,10 @@ function emitModuleUnit(
     // 模块顶层 fork 臂内被调命名函数（顶层 `function` / `const f = () =>`）的
     // 自由写解析面；模块是最外层作用域 ⇒ 无遮蔽扣除。
     scopeFns: moduleScopeFns,
+    forkDeclScope: moduleDeclScope,
+    // import 绑定是共享注入模块值：成员链写仍需 binding 快照（$forkBaseline
+    // 对其做深拷贝），不能被 heap transaction 原地污染模块导出表。
+    ...(importConstNames.size > 0 ? { forkMemberRootNames: importConstNames } : {}),
     // 臂站点「不可追踪被调写隔离」检查面（惰性捕获分析：只有真出现不可追踪
     // 被调 / 直接 eval 的臂才算；见 assertForkDynamicWritesSafe）。
     checkDynamicCallees: true,
@@ -285,7 +338,7 @@ function emitModuleUnit(
   const header = [
     `// nudo evaluator transpile — values are Abs; operators are overloaded calls`,
   ];
-  if (runtime !== null) header.push(runtimeImportOf(runtime, hygiene.renames));
+  if (runtime !== null) header.push(runtimeImportOf(runtime, hygiene.renames, extraRuntimeImports));
   header.push(``);
   const lines: string[] = [];
   if (varHoistLine) lines.push(varHoistLine);

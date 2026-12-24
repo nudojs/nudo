@@ -6,9 +6,9 @@
  * （index.ts / internal.ts 不变形）。
  */
 
-import { parseSource } from "../parse-source.ts";
+import { parseSource, parseSourceLenient } from "../parse-source.ts";
 import { getSourceRecord } from "../key/source-record.ts";
-import { buildSemanticIndex } from "./semantic-index.ts";
+import { buildEntryExportIndex } from "./semantic-index.ts";
 import { filenameFactVariant } from "./file-facts.ts";
 
 // ---------------------------------------------------------------------------
@@ -59,26 +59,38 @@ function estimateLocalExportsBytes(set: ReadonlySet<string>): number {
  * 被反复调用，没有 memo 时每次都是整文件 reparse + strip + 建索引。
  */
 export function localNamedExports(source: string, filename?: string): Set<string> {
+  return new Set(localNamedExportsFact(source, filename));
+}
+
+/** Zero-copy membership query for hot internal callers (same cached fact). */
+export function hasLocalNamedExport(
+  source: string,
+  name: string,
+  filename?: string,
+): boolean {
+  return localNamedExportsFact(source, filename).has(name);
+}
+
+function localNamedExportsFact(source: string, filename?: string): ReadonlySet<string> {
   // filename 归类进 fact 键（parse 模式 + 扩展名类别）：同模式的等价文件名
   // 共享同一投影，js / ts 与 cjs / mjs 等不同解析形态不串味。
   const factKey = `${LOCAL_EXPORTS_FACT_PREFIX}${filenameFactVariant(filename)}`;
-  const cached = getSourceRecord(source).getFact(
+  return getSourceRecord(source).getFact(
     factKey,
     () => projectLocalNamedExports(source, filename),
     { sizeBytes: estimateLocalExportsBytes },
   );
-  return new Set(cached);
 }
 
 function projectLocalNamedExports(source: string, filename?: string): Set<string> {
   const out = new Set<string>();
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true, ...(filename ? { filename } : {}) });
+    ast = parseSourceLenient(source, { ...(filename ? { filename } : {}) });
   } catch {
     return out; // 解析失败：无本地导出信息，不阻断（refine 行走 regex 路径）
   }
-  const index = buildSemanticIndex(ast);
+  const index = buildEntryExportIndex(ast);
   const imported = (name: string | undefined): boolean =>
     name !== undefined && index.imports.has(name);
   for (const info of index.exportSlotInfos.values()) {
@@ -118,26 +130,45 @@ function projectLocalNamedExports(source: string, filename?: string): Set<string
  * 本地名/default 双键绑定，身份保持本地名。解析失败 / 无别名子句 →
  * undefined。
  */
-export function exportedNameOfLocal(source: string, localName: string): string | undefined {
+export function exportedNameOfLocal(
+  source: string,
+  localName: string,
+  filename?: string,
+): string | undefined {
+  return getSourceRecord(source)
+    .getFact(
+      `${EXPORTED_ALIASES_FACT_PREFIX}${filenameFactVariant(filename)}`,
+      () => projectExportedNameAliases(source, filename),
+      { sizeBytes: 128 },
+    )
+    .get(localName);
+}
+
+function projectExportedNameAliases(source: string, filename?: string): Map<string, string> {
+  const out = new Map<string, string>();
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
-    return undefined;
+    return out;
   }
   for (const stmt of ast.program.body) {
     if (stmt.type !== "ExportNamedDeclaration" || stmt.source) continue;
     for (const spec of stmt.specifiers) {
       if (spec.type !== "ExportSpecifier") continue;
-      if (spec.local.type !== "Identifier" || spec.local.name !== localName) continue;
+      if (spec.local.type !== "Identifier") continue;
       const name =
         spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
-      if (name === undefined || name === localName || name === "default") continue;
-      return name;
+      if (name === undefined || name === spec.local.name || name === "default") continue;
+      out.set(spec.local.name, name);
     }
   }
-  return undefined;
+  return out;
 }
+
+const EXPORTED_ALIASES_FACT_PREFIX = "scanNamedExports:aliases:";
 
 /**
  * 侧车源码的生成段导出名：export 之前（跳过紧邻的 import 链与**被 export
@@ -155,11 +186,26 @@ export function exportedNameOfLocal(source: string, localName: string): string |
  * `const _nudo_1 = …; export { _nudo_1 as class };` —— 身份恒为**导出名**
  * （`class` / string 名），不是绑定别名。
  */
-export function generatedExportNames(sidecarSrc: string): Set<string> {
+export function generatedExportNames(sidecarSrc: string, filename?: string): Set<string> {
+  const factKey = `${GENERATED_EXPORTS_FACT_PREFIX}${filenameFactVariant(filename)}`;
+  const cached = getSourceRecord(sidecarSrc).getFact(
+    factKey,
+    () => projectGeneratedExportNames(sidecarSrc, filename),
+    { sizeBytes: estimateLocalExportsBytes },
+  );
+  return new Set(cached);
+}
+
+const GENERATED_EXPORTS_FACT_PREFIX = "scanNamedExports:generated:";
+
+function projectGeneratedExportNames(sidecarSrc: string, filename?: string): Set<string> {
   const out = new Set<string>();
+  if (!sidecarSrc.includes("@generated")) return out;
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(sidecarSrc, { errorRecovery: true });
+    ast = parseSourceLenient(sidecarSrc, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     return out;
   }

@@ -28,17 +28,26 @@
  * `packages/core/src/algebra/scan/*.ts` 的**文件头注释**里（族 11 共享契约）。
  */
 
+import { VISITOR_KEYS } from "./ast-keys.ts";
 import { parseSource as parse } from "../parse-source.ts";
 import type { RefineEntry } from "../refine.ts";
-import { instantiateConstraint } from "../constraint.ts";
+import { instantiateConstraint, type NudoConstraint } from "../constraint.ts";
 import type {
   EffectiveContract,
   EffectiveContractOpts,
 } from "../contract/contract.ts";
 import {
   resolveEffectiveContract,
+  resolveEffectiveContractWithDiags,
+  autoBindIdentityKey,
   withContractSession,
 } from "../contract/session.ts";
+import {
+  isContractDiagConsumed,
+  replayContractDiag,
+  type ContractDiag,
+} from "../contract/contract.ts";
+import { loadModuleId } from "../key/memo-identity.ts";
 import {
   contractParamBindings,
   enforcedContractOptionalIndexes,
@@ -47,14 +56,18 @@ import {
 import { generalizeFromAst, type PolyFn } from "../generalize.ts";
 import {
   loadModuleDepsFingerprint,
+  memoizeDepFingerprintEpoch,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
+import { hashSource } from "../key/hash-source.ts";
+import { getAbsCallBudgetStats, replayEvalForkBudget } from "../call-budget.ts";
+import { runTranspiledOptionsMemoKey, type RunTranspiledOptions } from "../exec/run.ts";
 import { checkCallSite } from "../diagnostics/diagnostics.ts";
 import { withOptionalParams, type FormalParam } from "../format/param-surface.ts";
 import type { Abs } from "../abs.ts";
 import type { Phi, Pred } from "../pred.ts";
 import { formatAbs, formatShape } from "../format/format.ts";
-import type { CheckIssue } from "../check/check-report.ts";
+import { actionsForIssue, type CheckIssue } from "../check/check-report.ts";
 import { getFnImpl } from "../abs-fn.ts";
 import {
   collectCallResolvers,
@@ -101,6 +114,49 @@ function hofFnArgOk(src: Abs, tgt: Abs): boolean {
   return true;
 }
 
+/** Conservative recursive check: can this constraint contribute an entry fn shape? */
+function contractMayProduceFnRel(c: NudoConstraint, depth = 0): boolean {
+  if (depth > 8) return true;
+  if (c.fn !== undefined || c.lazy !== undefined || c.ref !== undefined) return true;
+  if (c.members?.some((m) => contractMayProduceFnRel(m, depth + 1))) return true;
+  if (c.eff && contractMayProduceFnRel(c.eff.inner, depth + 1)) return true;
+  if (c.brand && contractMayProduceFnRel(c.brand.shape, depth + 1)) return true;
+  if (c.element && contractMayProduceFnRel(c.element, depth + 1)) return true;
+  if (c.index && (contractMayProduceFnRel(c.index.key, depth + 1) || contractMayProduceFnRel(c.index.value, depth + 1))) return true;
+  if (c.tuple) {
+    if (c.tuple.elements.some((e) => contractMayProduceFnRel(e, depth + 1))) return true;
+    if (c.tuple.rest && contractMayProduceFnRel(c.tuple.rest, depth + 1)) return true;
+  }
+  if (c.fields) {
+    for (const field of Object.values(c.fields)) {
+      const inner = (field as { constraint?: NudoConstraint }).constraint;
+      if (inner && contractMayProduceFnRel(inner, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/** True when the constraint is a pure any()/unknown-like shape (allows promotion). */
+function constraintIsAnyLike(c: NudoConstraint): boolean {
+  return (
+    c.prim === undefined &&
+    c.preds.length === 0 &&
+    c.fields === undefined &&
+    c.index === undefined &&
+    c.element === undefined &&
+    c.int !== true &&
+    c.members === undefined &&
+    c.fn === undefined &&
+    c.tuple === undefined &&
+    c.brand === undefined &&
+    c.eff === undefined &&
+    !c.lazy &&
+    c.ref === undefined &&
+    c.klass === undefined &&
+    c.relational === undefined
+  );
+}
+
 // ---------------------------------------------------------------------------
 // 字面量调用点违例扫描（scanLiteralCalls）
 // ---------------------------------------------------------------------------
@@ -126,6 +182,76 @@ function withLocalClassMembers(
 }
 
 /** 找 `name(literalArgs)` / `alias(lit)` / `obj.fn(lit)` / require 导入，检查约束 */
+type ExternalGeneralizeSummary = {
+  g: PolyFn | undefined;
+  forks: number;
+  cacheable: boolean;
+};
+
+function budgetsEqualExceptForks(
+  a: ReturnType<typeof getAbsCallBudgetStats>,
+  b: ReturnType<typeof getAbsCallBudgetStats>,
+): boolean {
+  const sameArray = (x: readonly string[], y: readonly string[]): boolean =>
+    x.length === y.length && x.every((v, i) => v === y[i]);
+  return (
+    a.calls === b.calls &&
+    a.maxCalls === b.maxCalls &&
+    a.callTruncated === b.callTruncated &&
+    a.forkTruncated === b.forkTruncated &&
+    a.truncated === b.truncated &&
+    a.evalCalls === b.evalCalls &&
+    a.maxEvalCalls === b.maxEvalCalls &&
+    a.evalCallTruncated === b.evalCallTruncated &&
+    a.cycleTruncated === b.cycleTruncated &&
+    a.loopTruncated === b.loopTruncated &&
+    a.unionTruncated === b.unionTruncated &&
+    a.unions === b.unions &&
+    a.maxUnions === b.maxUnions &&
+    a.maxForks === b.maxForks &&
+    a.depth === b.depth &&
+    a.maxDepth === b.maxDepth &&
+    a.evalDepth === b.evalDepth &&
+    a.maxEvalDepth === b.maxEvalDepth &&
+    sameArray(a.reasons, b.reasons) &&
+    sameArray(a.callReasons, b.callReasons) &&
+    sameArray(a.evalReasons, b.evalReasons)
+  );
+}
+
+/**
+ * Summarize an external dependency function once per read-only batch. Reuses
+ * the generalized result only when the eval's budget delta is fork-count-only;
+ * the fork counters are replayed on hit so per-target budget telemetry matches
+ * an uncached single run. Anything else falls back to a fresh generalize.
+ */
+function generalizeExternalCached(
+  fnName: string,
+  source: string,
+  inject: RunTranspiledOptions | undefined,
+): PolyFn | undefined {
+  const key = `scan-ext-generalize:v1:${hashSource(source)}\u0000${fnName}\u0000${runTranspiledOptionsMemoKey(inject)}`;
+  let computed = false;
+  const entry = memoizeDepFingerprintEpoch(key, (): ExternalGeneralizeSummary => {
+    computed = true;
+    const before = getAbsCallBudgetStats();
+    const g = generalizeFromAst(fnName, source, inject ? { inject } : {});
+    const after = getAbsCallBudgetStats();
+    const forks = after.forks - before.forks;
+    return {
+      g,
+      forks,
+      cacheable: forks >= 0 && budgetsEqualExceptForks(before, after),
+    };
+  });
+  if (computed) return entry.g;
+  if (!entry.cacheable) {
+    return generalizeFromAst(fnName, source, inject ? { inject } : {});
+  }
+  replayEvalForkBudget(entry.forks);
+  return entry.g;
+}
+
 export function scanLiteralCalls(
   source: string,
   knownFns: string[],
@@ -183,8 +309,32 @@ function scanLiteralCallsInSession(
     fnName: string,
     fnSource: string,
     eiOpts: EffectiveContractOpts,
-  ): EffectiveContract | undefined =>
-    resolveEffectiveContract(fnSource, fnName, eiOpts);
+    cacheExternal = false,
+  ): EffectiveContract | undefined => {
+    if (!cacheExternal || eiOpts.fromFile === undefined) {
+      return resolveEffectiveContract(fnSource, fnName, eiOpts);
+    }
+    const key = [
+      "scan-ext-effective:v1",
+      hashSource(fnSource),
+      fnName,
+      eiOpts.fromFile,
+      String(loadModuleId(eiOpts.loadModule)),
+      autoBindIdentityKey(eiOpts.autoBind),
+      eiOpts.projectDir ?? "-",
+    ].join("\u0000");
+    const entry = memoizeDepFingerprintEpoch(
+      key,
+      (): { eff: EffectiveContract | undefined; diags: ContractDiag[] } => {
+        const resolved = resolveEffectiveContractWithDiags(fnSource, fnName, eiOpts);
+        return { eff: resolved.eff, diags: resolved.diags };
+      },
+    );
+    for (const d of entry.diags) {
+      if (isContractDiagConsumed(d)) replayContractDiag(d);
+    }
+    return entry.eff;
+  };
 
   /**
    * 同文件调用点共用的依赖内容指纹（**一次扫描一个**）。
@@ -509,13 +659,48 @@ function scanLiteralCallsInSession(
     bucket.set(targetNode.name, absUnknown());
   };
 
+  /**
+   * P2.5 调用点弃用告警：被调方有效契约带导出根 `.deprecated(reason?)` 时
+   * 在每次调用点发 warning（不挡门禁，不改 Abs/执法）。仅沿解析到的被调方
+   * 契约元数据判定，不从源码推断。
+   */
+  const contractDeprecationIssue = (
+    eff: EffectiveContract | undefined,
+    displayName: string,
+    loc?: { start: { line: number; column: number } },
+  ): CheckIssue | undefined => {
+    const deprecation = eff?.deprecation;
+    if (!deprecation) return undefined;
+    const reason =
+      typeof deprecation.reason === "string" ? deprecation.reason.trim() : undefined;
+    return {
+      severity: "warning",
+      code: DIAG.contractDeprecated,
+      message: reason
+        ? `deprecated contract: ${displayName} is marked @deprecated — ${reason}`
+        : `deprecated contract: ${displayName} is marked @deprecated`,
+      suggestion: `replace calls to ${displayName} with a supported API`,
+      fn: displayName,
+      // 弃用原因通常点名替代 API ⇒ 作为 callsite 动作的 hint（机器面不必再解析散文）。
+      actions: actionsForIssue({
+        code: DIAG.contractDeprecated,
+        fn: displayName,
+        ...(reason ? { deprecationReason: reason } : {}),
+      }),
+      ...(loc
+        ? { line: loc.start.line, column: loc.start.column }
+        : {}),
+    };
+  };
+
   const checkOneCall = (
     fnName: string,
     args: Array<Record<string, unknown>>,
     loc?: { start: { line: number; column: number } },
     chain: ScopeChain = [""],
+    viaNew: boolean = false,
   ): void => {
-    if (!scanKnownFns.includes(fnName)) return;
+    if (!knownSet.has(fnName)) return;
 
     // 传参结构：实参字面量 Abs ≤ 形参必填 slot
     checkArgStructures(fnName, source, args, loc);
@@ -570,6 +755,7 @@ function scanLiteralCallsInSession(
     const g = generalizeFromAst(fnName, source, {
       file,
       depsFp: depsFpOfSameFile(),
+      ...(opts?.inject ? { inject: opts.inject } : {}),
       refine: {
         loadModule: opts?.loadModule,
         fromFile: opts?.fromFile ?? "",
@@ -597,6 +783,18 @@ function scanLiteralCallsInSession(
       ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
     };
     const ownEi = effectiveContractOf(fnName, source, optsR);
+    const ownDeprecation = contractDeprecationIssue(ownEi, fnName, loc);
+    if (ownDeprecation) out.push(ownDeprecation);
+    if (ownEi?.klass !== undefined && viaNew !== true) {
+      out.push({
+        severity: "error",
+        code: DIAG.constraintViolated,
+        message: `${fnName} is a class constructor and must be called with new`,
+        fn: fnName,
+        line: loc?.start.line,
+        column: loc?.start.column,
+      });
+    }
     const contractOptional = enforcedContractOptionalIndexes(
       ownEi,
       g?.params ?? [],
@@ -644,13 +842,14 @@ function scanLiteralCallsInSession(
         fnName,
         ownFull.map(
           ([i, e, f, r, fi]) =>
-            [i, e.pred, f, e.param, r, fi] as [
+            [i, e.pred, f, e.param, r, fi, e.constraint] as [
               number,
               Pred,
               string[] | undefined,
               string | undefined,
               boolean | undefined,
               number | undefined,
+              NudoConstraint | undefined,
             ],
         ),
         paramNames,
@@ -663,7 +862,10 @@ function scanLiteralCallsInSession(
 
     const fwd = forwards.get(fnName);
     if (fwd) {
-      const tg = generalizeFromAst(fwd.target, source, file ? { file } : {});
+      const tg = generalizeFromAst(fwd.target, source, {
+        ...(file ? { file } : {}),
+        ...(opts?.inject ? { inject: opts.inject } : {}),
+      });
       const tParams = tg?.params ?? [];
       const tEi = effectiveContractOf(fwd.target, source, optsR);
       const tFull = isEnforcedContract(tEi)
@@ -689,13 +891,14 @@ function scanLiteralCallsInSession(
           `${fnName}→${fwd.target}`,
           tFull.map(
             ([i, e, f, r, fi]) =>
-              [i, e.pred, f, e.param, r, fi] as [
+              [i, e.pred, f, e.param, r, fi, e.constraint] as [
                 number,
                 Pred,
                 string[] | undefined,
                 string | undefined,
                 boolean | undefined,
                 number | undefined,
+                NudoConstraint | undefined,
               ],
           ),
           tParams,
@@ -714,8 +917,8 @@ function scanLiteralCallsInSession(
     displayName: string,
     loc?: { start: { line: number; column: number } },
     chain: ScopeChain = [""],
+    viaNew: boolean = false,
   ): void => {
-    checkArgStructures(ext.fnName, ext.source, args, loc, displayName, ext.fromFile);
     const parsedExt = parseCallArgs(scopedCtx(chain), args);
     // Bug 364：实参个数按**语法实参个数**判定（同 checkOneCall）
     // Bug 1105：非字面量展开 ⇒ 个数不可判 ⇒ 元数检查跳过（NaN）。
@@ -758,7 +961,7 @@ function scanLiteralCallsInSession(
     > = [];
     let paramNames: string[] = [];
     try {
-      const g = generalizeFromAst(ext.fnName, ext.source);
+      const g = generalizeExternalCached(ext.fnName, ext.source, opts?.inject);
       paramNames = g?.params ?? [];
       // 跨文件侧车只在拿到定义文件路径时 ambient 绑定（防误绑到本文件侧车）
       const eiOpts: EffectiveContractOpts = {
@@ -768,7 +971,61 @@ function scanLiteralCallsInSession(
         ...(ext.fromFile && opts?.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),
         ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
       };
-      const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
+      const ei = effectiveContractOf(
+        ext.fnName,
+        ext.source,
+        eiOpts,
+        ext.source !== source &&
+          ext.fromFile !== undefined &&
+          ext.fromFile !== opts?.fromFile,
+      );
+      // HOF fn-relation arg shape check: reuse the already-computed PolyFn when
+      // no contract constraint can contribute fnRels. Refine also pins non-any
+      // param shapes before promote-scan, so params with such contracts are
+      // filtered out of the unrefined promote fnRels (matching refine-first).
+      const contractMayAddFnRel =
+        ei?.params.some((p) => contractMayProduceFnRel(p.constraint)) ?? false;
+      if (contractMayAddFnRel) {
+        checkArgStructures(ext.fnName, ext.source, args, loc, displayName, ext.fromFile);
+      } else if (g?.fnRels && g.fnRels.size > 0) {
+        const contractPinned = new Set(
+          (ei?.params ?? [])
+            .filter((p) => !constraintIsAnyLike(p.constraint))
+            .map((p) => p.param),
+        );
+        let fnRels = g.fnRels;
+        if (contractPinned.size > 0) {
+          fnRels = new Map(
+            [...g.fnRels].filter(([param]) => !contractPinned.has(param)),
+          );
+        }
+        if (fnRels.size > 0) {
+          checkHofFnRelArgs(
+            { ...g, fnRels },
+            args,
+            loc,
+            displayName,
+            (n) => evalArgAbs(n, (x) => varAbs.get(x)),
+          );
+        }
+      }
+      const extDeprecation = contractDeprecationIssue(ei, displayName, loc);
+      if (extDeprecation) out.push(extDeprecation);
+      if (ei?.klass !== undefined && viaNew !== true) {
+        out.push({
+          severity: "error",
+          code: DIAG.constraintViolated,
+          message: `${displayName} is a class constructor and must be called with new`,
+          fn: displayName,
+          line: loc?.start.line,
+          column: loc?.start.column,
+        });
+      }
+      if (ei?.positionalParams === true && paramNames.length === 0) {
+        paramNames = ei.params
+          .filter((p) => p.param && !p.param.includes(".") && !p.param.startsWith("..."))
+          .map((p) => p.param);
+      }
       // BUG-197：契约级可选位 —— 与本地调用**共用** `enforcedContractOptionalIndexes`
       // （同一套位次映射 + 同一 handwritten 档）⇒ 本地 / 跨文件两面同结论。
       const contractOptional = enforcedContractOptionalIndexes(
@@ -824,13 +1081,14 @@ function scanLiteralCallsInSession(
       displayName,
       full.map(
         ([i, e, f, r, fi]) =>
-          [i, e.pred, f, e.param, r, fi] as [
+          [i, e.pred, f, e.param, r, fi, e.constraint] as [
             number,
             Pred,
             string[] | undefined,
             string | undefined,
             boolean | undefined,
             number | undefined,
+            NudoConstraint | undefined,
           ],
       ),
       paramNames,
@@ -923,6 +1181,7 @@ function scanLiteralCallsInSession(
         fnSource,
         {
           ...(sameFile && file ? { file } : {}),
+          ...(opts?.inject ? { inject: opts.inject } : {}),
           // 同文件实参的依赖指纹与本次扫描共用（一次 BFS 而非每调用点一次）；
           // 跨文件被调方的 refine 基准是定义文件 ⇒ 由 generalize 现算。
           ...(sameFile ? { depsFp: depsFpOfSameFile() } : {}),
@@ -1023,6 +1282,11 @@ function indirectCallOf(
       type?: string;
       loc?: { start: { line: number; column: number } };
     };
+    // Plain helper objects (node.extra, comments arrays, etc.) are not AST
+    // nodes and carry no binding/call facts; skipping them keeps the hot walk
+    // on executable structure only.
+    if (typeof obj.type !== "string") return;
+    if (obj.type === "CommentBlock" || obj.type === "CommentLine") return;
     // BUG-032：可选链调用在原生里与同名非可选调用完全等价（f?.() / c?.m() /
     // c.m?.() 都真正执行），AST 层是 OptionalCallExpression ⇒ 必须与
     // CallExpression 共用同一条调用点义务路径。
@@ -1035,12 +1299,13 @@ function indirectCallOf(
     ) {
       const callee = obj.callee as Record<string, unknown>;
       const args = (obj.arguments as Array<Record<string, unknown>>) ?? [];
+      const isNewCall = obj.type === "NewExpression";
       const resolved = resolveCalleeFn(callee, resolve, knownSet, chain);
       if (typeof resolved === "string") {
-        checkOneCall(resolved, args, obj.loc, chain);
+        checkOneCall(resolved, args, obj.loc, chain, isNewCall);
       } else if (resolved?.external) {
         const name = resolved.external.fnName || "require()";
-        checkExternalCall(resolved.external, args, name, obj.loc, chain);
+        checkExternalCall(resolved.external, args, name, obj.loc, chain, isNewCall);
       }
       // BUG-045：`f.call(null, -1)` / `f.apply(null, [-1])` 的**真实**被调者是
       // 接收者 `f`（实参去掉 thisArg / 展开字面量数组）⇒ 与直接调用共用同一
@@ -1070,12 +1335,6 @@ function indirectCallOf(
     // 而不是不登记——不登记会让外层绑定泄漏进来。`const` 且值静态可判才登记
     // 真值；其余（含 `let`/`var`，可被重绑）一律 unknown。
     const sid = chain[0] ?? "";
-    let bucket = localBindings.get(sid);
-    if (!bucket) {
-      bucket = new Map<string, Abs>();
-      localBindings.set(sid, bucket);
-    }
-    const ownBucket = bucket;
     // BUG-203：安装语句先于后续调用点可见（顺序走查 = 语句顺序）
     if (obj.type === "ExpressionStatement") {
       applyDefinePropertyStatement(
@@ -1086,12 +1345,17 @@ function indirectCallOf(
     if (obj.type === "VariableDeclaration") {
       const probe = scopedCtx(chain);
       const isConst = obj.kind === "const";
+      let bucket = localBindings.get(sid);
+      if (!bucket) {
+        bucket = new Map<string, Abs>();
+        localBindings.set(sid, bucket);
+      }
       for (const d of (obj.declarations as Array<Record<string, unknown>> | undefined) ?? []) {
         const id = d.id as Record<string, unknown> | undefined;
         const init = d.init as Record<string, unknown> | null | undefined;
         const abs =
           isConst && init ? parseCallArgs(probe, [init]).absArgs[0] : undefined;
-        registerPatternBindings(id, abs, ownBucket);
+        registerPatternBindings(id, abs, bucket);
       }
     }
     const childChain = scopeChainChild(chain, obj);
@@ -1102,14 +1366,38 @@ function indirectCallOf(
       // ⇒ 桶只增不弹 ⇒ `try{}catch(LIMIT){}` 之后同作用域的 `f(LIMIT)` 读到
       // 的是 catch 形参的「无信息」而不是外层 `const LIMIT = -1`：本 PR 自己
       // 要修的「遮蔽读错绑定」在反方向复现（真违例被判绿）。
-      const target = childBucket(childChain);
-      for (const n of declaredNamesOf(obj)) target.set(n, absUnknown());
+      const declared = declaredNamesOf(obj);
+      if (declared.length > 0) {
+        const target = childBucket(childChain);
+        for (const n of declared) target.set(n, absUnknown());
+      }
     }
-    for (const key of Object.keys(obj)) {
-      if (key === "loc" || key === "start" || key === "end") continue;
+    const childKeys: readonly string[] =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[obj.type] ??
+      Object.keys(obj);
+    for (let i = 0; i < childKeys.length; i++) {
+      const key = childKeys[i]!;
+      if (
+        key === "loc" ||
+        key === "start" ||
+        key === "end" ||
+        key === "extra" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments" ||
+        key === "comments"
+      ) continue;
       const val = obj[key];
-      if (Array.isArray(val)) val.forEach((x) => visit(x, childChain));
-      else if (val && typeof val === "object") visit(val, childChain);
+      if (Array.isArray(val)) {
+        for (let j = 0; j < val.length; j++) {
+          const x = val[j];
+          if (x && typeof x === "object" && typeof (x as { type?: unknown }).type === "string") {
+            visit(x, childChain);
+          }
+        }
+      } else if (val && typeof val === "object" && typeof (val as { type?: unknown }).type === "string") {
+        visit(val, childChain);
+      }
     }
   };
   visit(file);

@@ -34,7 +34,19 @@ export {
 // 必须能从 `@nudojs/core/exec` 具名导入——否则 transpileSource 产物作为
 // 真实 ESM 装载时缺符号。runtime.ts facade 刻意不含它（facade 只再导出
 // 既有公开面），此处直接给具名导出，不进 other subpath。
-export { $asyncGen } from "./runtime/async.ts";
+export { $asyncGen, $genYield } from "./runtime/async.ts";
+
+// Phase 2 lazy COW snapshot for loop/generator snapshot capture.
+export { $snap, $snapFreeze, $forkArmSnap, $forkBaseline, $forkArmInit } from "./runtime/heap-transaction.ts";
+
+// Phase 4 cell prototype (experimental; gated by TranspileOptions.cellPrototype / NUDO_CELL_PROTOTYPE=1).
+export {
+  $cellNew,
+  $cellGet,
+  $cellSet,
+  $cellPostUpdateAdd,
+  $cellPostUpdateSub,
+} from "./runtime/cell.ts";
 
 export {
   type TranspileOptions, foldRequireSpecArg, foldStaticStringExpr,

@@ -17,6 +17,7 @@ import { protoBrandForSpec } from "../../builtins/ctor.ts";
 import { $set } from "../runtime/containers/guarded-entry.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
 import { $lit, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { withNewTargetReset, throwStrictWrite, undef } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 import { getFnImpl } from "../../abs-fn.ts";
@@ -262,6 +263,7 @@ export function $getSuper(thisVal: Abs, childName: string, key: Abs): Abs {
  *  子类自有同名访问器不拦截 super 写（查找从父类起）——绕过 $set 的
  *  访问器派发直写接收者槽（brand 内层 in-place，引用语义）。 */
 export function $setSuper(thisVal: Abs, childName: string, key: Abs, value: Abs): Abs {
+  value = asAbsVal(value);
   const k = propertyKeyOf(key);
   if (k === undefined) {
     // 抽象键：链上 setter 不可判定 → 计算键写（sound 过近似，不假精确）
@@ -290,6 +292,7 @@ export function $setSuper(thisVal: Abs, childName: string, key: Abs, value: Abs)
           throwStrictWrite();
         }
         if (getPropFlags(thisVal)?.get(k)?.writable === false) throwStrictWrite();
+        noteHeapWrite(thisVal);
         setSlot(inner.slots, k, { value: asAbsVal(value) });
         clearStaleTermPred(thisVal);
         return thisVal;
@@ -401,6 +404,7 @@ export function $getSuperObj(thisVal: Abs, key: Abs): Abs {
  *  （运行时侧表）上找访问器 setter（以接收者调用）；getter-only →
  *  strict TypeError；数据槽/缺槽 → 原生折接收者自有写（$set）。 */
 export function $setSuperObj(thisVal: Abs, key: Abs, value: Abs): Abs {
+  value = asAbsVal(value);
   const k = propertyKeyOf(key);
   if (k === undefined) return $setKey(thisVal, key, value);
   let cur = superProtoOf(thisVal);
@@ -445,6 +449,7 @@ export function $staticSuperInvoke(
  *  缺槽 → 原生折接收者自有数据属性（OrdinarySetWithOwnDescriptor：
  *  CreateDataProperty on this = 调用类值，父类槽不动）。 */
 export function $setSuperStatic(thisVal: Abs, childName: string, key: Abs, value: Abs): Abs {
+  value = asAbsVal(value);
   const k = propertyKeyOf(key);
   if (k === undefined) {
     // 抽象键：链上 setter 不可判定 → 接收者计算键写（sound 过近似）

@@ -3,6 +3,7 @@ import {
   runTranspiled,
   setEvalCallCollector,
   formatShape,
+  litValue,
   type Abs,
 } from "../index.ts";
 
@@ -76,5 +77,57 @@ describe("D1 value-flow residuals", () => {
     const miss = recs.find((r) => r.fnName === "miss");
     expect(opt && formatShape(opt.result)).toBe("1");
     expect(miss && formatShape(miss.result)).toBe("undefined");
+  });
+
+  it("nested arg snapshot stays at call-entry state after callee and caller mutations", () => {
+    const recs = runCollect(
+      `function take(o) {
+  const before = o.inner.n;
+  o.inner.n = 99;
+  return before;
+}
+export function caller() {
+  const o = { inner: { n: 1 } };
+  const r = take(o);
+  o.inner.n = 2;
+  o.extra = true;
+  return o.inner.n + r;
+}
+caller();
+`,
+    );
+    const hit = recs.find((r) => r.fnName === "take");
+    expect(hit).toBeDefined();
+    expect(formatShape(hit!.result)).toBe("1");
+    // 调用方可见变异照常生效（2 + 1 = 3）
+    const caller = recs.find((r) => r.fnName === "caller");
+    expect(caller).toBeDefined();
+    expect(formatShape(caller!.result)).toBe("3");
+    const arg = hit!.args[0]!;
+    expect(arg.shape.k).toBe("obj");
+    const argSlots = (arg.shape as { slots: Record<string, { value: Abs }> }).slots;
+    expect(argSlots.extra).toBeUndefined();
+    const inner = argSlots.inner?.value;
+    expect(inner?.shape.k).toBe("obj");
+    const innerSlots = (inner!.shape as { slots: Record<string, { value: Abs }> }).slots;
+    expect(litValue(innerSlots.n!.value)).toEqual({ ok: true, value: 1 });
+  });
+
+  it("elides namespace-projection call records without dropping user call records", () => {
+    const recs = runCollect(
+      `export function readProp(o) {
+  const getDesc = Object.getOwnPropertyDescriptor;
+  const d = getDesc(o, "x");
+  return d ? d.value : 0;
+}
+readProp({ x: 7 });
+`,
+    );
+    // 用户函数记录仍在（实参快照可用）
+    const user = recs.find((r) => r.fnName === "readProp");
+    expect(user).toBeDefined();
+    expect(formatShape(user!.result)).toBe("7");
+    // 命名空间内建投影（Object.getOwnPropertyDescriptor）不产生记录/深拷贝
+    expect(recs.some((r) => r.fnName === "getDesc")).toBe(false);
   });
 });

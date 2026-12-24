@@ -51,8 +51,7 @@ import {
   isNudoConstraint,
   instantiateConstraint,
   andC,
-  collectBinders,
-  collectUnboundRefs,
+  analyzeConstraintBinders,
   CONSTRAINT_BUILDERS,
 } from "./constraint.ts";
 // JS 绑定名文法（Unicode 合法，如 `小数` / `$x`）——Bug 350：三条源码指令
@@ -60,6 +59,7 @@ import {
 // 把同一个中文名当一等公民 ⇒ 跨面自相矛盾。codegen-escape 是 leaf，无环。
 import { isJsBindingIdent } from "./format/codegen-escape.ts";
 import { DIAG } from "./diagnostics/diag-codes.ts";
+import { evalFastSidecar } from "./contract/sidecar-fast.ts";
 
 /** `/// @nudo:import { delay, percent } from "./delay.nudo.js"` */
 export type NamedImport = { names: string[]; spec: string };
@@ -280,7 +280,7 @@ const sidecarInjects: Record<string, unknown> = {
 };
 
 function isSidecarSpec(spec: string): boolean {
-  return spec.endsWith(".nudo.js") || spec.endsWith(".nudo.ts");
+  return spec.endsWith(".nudo.js") || spec.endsWith(".nudo.mjs") || spec.endsWith(".nudo.ts");
 }
 
 /** import 绑定：named（含 alias）/ namespace / default（侧车无默认导出概念） */
@@ -818,6 +818,40 @@ function registerSidecarParamTexts(
   }
 }
 
+const MAX_SIDECAR_FACTORY_CACHE = 128;
+const MAX_SIDECAR_FACTORY_BODY = 256 * 1024;
+const sidecarFactoryCache = new Map<
+  string,
+  (injects: unknown, deps: unknown) => Record<string, unknown>
+>();
+
+function compiledSidecarFactory(
+  body: string,
+): (injects: unknown, deps: unknown) => Record<string, unknown> {
+  if (body.length > MAX_SIDECAR_FACTORY_BODY) {
+    return new Function("__nudoInjects", "__nudoDeps", body) as (
+      injects: unknown,
+      deps: unknown,
+    ) => Record<string, unknown>;
+  }
+  const hit = sidecarFactoryCache.get(body);
+  if (hit !== undefined) {
+    sidecarFactoryCache.delete(body);
+    sidecarFactoryCache.set(body, hit);
+    return hit;
+  }
+  const fn = new Function("__nudoInjects", "__nudoDeps", body) as (
+    injects: unknown,
+    deps: unknown,
+  ) => Record<string, unknown>;
+  if (sidecarFactoryCache.size >= MAX_SIDECAR_FACTORY_CACHE) {
+    const oldest = sidecarFactoryCache.keys().next().value;
+    if (oldest !== undefined) sidecarFactoryCache.delete(oldest);
+  }
+  sidecarFactoryCache.set(body, fn);
+  return fn;
+}
+
 /**
  * 执行侧车模块（真实 JS + 注入构建器，不编译内部 IR）：
  * - `@nudojs/core` / 裸包名 → 注入 sidecarInjects（alias/namespace 走
@@ -847,6 +881,16 @@ function execSidecar(
   clashes: SidecarClash[];
 } {
   const fromFile = opts?.fromFile;
+  // Common contract-only sidecars can be evaluated directly against the
+  // injected builder table, skipping Babel reparse/rewrite and `new Function`.
+  // Anything outside the strict fast grammar falls through unchanged.
+  const fast = evalFastSidecar(src, sidecarInjects);
+  if (fast !== undefined) {
+    if (fromFile !== undefined && fast.bindingInfos.size > 0) {
+      registerSidecarParamTexts(fromFile, hashSource(src), fast.bindingInfos);
+    }
+    return { exports: fast.exports, bindingInfos: fast.bindingInfos, clashes: [] };
+  }
   const { code, exportPairs, imports, bindingInfos, declaredNames } = rewriteSidecarSource(
     src,
     fromFile,
@@ -879,13 +923,16 @@ function execSidecar(
       // 裸包名 / @nudojs/core：注入
       for (const n of imp.names) {
         if (n.ns) {
-          // namespace import 绑成整个 inject 表会静默把 fs/path 等本地名
-          // 变成构建器袋——显式诊断，不再静默错绑
-          diags.push({
-            code: DIAG.contractLoad,
-            message: `sidecar namespace import '${n.local}' from '${imp.spec}' is not supported (import named builders only)`,
-            file: fromFile,
-          });
+          // `@nudojs/core` 的 namespace 就是纯构建器表，允许（包契约信任模式
+          // 与受限运行时都支持）；其它裸包名的 namespace 仍 heap 到同一
+          // 注入袋会误导（fs/path 变构建器），显式诊断不静默错绑。
+          if (imp.spec !== "@nudojs/core") {
+            diags.push({
+              code: DIAG.contractLoad,
+              message: `sidecar namespace import '${n.local}' from '${imp.spec}' is not supported (import named builders only)`,
+              file: fromFile,
+            });
+          }
           prologue.push(`var ${n.local} = __nudoInjects;`);
           explicitlyBound.add(n.local);
           importBound.set(n.local, imp.spec);
@@ -941,7 +988,7 @@ function execSidecar(
       continue;
     }
     const canonical = resolveDepPath(fromFile, imp.spec);
-    if (isNodeModulesPath(canonical)) {
+    if (isNodeModulesPath(canonical) && opts?.allowNodeModulesImports !== true) {
       diags.push({
         code: DIAG.contractLoad,
         message: `sidecar import '${imp.spec}' resolves into node_modules (${canonical}); ambient sidecar loading never crosses node_modules`,
@@ -979,7 +1026,11 @@ function execSidecar(
     try {
       depOut = execSidecar(
         depSrc,
-        { loadModule: load, fromFile: canonical },
+        {
+          loadModule: load,
+          fromFile: canonical,
+          ...(opts?.allowNodeModulesImports === true ? { allowNodeModulesImports: true } : {}),
+        },
         [...chain, canonical],
         preloaded,
         diags,
@@ -1079,7 +1130,7 @@ function execSidecar(
   ]
     .filter((part) => part !== "")
     .join("\n");
-  const fn = new Function("__nudoInjects", "__nudoDeps", body);
+  const fn = compiledSidecarFactory(body);
   const result = fn(sidecarInjects, deps) as Record<string, unknown>;
   // 绑定信息登记：成功求值后按侧车 canonical 路径 + 内容
   // hash 入库（失败不登记；resetNudoModuleExecCache 同口径清除）。
@@ -1104,6 +1155,12 @@ export type RefineResolveOpts = {
   loadModule?: (spec: string, fromFile: string) => string | undefined;
   /** 侧车自身的路径（相对 spec 解析基准 + 环检测链起点） */
   fromFile?: string;
+  /**
+   * 显式信任的依赖包契约（consumer `nudo.packageContractTrust` opt-in）：
+   * 仅 host 对已信任包设置，允许相对 `.nudo.js` import 穿过 node_modules。
+   * 默认 false（ambient 侧车永不过界）。
+   */
+  allowNodeModulesImports?: boolean;
 };
 
 /** *.nudo.js 构建器执行结果（LRU）。键 = 依赖闭包内容指纹；无 loadModule 退化为 src。
@@ -1128,7 +1185,7 @@ const nudoModuleExecCache = new Map<
  *  失败前已产生的装载诊断一并缓存 ⇒ 命中时重发（否则失败轮的诊断只在
  *  第一次 exec 时可见）。 */
 const nudoModuleFailCache = new Map<string, { error: unknown; diags: SidecarLoadDiag[] }>();
-const MAX_NUDO_MODULE_EXEC = 64;
+const MAX_NUDO_MODULE_EXEC = 256;
 /** 防病态侧车依赖图；截断时指纹不可信 → 本次不读写缓存 */
 const MAX_SIDECAR_CLOSURE = 64;
 
@@ -1142,6 +1199,9 @@ function sidecarDepClosure(
   loadModule: (spec: string, fromFile: string) => string | undefined,
   out: Map<string, string | undefined>,
 ): { truncated: boolean } {
+  // No `.nudo.` substring anywhere means no relative sidecar dependency can be
+  // named (all entries end in .nudo.js/.mjs/.ts); skip the AST walk entirely.
+  if (!src.includes(".nudo.")) return { truncated: false };
   let ast: ReturnType<typeof parseSource>;
   try {
     ast = parseSource(src);
@@ -1186,11 +1246,12 @@ function execNudoModuleCached(src: string, opts: RefineResolveOpts): Record<stri
         .map(([p, s]) => `${p}=${s === undefined ? "miss" : hashSource(s)}`)
         .sort()
         .join(",");
-      key = `${hashSource(src)}|${depPart}`;
+      const trustMode = opts.allowNodeModulesImports === true ? "|nm1" : "";
+      key = `${hashSource(src)}|${depPart}${trustMode}`;
       preloaded = deps;
     }
   } else {
-    key = src; // 无 loader：单文件内容键（旧行为）
+    key = opts.allowNodeModulesImports === true ? `${src}|nm1` : src; // 无 loader：单文件内容键（旧行为）
   }
 
   if (key !== undefined) {
@@ -1256,6 +1317,7 @@ export function resetNudoModuleExecCache(): void {
   nudoModuleExecCache.clear();
   nudoModuleFailCache.clear();
   sidecarParamTextsRegistry.clear();
+  sidecarFactoryCache.clear();
 }
 
 /**
@@ -1272,7 +1334,7 @@ const sidecarParamTextsRegistry = new Map<
   Map<string, Map<string, SidecarBindingInfo>>
 >();
 /** 路径数上限：超出逐出最旧路径（与 nudoModuleExecCache 同口径） */
-const MAX_SIDECAR_PARAM_TEXTS_PATHS = 64;
+const MAX_SIDECAR_PARAM_TEXTS_PATHS = 256;
 /** 单路径内容版本上限：超出逐出最旧版本（长会话反复编辑侧车） */
 const MAX_SIDECAR_PARAM_TEXTS_VERSIONS = 32;
 
@@ -1503,6 +1565,7 @@ export function contractSegmentLocs(
   source: string,
   fnName: string,
 ): Array<{ segment: string; loc?: DirectiveLoc }> {
+  if (!source.includes("@nudo:contract")) return [];
   const scope = fnDirectiveScopeOf(source, fnName);
   if (!scope) return [];
   return scanContractSegments(scope.commentLines).map((segment) => ({
@@ -1631,6 +1694,7 @@ function parseRelationalSeg(
 export function extractAssumeSegs(source: string, fnName: string): AssumeSeg[] {
   // 快路径：整文件无 @nudo:assume 时免 parse 全文（与 extractRefinesFromSource 同口径）
   // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:assume")) return [];
   if (!stripStringsKeepComments(source).includes("@nudo:assume")) return [];
   const scope = fnDirectiveScopeOf(source, fnName);
   const out: AssumeSeg[] = [];
@@ -1757,6 +1821,7 @@ function parseInvariantSeg(seg: string): {
 export function extractInvariantSegs(source: string, fnName: string): InvariantSeg[] {
   // 快路径：整文件无 @nudo:invariant 时免 regex 扫全文（与 extractAssumeSegs 同口径）
   // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:invariant")) return [];
   if (!stripStringsKeepComments(source).includes("@nudo:invariant")) return [];
   const out: InvariantSeg[] = [];
   const scope = fnDirectiveScopeOf(source, fnName);
@@ -1848,6 +1913,7 @@ export function extractRefinesFromSource(
 ): RefineEntry[] {
   // 快路径：整文件无 @nudo:contract 时免 regex 扫全文（after-edit 批量 check）
   // 指令住注释——字符串里的同形文本不算
+  if (!source.includes("@nudo:contract")) return [];
   if (!stripStringsKeepComments(source).includes("@nudo:contract")) return [];
   const constraints = collectConstraints(source, opts);
   const scope = fnDirectiveScopeOf(source, fnName);
@@ -1906,14 +1972,20 @@ export function extractRefinesFromSource(
         });
         continue;
       }
-      // ABS-01 fail-closed：ref 找不到同树 bind ⇒ 诊断并跳过该段（不得 any()）
-      const unbound = collectUnboundRefs(c);
-      if (unbound.length > 0) {
+      // ABS-01/P1.2.3 fail-closed：ref 未绑定 / 环 / 缺字段 / bind 冲突 / union
+      // 分支歧义 ⇒ 诊断并跳过该段（不得 any()）
+      const binderAnalysis = analyzeConstraintBinders(c);
+      if (binderAnalysis.unbound.length > 0 || binderAnalysis.issues.length > 0) {
+        const parts: string[] = [];
+        if (binderAnalysis.unbound.length > 0) {
+          parts.push(
+            `has ref(${binderAnalysis.unbound.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree`,
+          );
+        }
+        for (const issue of binderAnalysis.issues) parts.push(issue);
         collectDiag({
           code: DIAG.contractLoad,
-          message: `Constraint '${cName!}' has ref(${unbound
-            .map((n) => JSON.stringify(n))
-            .join(", ")}) without a matching bind(...) in the same constraint tree`,
+          message: `Constraint '${cName!}' ${parts.join("; ")}`,
           ...pos,
         });
         continue;
@@ -2001,7 +2073,13 @@ function conjoinReturnContracts(
 
 /** 非标量形态（shape / array / union / fn）：Phase 1 的 and() 合不了 */
 function isNonScalarConstraint(c: NudoConstraint): boolean {
-  return c.fields !== undefined || c.element !== undefined || c.members !== undefined || c.fn !== undefined;
+  return (
+    c.fields !== undefined ||
+    c.index !== undefined ||
+    c.element !== undefined ||
+    c.members !== undefined ||
+    c.fn !== undefined
+  );
 }
 
 /**
@@ -2016,6 +2094,7 @@ export function extractRefineReturnFromSource(
   fnName: string,
   opts: RefineResolveOpts = {},
 ): { name: string; constraint: NudoConstraint } | undefined {
+  if (!source.includes("@nudo:contract")) return undefined;
   if (!stripStringsKeepComments(source).includes("@nudo:contract")) return undefined;
   const constraints = collectConstraints(source, opts);
   const hits: Array<{ name: string; constraint: NudoConstraint }> = [];
@@ -2079,13 +2158,23 @@ export function extractRefineReturnFromSource(
       // fn 形态模板没有 returns 声明 ⇒ 没有返回义务（不进返回槽）
       if (obligation === undefined) continue;
       // fn() 模板的 binder 作用域 = 整条模板（形参树里的 bind 对返回树可见）
-      const unbound = collectUnboundRefs(obligation, collectBinders(c));
-      if (unbound.length > 0) {
+      const fullAnalysis = analyzeConstraintBinders(c);
+      const obligationAnalysis = analyzeConstraintBinders(obligation, fullAnalysis.binders);
+      const unbound = obligationAnalysis.unbound;
+      const issues = [
+        ...new Set([...fullAnalysis.issues, ...obligationAnalysis.issues]),
+      ];
+      if (unbound.length > 0 || issues.length > 0) {
+        const parts: string[] = [];
+        if (unbound.length > 0) {
+          parts.push(
+            `has ref(${unbound.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree (bind it in the return constraint)`,
+          );
+        }
+        for (const issue of issues) parts.push(issue);
         collectDiag({
           code: DIAG.contractLoad,
-          message: `Constraint '${cName}' has ref(${unbound
-            .map((n) => JSON.stringify(n))
-            .join(", ")}) without a matching bind(...) in the same constraint tree (bind it in the return constraint)`,
+          message: `Constraint '${cName}' ${parts.join("; ")}`,
         });
         continue;
       }
@@ -2116,6 +2205,7 @@ export function extractDeclaredThrows(
   source: string,
   fnName: string,
 ): string[] | "*" | undefined {
+  if (!source.includes("@nudo") && !source.includes("!! throws")) return undefined;
   const directiveSrc = stripStringsKeepComments(source);
   if (!directiveSrc.includes("@nudo:throws") && !directiveSrc.includes("!! throws")) {
     return undefined;
@@ -2163,6 +2253,7 @@ export function extractFnBudget(
   source: string,
   fnName: string,
 ): { forks?: number; calls?: number; depth?: number } | undefined {
+  if (!source.includes("@nudo:budget")) return undefined;
   const directiveSrc = stripStringsKeepComments(source);
   if (!directiveSrc.includes("@nudo:budget")) return undefined;
   const lines = fnDirectiveCommentLines(source, fnName);

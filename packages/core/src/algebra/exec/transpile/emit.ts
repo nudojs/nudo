@@ -187,7 +187,23 @@ export function emitDestructure(
   // 绑定微模式单一实现（七处共用）：赋值解构（kw 为空）写 const 绑定 →
   // TypeError；声明解构走 kw（let/const）。rest 目标只剩名串（非
   // Identifier rest 已在收集期分流）走 bindIdent。
-  const bindIdent = (name: string, valueSrc: string): void => {
+  // Phase 4 cell 原型：带 `__nudoCellBind` 标记的目标由 cell 化预处理器设置，
+  // 声明位发 `const cell = $cellNew(v)`，赋值/var 声明位发 `$cellSet(cell, v)`；
+  // 在解构逐项求值的**原位置**落盘，保持求值顺序与默认值语义。
+  const bindIdent = (name: string, valueSrc: string, node?: Node): void => {
+    const marker =
+      node === undefined
+        ? undefined
+        : (node as unknown as { __nudoCellBind?: { cell: string; mode: "decl" | "set" } })
+            .__nudoCellBind;
+    if (marker !== undefined) {
+      if (marker.mode === "decl") {
+        out.push(`${pad}const ${marker.cell} = $cellNew(${valueSrc});`);
+      } else {
+        out.push(`${pad}$cellSet(${marker.cell}, ${valueSrc});`);
+      }
+      return;
+    }
     if (kw === "" && isConstAssignTarget(name, opts)) {
       out.push(`${pad}$throwConstAssign();`);
       return;
@@ -199,7 +215,7 @@ export function emitDestructure(
   // 接值再递归解构。Object/Array 两臂各目标位共用。
   const bindTarget = (left: Node, valueSrc: string): void => {
     if (left.type === "Identifier") {
-      bindIdent((left as unknown as { name: string }).name, valueSrc);
+      bindIdent((left as unknown as { name: string }).name, valueSrc, left);
       return;
     }
     if (left.type === "MemberExpression") {
@@ -219,13 +235,16 @@ export function emitDestructure(
     /** Bug 160：动态计算键的临时绑定名（rest 排除集用——原生按**求值后的键**排除） */
     const computedKeyNames: string[] = [];
     let restName: string | undefined;
-    let restMember: Node | undefined;
+    let restTarget: Node | undefined;
     for (const prop of pattern.properties) {
       if (prop.type === "RestElement") {
-        if (prop.argument.type === "Identifier") restName = prop.argument.name;
+        if (prop.argument.type === "Identifier") {
+          restName = prop.argument.name;
+          restTarget = prop.argument as Node;
+        }
         // ({ a, ...o.x } = src)：赋值位 rest 成员目标（键集收齐后写回）
         else if (prop.argument.type === "MemberExpression") {
-          restMember = prop.argument as Node;
+          restTarget = prop.argument as Node;
         }
         continue;
       }
@@ -293,10 +312,10 @@ export function emitDestructure(
     const dropList = [...namedKeys.map((k) => JSON.stringify(k)), ...computedKeyNames];
     const restSrc = `$objRest(${fromSrc}, [${dropList.join(", ")}])`;
     if (restName) {
-      bindIdent(restName, restSrc);
-    } else if (restMember) {
+      bindIdent(restName, restSrc, restTarget);
+    } else if (restTarget !== undefined && restTarget.type === "MemberExpression") {
       // rest 成员目标写回（namedKeys 须循环收齐后再算 $objRest）
-      bindTarget(restMember, restSrc);
+      bindTarget(restTarget, restSrc);
     }
     return;
   }
@@ -327,12 +346,14 @@ export function emitDestructure(
     const readRest = (i: number): string =>
       `${uiReader} ? ${uiReader}.rest(${i}) : $arrRest(${fromSrc}, ${i})`;
     let restName: string | undefined;
+    let restTarget: Node | undefined;
     let restAt = 0;
     pattern.elements.forEach((el, i) => {
       if (!el) return;
       if (el.type === "RestElement") {
         if (el.argument.type === "Identifier") {
           restName = el.argument.name;
+          restTarget = el.argument as Node;
           restAt = i;
           return;
         }
@@ -381,7 +402,7 @@ export function emitDestructure(
       bindTarget(el as Node, readAt(i));
     });
     if (restName) {
-      bindIdent(restName, readRest(restAt));
+      bindIdent(restName, readRest(restAt), restTarget);
     }
   }
 }
@@ -766,13 +787,15 @@ export function forkArmThunk(
   const t = forkTmpNames(specs, opts);
   const armSlots = arm === 0 ? t.arm1 : t.arm2;
   const sets = arm === 0 ? t.arm1Set : t.arm2Set;
-  // 同一次恢复共用身份图 memo：别名绑定必须落到同一个副本，自引用容器
-  // 也不能在恢复期栈溢出。
+  // Phase 2：基线/恢复改为浅引用——共享堆写由 heap transaction 基线/回滚/
+  // 合并隔离（进入 $fork 后才 beginHeapFork，引用指向的目标在事务内被恢复）。
+  // 臂尾槽位在共享写时取浅视图（共享 memo 保持别名身份），避免兄弟臂
+  // 就地合并把「本臂终态」和未写臂基线混进绑定 join。
   const memo = internalTmpName("__fkArmMemo", opts);
   return [
     `() => {`,
     `  const ${memo} = new WeakMap();`,
-    ...slots.map((s, i) => `  ${s.write(`$copy(${t.snap[i]}, ${memo})`)};`),
+    ...slots.map((s, i) => `  ${s.write(`$forkArmInit(${t.snap[i]}, ${memo})`)};`),
     `  let ${t.cont} = true;`,
     `  try {`,
     ...bodyLines.map((l) => `    ${l}`),
@@ -781,7 +804,7 @@ export function forkArmThunk(
     `    throw e;`,
     `  } finally {`,
     `    if (${t.cont}) {`,
-    ...slots.map((s, i) => `      ${armSlots[i]} = ${s.read};`),
+    ...slots.map((s, i) => `      ${armSlots[i]} = $forkArmSnap(${s.read}, ${t.snap[i]});`),
     ...slots.map((_s, i) => `      ${sets[i]} = true;`),
     `    }`,
     `  }`,
@@ -818,12 +841,13 @@ export function forkArmThunkExpr(
   const t = forkTmpNames(specs, opts);
   const armSlots = arm === 0 ? t.arm1 : t.arm2;
   const sets = arm === 0 ? t.arm1Set : t.arm2Set;
-  // 同 forkArmThunk：一次恢复一组绑定，共享身份图 memo。
+  // Phase 2：同 forkArmThunk——浅引用恢复，隔离交给 heap transaction；
+  // 臂尾槽位取浅视图（共享 memo 保持别名身份）。
   const memo = internalTmpName("__fkArmMemo", opts);
   return [
     `() => {`,
     `${padIn}const ${memo} = new WeakMap();`,
-    ...slots.map((s, i) => `${padIn}${s.write(`$copy(${t.snap[i]}, ${memo})`)};`),
+    ...slots.map((s, i) => `${padIn}${s.write(`$forkArmInit(${t.snap[i]}, ${memo})`)};`),
     `${padIn}let ${t.cont} = true;`,
     `${padIn}try {`,
     `${padIn}  return (${thunkExpr})();`,
@@ -832,7 +856,7 @@ export function forkArmThunkExpr(
     `${padIn}  throw e;`,
     `${padIn}} finally {`,
     `${padIn}  if (${t.cont}) {`,
-    ...slots.map((s, i) => `${padIn}    ${armSlots[i]} = ${s.read};`),
+    ...slots.map((s, i) => `${padIn}    ${armSlots[i]} = $forkArmSnap(${s.read}, ${t.snap[i]});`),
     ...slots.map((_s, i) => `${padIn}    ${sets[i]} = true;`),
     `${padIn}  }`,
     `${padIn}}`,
@@ -840,7 +864,9 @@ export function forkArmThunkExpr(
   ].join("\n");
 }
 
-/** fork 绑定声明：snapshot（深拷贝——容器写已就地化，臂间必须状态隔离）+ 两臂槽位 + ran 标志 */
+/** fork 绑定声明：浅引用基线 + 两臂槽位 + ran 标志。
+ * Phase 2：容器/对象就地写由 `$fork` 内的 heap transaction 基线/回滚/合并
+ * 隔离；基线只保存引用（事务在 `$fork` 内开始，臂入口按引用恢复）。 */
 export function forkBindingDecls(
   specs: readonly ForkSlotSpec[],
   pad = "",
@@ -849,12 +875,11 @@ export function forkBindingDecls(
   if (specs.length === 0) return [];
   const slots = forkSlotsOf(specs);
   const t = forkTmpNames(specs, opts);
-  // 同一组快照共享 memo：别名绑定指向同一副本，共享子图不重复深拷贝。
   const memo = internalTmpName("__fkCopyMemo", opts);
   return [
     `${pad}const ${memo} = new WeakMap();`,
     ...slots.flatMap((s, i) => [
-      `${pad}const ${t.snap[i]} = $copy(${s.read}, ${memo});`,
+      `${pad}const ${t.snap[i]} = $forkBaseline(${s.read}, ${memo});`,
       `${pad}let ${t.arm1[i]}; let ${t.arm2[i]};`,
       `${pad}let ${t.arm1Set[i]} = false; let ${t.arm2Set[i]} = false;`,
     ]),
@@ -998,13 +1023,16 @@ export function genFreeWriteWrap(
   const memo = internalTmpName("__gCopyMemo", opts);
   return [
     `${padIn}const ${memo} = new WeakMap();`,
-    ...names.map((n, i) => `${padIn}const ${snap[i]} = $copy(${n}, ${memo});`),
+    ...names.map((n, i) => `${padIn}const ${snap[i]} = $snap(${n}, ${memo});`),
     `${padIn}try {`,
     bodySrc,
     `${padIn}} finally {`,
     // B1 同款：外层绑定是**宿主全局**时（快照不是 Abs）不回写——否则包装 Abs 会
     // 写进 globalThis。局部/模块绑定恒持 Abs ⇒ 快照是 Abs ⇒ 行为不变。
-    ...names.map((n, i) => `${padIn}  ${n} = $rebindable(${JSON.stringify(n)}, ${snap[i]}) ? $join(${snap[i]}, ${n}) : ${n};`),
+    ...names.map(
+      (n, i) =>
+        `${padIn}  ${n} = $rebindable(${JSON.stringify(n)}, ${snap[i]}) ? $join($snapFreeze(${snap[i]}), ${n}) : ${n};`,
+    ),
     `${padIn}}`,
   ].join("\n");
 }
@@ -1026,6 +1054,22 @@ export function genFreeWriteWrap(
  * - sound 守卫在 core 侧（`collectGenBody`）：路径敏感 / 延迟异常 /
  *   `yield*` 委托整帧禁用 ⇒ 严格回退到步骤 1 的 join 过近似。
  */
+/**
+ * A1 步骤 4：宿主生成器真挂起路径的 `$gen` 尾部实参（第 2/3/4 实参）——
+ * `$gen(function* () {…}, async?, hooks?, true)`。名字集为空时仍显式给
+ * async 位与 `undefined` hooks（不能省略第 3 实参后直接把 `true` 当 hooks）。
+ */
+export function genLiveTail(
+  names: readonly string[],
+  opts: TranspileOptions,
+  asyncMode = false,
+): string {
+  if (names.length === 0) {
+    return asyncMode ? ", true, undefined, true" : ", false, undefined, true";
+  }
+  return `${genSuspendTail(names, opts, asyncMode)}, true`;
+}
+
 export function genSuspendTail(
   names: readonly string[],
   opts: TranspileOptions,
@@ -1034,14 +1078,18 @@ export function genSuspendTail(
   if (names.length === 0) return asyncMode ? ", true" : "";
   const memo = internalTmpName("__gSnapMemo", opts);
   const vals = internalTmpName("__gSnapVals", opts);
-  const captures = names.map((n) => `$copy(${n}, ${memo})`).join(", ");
+  const restoreMemo = internalTmpName("__gRestoreMemo", opts);
+  const captures = names.map((n) => `$snap(${n}, ${memo})`).join(", ");
   const restores = names
-    .map((n, i) => `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? ${vals}[${i}] : ${n};`)
+    .map(
+      (n, i) =>
+        `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $copy(${vals}[${i}], ${restoreMemo}) : ${n};`,
+    )
     .join(" ");
   return (
     `, ${asyncMode ? "true" : "false"}, ` +
     `{ capture: () => { const ${memo} = new WeakMap(); return [${captures}]; }, ` +
-    `restore: (${vals}) => { ${restores} } }`
+    `restore: (${vals}) => { const ${restoreMemo} = new WeakMap(); ${restores} } }`
   );
 }
 

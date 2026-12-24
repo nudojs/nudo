@@ -34,6 +34,7 @@ import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
 import { isNullishLit } from "./error-family.ts";
 import { noteBoxedCtorArg } from "./boxed.ts";
 import { markDomainShared } from "../../len-sharing.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 
 /** URL brand：解析成功携带宿主精确组件槽（Bug 29 补 7 组件——hostname/
  *  pathname/search/hash/port/username/password，与 href/origin/protocol 同口径）。
@@ -99,6 +100,7 @@ export function recomputeUrlAfterComponentSet(url: Abs, key: string, value: Abs)
   if (!(URL_COMPONENT_KEYS as readonly string[]).includes(key)) return;
   const inner = url.shape.shape;
   if (inner.shape.k !== "obj") return;
+  noteHeapWrite(url);
   const slots = (inner.shape as { slots: Record<string, { value: Abs }> }).slots;
   const href = getSlot(slots, "href")?.value;
   const hrefR = href ? litValue(href) : undefined;
@@ -443,6 +445,7 @@ function urlSearchParamsForgetEntries(a: Abs): void {
   if (a.shape.k !== "brand" || a.shape.name !== "URLSearchParams") return;
   const inner = a.shape.shape;
   if (inner.shape.k !== "obj") return;
+  noteHeapWrite(a);
   delete (inner.shape as { slots: Record<string, unknown> }).slots[URL_SEARCH_PARAMS_ENTRIES_SLOT];
 }
 
@@ -451,6 +454,7 @@ function urlSearchParamsSetEntries(a: Abs, entries: UrlSearchParamsEntry[]): voi
   if (a.shape.k !== "brand" || a.shape.name !== "URLSearchParams") return;
   const inner = a.shape.shape;
   if (inner.shape.k !== "obj") return;
+  noteHeapWrite(a);
   setSlot(
     (inner.shape as { slots: Record<string, { value: Abs }> }).slots,
     URL_SEARCH_PARAMS_ENTRIES_SLOT,

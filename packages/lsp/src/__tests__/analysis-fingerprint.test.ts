@@ -34,6 +34,17 @@ describe("getCachedOrAnalyze (B2)", () => {
     expect(ent?.sourceHash).toBeTruthy();
   });
 
+  it("reanalyzes when source changes without a version bump (disk/workspace pulls)", () => {
+    const a = getCachedOrAnalyze("/t/a.js", SRC, 1);
+    const beforeHash = analysisCache.get("/t/a.js")?.sourceHash;
+    const changed = SRC.replace("x * 2", "x * 3");
+    const b = getCachedOrAnalyze("/t/a.js", changed, 1);
+    const afterHash = analysisCache.get("/t/a.js")?.sourceHash;
+    expect(b).not.toBe(a);
+    expect(afterHash).toBeTruthy();
+    expect(afterHash).not.toBe(beforeHash);
+  });
+
   it("reanalyzes when activeCases change without a version bump (B2)", () => {
     const a = getCachedOrAnalyze("/t/a.js", SRC, 1, new Map([["double", 0]]));
     const b = getCachedOrAnalyze("/t/a.js", SRC, 1, new Map([["double", 1]]));

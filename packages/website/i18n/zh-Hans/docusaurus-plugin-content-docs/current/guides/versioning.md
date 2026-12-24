@@ -49,7 +49,7 @@ patch 修健全性（结果可能变得*更正确*）；minor 增 API / 诊断�
 规则：
 
 - **手写 `@nudojs/env` wins** 覆盖 harvest / 自动 harvest 在相同模块键或导出名上的结果。分析经 `@nudojs/service` 的 `mergeHarvestUnderEnv` 注入；harvest 只补缺失槽。改变该优先级对 service 分析结果是破坏性变更。
-- 覆盖报告（`pnpm run coverage:env` → `docs/reports/env-coverage-baseline.*`）是**可选 release-notes 内容**，不是 soundness 门禁。优先看 **leaf-clean**，不要只看 resolved 比例。
+- 覆盖报告（`pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.*`）是**可选 release-notes 内容**，不是 soundness 门禁。优先看 **leaf-clean**，不要只看 resolved 比例。
 - 生产路径上的裸 import harvest 经 `abs-modules-graph` / `harvest-to-abs`（`bareSpecToAbsModules`）注入。`autoHarvestModules` 是程序化 harvest 库 helper，不是第二条分析注入路径。
 
 ## 常见破坏面

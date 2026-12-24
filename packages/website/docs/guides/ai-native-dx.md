@@ -5,7 +5,7 @@ description: AI-native DX — why agents close red→green with less noise on Nu
 
 # AI-native DX
 
-**You'll leave with:** how Nudo is built for **agent repair loops** — not only human IDEs — and how to measure that objectively (tokens · rounds · bugs).
+**You'll leave with:** how Nudo is built for **agent repair loops** — not only human IDEs — and how to measure that objectively (detection · controls · silent green · payload tokens).
 
 Nudge for agents: **do not trust declarations. Run `nudo check --json`. The `actual` field is a value; `actions[]` is the next step.**
 
@@ -58,30 +58,86 @@ Entry params print as any; unknown = inference failed.
 |--------|------------|----------------|
 | **detectRate** | Bug is red at the gate | Did the agent even see it? |
 | **silentGreen** | Gate exits 0 while the bug remains | TypeScript failure mode |
-| **wrongFixGreen** | Gate stays green after the *typical wrong* fix | Cheatable gate |
-| **diagTokens** | ≈ tokens of the first red payload (**only when detected**) | Read cost once the gate speaks |
-| **rounds** | Gate runs on the **documented** fix path | Iteration tax |
+| **wrongBehaviorRedRate** | Plausible wrong implementation (no contract/type weakening) stays red | Does the gate catch wrong behavior, not only labels? |
+| **fixedGreenRate / cleanGreenRate** | Correct fix and a different clean implementation both pass; clean red = falsePositive | Controls must stay green |
+| **escapeHatchGreenRate** | Gate goes green after explicit contract/type weakening (assertion, optional, `@nudo:throws`) | Cheatable gate — policy metric, not detection |
+| **avgDiagTokensWhenDetected** | ≈ tokens of the first red payload (only when detected) | Read cost once the gate speaks |
 
-Paired harness (same bug in JS+Nudo vs TS+tsc) — `pnpm run agent-dx`:
+Test fixtures are paired: same logical bug and same wrong behavior on both sides (JS+Nudo vs TS+tsc), with `bug`, `wrong-behavior`, `fixed`, `clean`, and `escape-hatch` variants — `pnpm run agent-dx`:
 
 ```text
-task                | detect n/ts | diagTok n/ts (when fired) | wrongFixGreen n/ts | rounds n/ts
-01-constraint       | RED/SG      | 101/0                     | true/true          | 1/0
-02-shape            | RED/RED     | 96/58                     | true/true          | 1/1
-03-assign           | RED/RED     | 98/44                     | false/true         | 1/1
-04-entry-throws     | RED/SG      | 124/0                     | false/true         | 1/0
-05-return           | RED/SG      | 96/0                      | true/true          | 1/0
+task             | bug n/ts | wrong-behavior n/ts | fixed n/ts  | clean n/ts  | escape-hatch n/ts | diagTok n/ts
+01-constraint    | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 99/0
+02-shape         | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 94/54
+03-assign        | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 96/40
+04-entry-throws  | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 304/0
+05-return        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 99/0
+06-range         | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 104/0
+07-prefix        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 115/0
+08-optional-rest | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 200/31
+09-readonly      | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 48/27
+10-class-this    | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 124/48
 
-detectRate    nudo=5/5   ts=2/5
-silentGreen   nudo=0/5   ts=3/5
-wrongFixGreen nudo=3/5   ts=5/5
+single-file (10 tasks)
+  detectRate (bug red)             nudo=10/10  ts=5/10
+  silentGreen (bug ships)          nudo=0  ts=5
+  wrongBehaviorRedRate (caught)    nudo=10/10  ts=5/10
+  wrongBehaviorGreen (unresolved)  nudo=0  ts=5
+  fixedGreenRate (must pass)       nudo=10/10  ts=10/10
+  fixedFailures                    nudo=0  ts=0
+  cleanGreenRate (must pass)       nudo=10/10  ts=10/10
+  falsePositive (clean red)        nudo=0  ts=0
+  escapeHatchGreenRate (policy)    nudo=10/10  ts=10/10
+  avgDiagTokensWhenDetected        nudo=128.3  ts=40
 ```
+
+Each TS variant is compiled alone in a fresh temp project through `tsc -p <tmp>/tsconfig.json`
+(TypeScript 6 rejects CLI file arguments next to a tsconfig with `TS5112`), preserving the
+project's compiler options while preventing sibling variants from colliding. Temp project paths
+are normalized to `<project>` so `diagTokens` stays deterministic.
 
 **TS “cheap” tokens are often silence** — the agent never sees the bug. Nudo pays tokens to **detect**.
 
+### Multi-file eval (cross-file graph + package contract)
+
+`benchmark/agent-dx/multi-file/` pairs a realistic ESM module graph: `src/` files import each
+other, and `02-retry-policy` imports the local package fixture `retry-kit` (Nudo package contract
+`timeoutMs ≥ 100` vs TS `number`). `base/` is the buggy state; `wrong-behavior/`, `fixed/`,
+`clean/`, and `escape-hatch/` are overlay directories. The harness copies base + overlay into an
+isolated project and runs `nudo check src/` vs `tsc -p tsconfig.json` (offline, deterministic).
+
+```text
+task                | bug n/ts | wrong-behavior n/ts | fixed n/ts  | clean n/ts  | escape-hatch n/ts | diagTok n/ts
+01-config-handoff   | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 451/38
+02-retry-policy     | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 341/0
+03-readonly-handoff | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 225/29
+04-throws-boundary  | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 511/22
+
+multi-file (4 tasks)
+  detectRate (bug red)             nudo=4/4  ts=3/4
+  silentGreen (bug ships)          nudo=0  ts=1
+  wrongBehaviorRedRate (caught)    nudo=4/4  ts=3/4
+  wrongBehaviorGreen (unresolved)  nudo=0  ts=1
+  fixedGreenRate (must pass)       nudo=4/4  ts=4/4
+  fixedFailures                    nudo=0  ts=0
+  cleanGreenRate (must pass)       nudo=4/4  ts=4/4
+  falsePositive (clean red)        nudo=0  ts=0
+  escapeHatchGreenRate (policy)    nudo=4/4  ts=4/4
+  avgDiagTokensWhenDetected        nudo=382  ts=29.7
+```
+
+`01-config-handoff` drops `port` in one module and is caught across the import graph on both
+sides. `02-retry-policy` passes a `timeoutMs` from `defaults` through a package contract; TS
+only sees `number`, so the bug ships green. `03-readonly-handoff` mutates a readonly `id` across
+modules; `04-throws-boundary` reads a missing key so `.trim()` throws across a module boundary.
+Multi-file `diagTokens` counts the **full red gate output** (`chars/4`; 0 when green; temp project
+paths normalized to `<project>`), unlike the single-file issues block.
+
+**Honesty boundary:** `wrong-behavior` keeps contracts/types intact and is expected red where the gate can express the obligation; on TS `silentGreen` axes it stays green (counted in `wrongBehaviorRedRate`, not as an escape hatch). `escape-hatch` uses explicit weakening/assertions (`@nudo:as any()`, optional fields, TS `as` / `!`, `@nudo:throws`) and may be green by design; it is reported separately and is not a detection failure. The old aggregate `wrongFixGreen` and scripted `rounds` were retired: weakening is a deliberate policy escape hatch, and scripted fixtures are not agent rounds. Fixed and clean controls must pass (`falsePositive` = 0); `fixedGreenRate` and `cleanGreenRate` are reported for every task.
+
 ```bash
-pnpm run agent-dx                      # table
-node benchmark/agent-dx/run.mjs --json # ingest
+pnpm run agent-dx                      # single-file + multi-file tables (schema v2)
+node benchmark/agent-dx/run.mjs --json # ingest schema v2 (nudo/ts/results + multiFile)
 ```
 
 Source: [`benchmark/agent-dx/`](https://github.com/nudojs/nudo/tree/main/benchmark/agent-dx).

@@ -11,7 +11,11 @@
 import type { Node, File } from "@babel/types";
 import { hashSource } from "./hash-source.ts";
 import { stripStringsKeepComments } from "../format/code-text.ts";
-import { getSourceRecord, invalidateSourceFacts } from "./source-record.ts";
+import {
+  getSourceRecord,
+  invalidateSourceFacts,
+  type SourceRecord,
+} from "./source-record.ts";
 import {
   fileHasModuleSyntax,
   getFileFact,
@@ -48,8 +52,44 @@ function fnFpFactKey(file: File): string {
 /** Cap on cached whole-source keys so large monorepo sessions stay bounded. */
 const MAX_FN_FP_SOURCE_CHARS = 1_000_000;
 
+/** Cap on per-source AST-variant facts so repeated parses stay bounded.
+ *  Per-SourceRecord LRU keeps the most recently used variants; normal sessions
+ *  only ever touch a handful (stripped / keepTs / annotation bypass). */
+export const MAX_FN_FP_VARIANT_FACTS = 8;
+let fnFpVariantOrder = new WeakMap<SourceRecord, string[]>();
+
+function touchFnFpVariant(record: SourceRecord, key: string): void {
+  const order = fnFpVariantOrder.get(record);
+  if (order === undefined) {
+    fnFpVariantOrder.set(record, [key]);
+    return;
+  }
+  const idx = order.indexOf(key);
+  if (idx !== -1) order.splice(idx, 1);
+  order.push(key);
+}
+
+function registerFnFpVariant(record: SourceRecord, key: string): void {
+  let order = fnFpVariantOrder.get(record);
+  if (order === undefined) {
+    order = [];
+  } else {
+    // Drop keys invalidated directly through the SourceRecord fact API so
+    // stale entries cannot consume the variant cap.
+    order = order.filter((existing) => existing !== key && record.hasFact(existing));
+    fnFpVariantOrder.set(record, order);
+  }
+  order.push(key);
+  while (order.length > MAX_FN_FP_VARIANT_FACTS) {
+    const victim = order.shift()!;
+    record.deleteFact(victim);
+  }
+  fnFpVariantOrder.set(record, order);
+}
+
 export function resetFnFpCache(): void {
   invalidateSourceFacts(FN_FP_FACT_PREFIX);
+  fnFpVariantOrder = new WeakMap();
 }
 
 function estimateFnFpMapBytes(map: Map<string, FnFp>): number {
@@ -391,11 +431,20 @@ export function fnFingerprints(source: string, file: File): Map<string, FnFp> {
   if (source.length > MAX_FN_FP_SOURCE_CHARS) {
     return computeFnFingerprints(source, file);
   }
-  return getSourceRecord(source).getFact(
-    fnFpFactKey(file),
-    (record) => computeFnFingerprints(record.source, file),
+  const record = getSourceRecord(source);
+  const key = fnFpFactKey(file);
+  const hit = record.peekFact<Map<string, FnFp>>(key);
+  if (hit !== undefined) {
+    touchFnFpVariant(record, key);
+    return hit;
+  }
+  const computed = record.getFact(
+    key,
+    (r) => computeFnFingerprints(r.source, file),
     { sizeBytes: estimateFnFpMapBytes },
   );
+  registerFnFpVariant(record, key);
+  return computed;
 }
 
 /** L0 source part: per-fn fingerprint when AST available; else full-file hash */
@@ -454,7 +503,9 @@ function hasAnyCallLike(node: unknown, depth = 0): boolean {
  */
 export function canSkipLiteralCallScan(source: string, file: File): boolean {
   // 指令住注释：字符串里的 `@nudo:contract` 不挡跳过
-  if (stripStringsKeepComments(source).includes("@nudo:contract")) return false;
+  if (source.includes("@nudo:contract") && stripStringsKeepComments(source).includes("@nudo:contract")) {
+    return false;
+  }
   if (fileHasModuleSyntax(file)) return false;
   if (
     getFileFact(file, "key:fn-fp:hasAnyCallLike", () => hasAnyCallLike(file))

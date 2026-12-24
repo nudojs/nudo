@@ -106,11 +106,11 @@ export const api = { ...base, helper: 42 };
     expect(names).toContain("other");
   });
 
-  it("spread 之后的访问器覆盖 ⇒ base 的函数不再是入口（BUG-108）", () => {
+  it("spread 之后的访问器覆盖 ⇒ 旧函数被 getter 覆盖，getter 本身成为入口", () => {
     const names = entryNames(`const base = { helper() { return 1; } };
 export const api = { ...base, get helper() { return 2; } };
 `);
-    expect(names).not.toContain("helper");
+    expect(names).toContain("helper");
   });
 
   it("仅 spread（后方无覆盖）照旧登记 base 成员（BUG-108）", () => {
@@ -143,7 +143,7 @@ export const api = { ...base };
 const api = { ...base, get helper() { return 2; } };
 export { api };
 `);
-    expect(overridden.has("helper")).toBe(false);
+    expect(overridden.has("helper")).toBe(true);
     const reassigned = localNamedExports(`let base = { stale() { return 1; } };
 base = { fresh() { return 2; } };
 const api = { ...base };

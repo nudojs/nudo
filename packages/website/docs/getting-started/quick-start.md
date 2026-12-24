@@ -46,24 +46,19 @@ npx nudojs check calc.js
 ```
 
 ```text
-nudo check  calc.js
-FAILED
-  2 error · 0 warning · 0 info · 2 fn
-
+nudo check  calc.js  FAILED  2 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: any) => number | string  throws TypeError
   formatName(first: any, last: any) => string  throws TypeError
-
 issues
   [ERROR L1 scale] scale (export): may throw TypeError  (nudo:entry-may-throw)
   [ERROR L5 formatName] formatName (export): may throw TypeError  (nudo:entry-may-throw)
-
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
-    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+  nudo init — write a near-strict baseline config (unconstrained L2 → warning)
+  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file
+  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings
 ```
 
 The `onboarding` block appears only in a pristine project — no `@nudo:*` directives and no `nudo` config anywhere. Add either (the next section does) and it disappears; the gate result itself is unchanged.
@@ -115,19 +110,15 @@ npx nudojs check calc.js
 ```
 
 ```text
-nudo check  calc.js
-FAILED
-  1 error · 0 warning · 0 info · 2 fn
-
+nudo check  calc.js  FAILED  1 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: number) => number
   formatName(first: string, last: string) => string
-
 issues
   [ERROR L12 scale] scale[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: x > 0
-      → use a value satisfying x > 0, or relax the precondition on x
+    actual:   0  #exact
+    expected: x > 0
+    → use a value satisfying x > 0, or relax the precondition on x
 ```
 
 The violation is reported against the call site. Fix the call (or widen the contract), and `check` passes — still printing signatures.
@@ -149,18 +140,14 @@ npx nudojs check calc.js
 ```
 
 ```text
-nudo check  calc.js
-OK
-  0 error · 0 warning · 0 info · 2 fn
-
+nudo check  calc.js  OK  0 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: number) => number
   formatName(first: string, last: string) => string
-
 (no issues)
 ```
 
-Green — and signatures still print; only the `OK` / `FAILED` line and the exit code (`0`) tell you the gate passed. Two places left to close the loop:
+Green — and signatures still print; only the `OK` / `FAILED` status in the header and the exit code (`0`) tell you the gate passed. Two places left to close the loop:
 
 - **CI** — wire `nudo check` into GitHub Actions: [CI integration → GitHub Actions](../guides/check.md#github-actions)
 - **IDE** — hover, inlay hints, and case switching in VS Code: [VS Code guide](../guides/vscode.md)
@@ -190,9 +177,10 @@ npx nudojs export calc.js --format dts --out dist/types
 
 Schema libraries still manage boundary data; Nudo manages facts computed inside. Full story: [Export: bridge to the ecosystem](../guides/export-ecosystem.md).
 
-Legacy JS too noisy under L2? Use the named migration gate profile — L1 contract violations stay **error**, only entry may-throw drops to warning:
+Legacy JS too noisy under L2? `nudo init` writes the `near-strict` baseline (unconstrained entries warn; contracted entries stay error); for a stricter migration pass use the named `adoption` profile — L1 contract violations stay **error**, only entry may-throw drops to warning:
 
 ```bash
+npx nudojs check calc.js --profile near-strict
 npx nudojs check calc.js --profile adoption
 ```
 

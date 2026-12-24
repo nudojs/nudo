@@ -166,3 +166,75 @@ describe("web env 的标准观察器与 Notification", () => {
     expect(byName.get("closeIt")).toBe("undefined");
   });
 });
+
+describe("window / self 共享 DOM 全局对象", () => {
+  const env = defineEnv();
+  type HostSurfaceFacet = { props: readonly string[]; methods: readonly string[] };
+  const surfaceOf = (a: Abs | undefined): HostSurfaceFacet | undefined =>
+    (a as { facets?: { hostSurface?: HostSurfaceFacet } } | undefined)?.facets?.hostSurface;
+
+  it("window 与 self 是同一对象，成员复用已建模全局 Abs", () => {
+    const win = globalOf(env, "window");
+    const self = globalOf(env, "self");
+    expect(win).toBe(self);
+    expect(win.shape.k).toBe("obj");
+
+    const shared = [
+      "document",
+      "navigator",
+      "location",
+      "history",
+      "localStorage",
+      "sessionStorage",
+      "console",
+      "crypto",
+      "performance",
+      "screen",
+      "setTimeout",
+      "setInterval",
+      "clearTimeout",
+      "clearInterval",
+      "requestAnimationFrame",
+      "cancelAnimationFrame",
+      "alert",
+      "matchMedia",
+      "getComputedStyle",
+      "fetch",
+      "indexedDB",
+      "caches",
+    ] as const;
+    for (const name of shared) {
+      expect(walk(win, name), `window.${name}`).toBe(globalOf(env, name));
+    }
+
+    const surface = surfaceOf(win);
+    expect(surface, "window hostSurface").toBeTruthy();
+    expect(surface?.props).toContain("innerWidth");
+    expect(surface?.methods).toContain("addEventListener");
+    expect(surface?.methods).toContain("requestIdleCallback");
+    expect(surface?.props).not.toContain("document");
+    expect(surface?.methods).not.toContain("setTimeout");
+  });
+
+  it("documentElement / body / head 与 style 是宿主对象面", () => {
+    const doc = globalOf(env, "document");
+    const style = walk(doc, "documentElement", "style");
+    expect(style, "document.documentElement.style").toBeTruthy();
+    for (const name of ["documentElement", "body", "head"] as const) {
+      const el = walk(doc, name);
+      expect(el?.shape.k, name).toBe("obj");
+      expect(walk(el, "style"), `${name}.style`).toBe(style);
+    }
+    const elSurface = surfaceOf(walk(doc, "documentElement"));
+    expect(elSurface?.props).toContain("offsetWidth");
+    expect(elSurface?.methods).toContain("getBoundingClientRect");
+    const styleSurface = surfaceOf(style);
+    expect(styleSurface?.props).toContain("webkitAppearance");
+    // Blink / WebKit 的历史大写厂商别名不在 lib.dom，但浏览器实有：名字集必须覆盖，
+    // 否则会被折成 exact undefined。
+    expect(styleSurface?.props).toContain("WebkitAppearance");
+    expect(shapeOf(walk(style, "setProperty"), "style.setProperty")).toContain("=>");
+    expect(shapeOf(walk(doc, "createElement"), "document.createElement")).toContain("=>");
+    expect(shapeOf(globalOf(env, "getComputedStyle"), "getComputedStyle")).toContain("=>");
+  });
+});

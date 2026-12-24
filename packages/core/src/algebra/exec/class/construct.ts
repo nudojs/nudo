@@ -15,7 +15,7 @@
 import type { Abs } from "../../abs.ts";
 import { abs, unknown, never, litValue, strLit, isAbsLike, numLit, markArrayView } from "../../abs.ts";
 import { assertNeverShape } from "../../check/shape-kinds.ts";
-import { objOf, getSlot, setSlot, setInstanceProto, type Slot } from "../../objects.ts";
+import { joinAbs, objOf, getSlot, setSlot, setInstanceProto, type Slot } from "../../objects.ts";
 import { markFreshInstance } from "../../key/instance-id.ts";
 import { hostBuiltinCtorOf, evalClassChain, isBuiltinProtoName } from "../runtime/members.ts";
 import {
@@ -49,12 +49,13 @@ import { makeMapAbs, makeSetAbs, ctorArgDefinitelyInvalid, makeWeakCollectionAbs
 import { typedArrayElementOf, numPrim } from "../../builtins/shared.ts";
 import { $set } from "../runtime/containers/guarded-entry.ts";
 import { asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
 // 「模块体加载期即回调 setter」的 vite SSR barrel 再导出陷阱注释——构造期
 // 代码移入本文件后沿用直连口径（与 invoke-arr.ts 的同类注释同源）。
-import { evalEnterCall, evalExitCall, evalTruncatedAbs, isHostGlobalFn, blockHostSideEffect } from "../calls.ts";
+import { evalEnterCallBudget, evalTruncatedAbs, isHostGlobalFn, blockHostSideEffect } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
 import { isDefinitelyUndefinedAbs } from "./value-predicates.ts";
 import { bindCtorFacetOf } from "./facets.ts";
@@ -69,6 +70,9 @@ import {
   attachClassSpec,
   ensureFnParentName,
   fnProtoOf,
+  fnPrototypeSlotOf,
+  isArraySubclassBridged,
+  markArraySubclassBridged,
   resolveChainSpec,
   classNameOfValue,
   type EvalClassSpec,
@@ -175,6 +179,28 @@ function ctorFacetOfTarget(t: Abs | undefined): boolean | undefined {
 }
 
 /**
+ * P2.13: construct a contract-only class value (`brand(..., ctor:true)` with
+ * `facets.ctorSig`). The constructor signature carries the declared instance
+ * return brand; no host class spec is registered. Returns undefined when the
+ * callee is not a contract class value.
+ */
+function contractClassInstanceViaCtorSig(clsAbs: Abs): Abs | undefined {
+  const sh = clsAbs.shape;
+  if (sh.k !== "brand" || sh.ctor !== true) return undefined;
+  const ctorSig = clsAbs.facets?.ctorSig;
+  if (ctorSig === undefined || ctorSig.shape.k !== "fn") return undefined;
+  const rt = ctorSig.shape.returnType;
+  if (rt === undefined) return undefined;
+  if (rt.shape.k === "brand" && rt.shape.name === sh.name) {
+    return markFreshInstance({ ...rt });
+  }
+  if (rt.shape.k === "brand" || rt.shape.k === "obj") {
+    return { ...rt };
+  }
+  return undefined;
+}
+
+/**
  * BUG-151：callee 是**构造器值**的证据（brand 形）。
  *
  * brand 形同时承载三种原生语义完全不同的值：类值（`ctor: true`，可构造）、
@@ -205,21 +231,28 @@ function isClassValueAbs(t: Abs): boolean {
  */
 export function fnAbsCtorProtoOf(cls: Abs, instName: string): Abs {
   const sh = cls.shape;
-  if (sh.k === "fn" && sh.slots) {
-    const slot = getSlot(sh.slots, "prototype");
-    if (slot) return slot.value;
-  }
-  // BUG-188：与 `f.prototype` 读同一载体（fn Abs 驻留），不再按名回表——
-  // 同名函数表达式 / 类表达式各绑定一份原型。内建构造器（进程唯一、且
-  // 原型面另带专门方法 / 键集）仍按名驻留；用户函数遮蔽内建名时构造它会
-  // 注册同名空 spec（内建永不注册）⇒ 按身份。
   if (sh.k === "fn") {
+    // BUG-188：与 `f.prototype` 读同一载体（fn Abs 驻留），不再按名回表——
+    // 同名函数表达式 / 类表达式各绑定一份原型。内建构造器（进程唯一、且
+    // 原型面另带专门方法 / 键集）仍按名驻留；用户函数遮蔽内建名时构造它
+    // 会注册同名空 spec（内建永不注册）⇒ 按身份。
     const nm = sh.name;
-    return nm !== undefined && isBuiltinProtoName(nm) && getEvalClass(nm) === undefined
-      ? protoBrandAbs(nm)
-      : fnProtoOf(cls);
+    const base =
+      nm !== undefined && isBuiltinProtoName(nm) && getEvalClass(nm) === undefined
+        ? protoBrandAbs(nm)
+        : fnProtoOf(cls);
+    const slot = fnPrototypeSlotOf(cls);
+    return slot ? (slot.optional ? joinAbs(slot.value, base) : slot.value) : base;
   }
   return protoBrandAbs(instName);
+}
+
+/** 宿主函数（转译的函数声明）构造期 [[Prototype]]：stable facade 的
+ *  prototype 槽优先（含条件写 optional 合并），否则按默认函数原型。 */
+export function hostFnProtoOf(cls: Abs): Abs {
+  const slot = fnPrototypeSlotOf(cls);
+  const base = fnProtoOf(cls);
+  return slot ? (slot.optional ? joinAbs(slot.value, base) : slot.value) : base;
 }
 
 /**
@@ -448,6 +481,7 @@ function defineOwnDataProperty(
       if ((st === "sealed" || st === "nonext") && !getSlot(slots, key)) throwStrictWrite();
       if (getPropFlags(target)?.get(key)?.writable === false) throwStrictWrite();
       const prev = getSlot(slots, key);
+      noteHeapWrite(target);
       setSlot(slots, key, {
         value,
         ...(prev?.internal || opts?.internal ? { internal: true } : {}),
@@ -468,6 +502,7 @@ function defineOwnDataProperty(
     if ((st === "sealed" || st === "nonext") && !getSlot(slots, key)) throwStrictWrite();
     if (getPropFlags(target)?.get(key)?.writable === false) throwStrictWrite();
     const prev = getSlot(slots, key);
+    noteHeapWrite(target);
     setSlot(slots, key, {
       value,
       ...(prev?.internal || opts?.internal ? { internal: true } : {}),
@@ -590,8 +625,6 @@ function arrayViewOfInstance(v: Abs | undefined): Abs | undefined {
  * （与 `A.prototype.m = fn` 同一条读/调用路径），且原型自有键集由 spec /
  * facet 决定 ⇒ 不污染 `Object.getOwnPropertyNames(A.prototype)`。
  */
-const arraySubclassBridged = new WeakSet<object>();
-
 function arrayMethodBridge(name: string): Abs {
   return absFunction(
     [],
@@ -613,14 +646,18 @@ function ensureArraySubclassMethods(className: string, spec?: EvalClassSpec): vo
   // BUG-188：原型写入落到**该类规格身份**的原型对象（与 `.prototype` 读 /
   // 实例成员读同一载体）；无规格（内建 / 手写面）才按名兜底。
   const proto = spec ? protoBrandForSpec(spec) : protoBrandAbs(className);
-  if (arraySubclassBridged.has(proto as object)) return;
-  arraySubclassBridged.add(proto as object);
+  if (isArraySubclassBridged(proto as object)) return;
   if (proto.shape.k !== "brand" || proto.shape.shape.shape.k !== "obj") return;
+  // The marker and the prototype-slot bridge live in the same heap side state:
+  // snapshot BEFORE adding the marker so arm rollback restores both together.
+  noteHeapWrite(proto);
+  markArraySubclassBridged(proto as object);
   const slots = proto.shape.shape.shape.slots;
   for (const name of ARRAY_PROTO_METHOD_NAMES) {
     // "@@iterator" 是**符号投影键**，不是字符串键（Bug 99）⇒ 不在此桥
     if (name.startsWith("@@")) continue;
     if (getSlot(slots, name) !== undefined) continue; // 用户自己写的原型槽优先
+    noteHeapWrite(proto);
     setSlot(slots, name, { value: arrayMethodBridge(name) });
   }
 }
@@ -690,6 +727,7 @@ export function constructClass(
           const instName = thisVal.shape.name;
           ensureArraySubclassMethods(instName, classSpecOfAbs(thisVal));
           // 就地改 shape ⇒ Abs 身份不变（类规格侧表 / 实例新鲜标不丢）
+          noteHeapWrite(thisVal);
           thisVal.shape = { k: "brand", name: instName, shape: arraySubclassInner(built) };
           return thisVal;
         }
@@ -700,6 +738,7 @@ export function constructClass(
         // 条目（`.get` / `.size` 折 unknown = 族 02 遗留「含内建父的类链
         // 保守不判」）。改为**就地改 brand 名**（Abs 身份不变 ⇒ 侧表存活；
         // brand 名换成「被构造类名」与原生一致——instanceof 沿类链命中）。
+        noteHeapWrite(built);
         built.shape = { ...built.shape, name: instName };
         return built;
       }
@@ -714,13 +753,12 @@ export function constructClass(
     // this 读写（$get/$set/$idx/$idxSet/$invoke）据此硬抛 ReferenceError
     // （原生 GetThisBinding）。构造器返回/抛出后清登记。
     if (derived) notePendingSuper(tv, className);
-    const after = (() => {
-      try {
-        return spec.ctor(tv, ...args);
-      } finally {
-        if (derived) clearPendingSuper(tv, className);
-      }
-    })();
+    let after: Abs;
+    try {
+      after = spec.ctor(tv, ...args);
+    } finally {
+      if (derived) clearPendingSuper(tv, className);
+    }
     // 「构造体返回的就是本实例」判定：类构造器发射面**恒**以
     // `return <thisSlot>` 收尾（用户没写 return 时也一样），所以「返回值是
     // 对象」不等于「用户 return 了一个替代对象」——必须把**本实例**（同
@@ -804,6 +842,7 @@ function withUrlSearchParamsSlot(u: Abs): Abs {
   const slots = inner.shape.slots;
   if (getSlot(slots, "searchParams") !== undefined) return u;
   // 就地加槽（brand 内层 obj 由 makeUrlAbs 每次新建 ⇒ 无跨实例共享）
+  noteHeapWrite(u);
   setSlot(slots, "searchParams", { value: makeUrlSearchParamsAbs(undefined) });
   return u;
 }
@@ -1024,6 +1063,12 @@ export function $new(
       // 自然发生：obj/arr/tuple 靶 → TypeError，fn 靶 → ctor 旗标分支）
       return $new(parts.target, args);
     }
+    // P2.13: contract-only class values carry their constructor signature in
+    // the additive `ctorSig` facet; construct directly from its instance return.
+    if (cs.k === "brand" && cs.ctor === true) {
+      const viaCtorSig = contractClassInstanceViaCtorSig(cls as Abs);
+      if (viaCtorSig !== undefined) return viaCtorSig;
+    }
     const ctorName =
       cs.k === "brand"
         ? cs.name
@@ -1189,11 +1234,11 @@ export function $new(
       // 替换（`F.prototype = {}`）时，instanceof 沿**记录的链**做身份比较：
       // 换原型前造的实例记旧原型、换后造的新实例记新原型（原生
       // "false|true" 的区分依据）。
-      setInstanceProto(thisVal, fnProtoOf(asAbsVal(cls)));
+      setInstanceProto(thisVal, hostFnProtoOf(asAbsVal(cls)));
       // new.target 帧：构造器体内 new.target = 被构造的函数值
       pushCtorFrame(asAbsVal(cls));
-      const entered = evalEnterCall(clsName, cls, args);
-      if (!entered.ok) {
+      const budgetA = evalEnterCallBudget(clsName, cls, args);
+      if (!budgetA) {
         popCtorFrame();
         return evalTruncatedAbs();
       }
@@ -1210,7 +1255,7 @@ export function $new(
         }
         return thisVal;
       } finally {
-        evalExitCall();
+        budgetA.exit();
         popCtorFrame();
       }
     }
@@ -1304,8 +1349,8 @@ export function $new(
           const proto = bindFacet.proto();
           if (proto) setInstanceProto(thisVal, proto);
           pushCtorFrame(cls as Abs);
-          const entered = evalEnterCall(instName, cls as Abs, args);
-          if (!entered.ok) {
+          const budgetB = evalEnterCallBudget(instName, cls as Abs, args);
+          if (!budgetB) {
             popCtorFrame();
             return evalTruncatedAbs();
           }
@@ -1315,7 +1360,7 @@ export function $new(
             if (isObjectLikeAbs(after)) return after;
             return thisVal;
           } finally {
-            evalExitCall();
+            budgetB.exit();
             popCtorFrame();
           }
         }
@@ -1332,8 +1377,8 @@ export function $new(
           // 同一载体）。
           setInstanceProto(thisVal, fnAbsCtorProtoOf(cls as Abs, instName));
           pushCtorFrame(cls as Abs);
-          const entered = evalEnterCall(instName, cls, args);
-          if (!entered.ok) {
+          const budgetC = evalEnterCallBudget(instName, cls, args);
+          if (!budgetC) {
             popCtorFrame();
             return evalTruncatedAbs();
           }
@@ -1367,7 +1412,7 @@ export function $new(
             // schema 产物（z.instanceof(伪名) ⇒ 加载即 ReferenceError））。
             return thisVal;
           } finally {
-            evalExitCall();
+            budgetC.exit();
             popCtorFrame();
           }
         }

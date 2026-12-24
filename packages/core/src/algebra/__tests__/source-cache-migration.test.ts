@@ -13,7 +13,11 @@ import { evalThrowsOutcome } from "../check/check-may-throw.ts";
 import { runWithCollectorScope } from "../collector-scope.ts";
 import { keepTsAstOf, resetKeepTsAstCache } from "../generalize/ast-cache.ts";
 import { localNamedExports } from "../scan/scan-named-exports.ts";
-import { fnFingerprints, resetFnFpCache } from "../key/fn-fp.ts";
+import {
+  fnFingerprints,
+  MAX_FN_FP_VARIANT_FACTS,
+  resetFnFpCache,
+} from "../key/fn-fp.ts";
 import { pTrue } from "../pred.ts";
 
 beforeEach(() => {
@@ -194,8 +198,9 @@ describe("local named exports fact variants", () => {
       "scanNamedExports:local:ts:other",
       "scanNamedExports:local:js:other",
     ]);
-    // The js-mode parse also adds its own sourceType fact; two facts total.
-    expect(record.factCount).toBe(before + 2);
+    // The js-mode parse now caches the normal AST fact (read-only source facts
+    // parse cleanly first), plus its sourceType fact and the local exports fact.
+    expect(record.factCount).toBe(before + 3);
     expect(localNamedExports(src, "/x/a.js")).not.toBe(js);
   });
 });
@@ -225,5 +230,85 @@ describe("fn fingerprints per parse variant", () => {
     expect([...record.factKeys()].some((key) => key.includes("fnFingerprints"))).toBe(false);
     expect(fnFingerprints(src, stripped)).not.toBe(fpStripped);
     expect(fnFingerprints(src, keepTs)).not.toBe(fpKeepTs);
+  });
+
+  it("caps per-source variant facts and evicts the least recently used", () => {
+    const src = "export function f(x: number) { return x + 1; }\n";
+    // Pool the record first so parseSource's sourceType fact is accounted up front.
+    const record = getSourceRecord(src);
+    // keepTs without shared bypasses parseSource's cache ⇒ fresh File each call.
+    const files = Array.from({ length: MAX_FN_FP_VARIANT_FACTS }, () =>
+      parseSource(src, { keepTs: true }),
+    );
+    const fps = files.map((file) => fnFingerprints(src, file));
+    const fpKeys = () =>
+      [...record.factKeys()].filter((key) => key.startsWith("key:fnFingerprints:v2:"));
+    expect(fpKeys()).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+
+    // Refresh the oldest variant, then add one more: LRU (files[1]) is evicted.
+    expect(fnFingerprints(src, files[0])).toBe(fps[0]);
+    const bytesAtCap = getSourceRecordPoolStats().factBytes;
+    const newest = parseSource(src, { keepTs: true });
+    const newestFp = fnFingerprints(src, newest);
+    expect(fpKeys()).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+    expect(getSourceRecordPoolStats().factBytes).toBe(bytesAtCap);
+
+    expect(fnFingerprints(src, files[0])).toBe(fps[0]);
+    expect(fnFingerprints(src, files[1])).not.toBe(fps[1]);
+    expect(fnFingerprints(src, files[1])).toEqual(fps[1]);
+    expect(fnFingerprints(src, newest)).toBe(newestFp);
+    expect(fpKeys()).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+  });
+
+  it("resetFnFpCache clears all variants and resets the per-record budget", () => {
+    const src = "export function f(x: number) { return x + 1; }\n";
+    // Keep the SourceRecord alive across fn-fp invalidation via a parse fact.
+    parseSource(src);
+    const firstFiles = Array.from({ length: MAX_FN_FP_VARIANT_FACTS }, () =>
+      parseSource(src, { keepTs: true }),
+    );
+    const firstFps = firstFiles.map((file) => fnFingerprints(src, file));
+    expect(
+      [...getSourceRecord(src).factKeys()].filter((key) => key.includes("fnFingerprints")),
+    ).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+
+    resetFnFpCache();
+    const record = getSourceRecord(src);
+    expect(
+      [...record.factKeys()].filter((key) => key.includes("fnFingerprints")),
+    ).toHaveLength(0);
+
+    // Refilling up to the cap keeps every new variant (no stale LRU entries).
+    const secondFiles = Array.from({ length: MAX_FN_FP_VARIANT_FACTS }, () =>
+      parseSource(src, { keepTs: true }),
+    );
+    const secondFps = secondFiles.map((file) => fnFingerprints(src, file));
+    expect(
+      [...record.factKeys()].filter((key) => key.includes("fnFingerprints")),
+    ).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+    for (let i = 0; i < secondFiles.length; i++) {
+      expect(fnFingerprints(src, secondFiles[i])).toBe(secondFps[i]);
+    }
+    expect(fnFingerprints(src, firstFiles[0])).not.toBe(firstFps[0]);
+  });
+
+  it("does not let externally deleted variant facts consume the cap", () => {
+    const src = "export function f(x: number) { return x + 1; }\n";
+    const files = Array.from({ length: MAX_FN_FP_VARIANT_FACTS }, () =>
+      parseSource(src, { keepTs: true }),
+    );
+    const fps = files.map((file) => fnFingerprints(src, file));
+    const record = getSourceRecord(src);
+    const fpKeys = () =>
+      [...record.factKeys()].filter((key) => key.startsWith("key:fnFingerprints:v2:"));
+    expect(fpKeys()).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+    // Drop the MRU variant behind fn-fp's back (stale entry sits at the tail).
+    const keys = fpKeys();
+    if (!record.deleteFact(keys[keys.length - 1])) throw new Error("expected fact to exist");
+    const another = parseSource(src, { keepTs: true });
+    fnFingerprints(src, another);
+    // The stale LRU entry must be dropped instead of evicting the LRU live fact.
+    expect(fpKeys()).toHaveLength(MAX_FN_FP_VARIANT_FACTS);
+    expect(fnFingerprints(src, files[0])).toBe(fps[0]);
   });
 });

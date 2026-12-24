@@ -26,7 +26,7 @@
  *   builtins/object/descriptor.ts（enforceProxyOwnKeysInvariant）。
  */
 import type { Abs } from "../abs.ts";
-import { abs, litValue, isAbsLike, withProvenance, noteInPlaceWrite } from "../abs.ts";
+import { abs, litValue, isAbsLike, withProvenance, noteInPlaceWrite, unknown } from "../abs.ts";
 import "../term.ts";
 import { pTrue } from "../pred.ts";
 import { NudoThrow, isNudoThrow } from "../diagnostics/nudo-throw.ts";
@@ -35,6 +35,8 @@ import { objOf } from "../objects.ts";
 import { extStateOf, getPropFlags } from "../builtins/invariants.ts";
 import { createScopedSlot, registerCollectorScopeParticipant } from "../collector-scope.ts";
 import { $lit } from "./lit-abs.ts";
+import { noteHeapWrite } from "./heap-barrier.ts";
+import { noteHeapBorn } from "./heap-birth.ts";
 
 export { NudoThrow, isNudoThrow };
 export { $lit, litAbsFromJs, undef } from "./lit-abs.ts";
@@ -56,6 +58,7 @@ export {
   $fnVal,
   asAbsVal,
   callAtFunctionBoundary,
+  wrapFunctionBoundary,
   hostFnKindOf,
   hostFnSigOf,
   noBody,
@@ -95,7 +98,17 @@ export {
 import { isNudoReturn } from "./exit-stacks.ts";
 
 export function writeInPlace(target: Abs, next: Abs): Abs {
-  target.shape = next.shape;
+  noteHeapWrite(target);
+  // P1.2.7：readonly 是契约声明在容器上的元数据（不因 mutator/method 结果
+  // 重建形状而丢失）；目标为只读 arr/tuple 时把标记搬到新形状上。
+  const tgtRo =
+    (target.shape.k === "arr" || target.shape.k === "tuple") && target.shape.readonly === true;
+  const nextRo =
+    (next.shape.k === "arr" || next.shape.k === "tuple") && next.shape.readonly === true;
+  target.shape =
+    tgtRo && !nextRo && (next.shape.k === "arr" || next.shape.k === "tuple")
+      ? ({ ...next.shape, readonly: true as const } as Abs["shape"])
+      : next.shape;
   target.conf = next.conf;
   target.term = undefined;
   target.pred = undefined;
@@ -108,6 +121,7 @@ export function writeInPlace(target: Abs, next: Abs): Abs {
  * brand 的成员面在原地变化 ⇒ 身份键不再可信，这里顺带摘身份（`noteInPlaceWrite`）。
  */
 export function clearStaleTermPred(v: Abs): void {
+  noteHeapWrite(v);
   v.term = undefined;
   v.pred = undefined;
   noteInPlaceWrite(v);
@@ -119,7 +133,10 @@ export function clearStaleTermPred(v: Abs): void {
  * widened/partial/opaque 本就不声明精确，原样保留。
  */
 export function confPartial(a: Abs): Abs {
-  return a.conf === "exact" || a.conf === "path" ? { ...a, conf: "partial" } : a;
+  if (a.conf !== "exact" && a.conf !== "path") return a;
+  const out: Abs = { ...a, conf: "partial" };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -141,12 +158,27 @@ export function confPartialPacked(a: Abs): Abs {
 /**
  * 宿主 this → Abs：函数体 prologue 用它承接 call/apply/bind 传入的 thisArg。
  * Abs 原样返回；宿主 undefined（普通调用/call 缺 thisArg）→ $lit(undefined)。
- * 求值引擎产物是 new Function 拼接（sloppy），裸调用的宿主 this 泄漏为
- * globalThis——归一到 $lit(undefined)（strict 模块语义下的 this）。
+ * 求值引擎产物是 new Function 拼接（模块体 strict 前缀只给 ESM / "use strict"
+ * 源），sloppy 源里裸调用的宿主 this 泄漏为 globalThis：
+ * - strict 函数（缺省 / `strict=true`）：globalThis → $lit(undefined)（strict
+ *   模块语义下的 this）；
+ * - sloppy 函数（`strict=false`）：globalThis / undefined / null 表示调用方
+ *   未给接收者 ⇒ 原生 sloppy 绑定为全局对象（开放宿主面）⇒ `unknown`，不
+ *   得折成 undefined（否则 `this.x` 假 TypeError）。
  */
-export function $rawThis(v: unknown): Abs {
-  if (v === undefined || v === globalThis) return $lit(undefined);
-  if (isAbsLike(v)) return v as Abs;
+export function $rawThis(v: unknown, strict = true): Abs {
+  if (v === globalThis) return strict ? $lit(undefined) : unknown;
+  if (v === undefined) return strict ? $lit(undefined) : unknown;
+  if (v === null) return strict ? $lit(null) : unknown;
+  if (isAbsLike(v)) {
+    if (!strict) {
+      // 引擎内 `f.call(null)` / `f.call(undefined)` 传进来的是 Abs 字面量
+      // null/undefined（不是宿主 raw 值）；sloppy 原生把它们归一为全局对象。
+      const lv = litValue(v as Abs);
+      if (lv.ok && (lv.value === null || lv.value === undefined)) return unknown;
+    }
+    return v as Abs;
+  }
   return $lit(v);
 }
 
@@ -263,6 +295,22 @@ export function withNewTargetReset<T>(body: () => T): T {
   const saved = stack.splice(0, stack.length);
   try {
     return body();
+  } finally {
+    stack.push(...saved);
+  }
+}
+
+/** Direct apply variant of withNewTargetReset (no callback closure per call). */
+export function callWithNewTargetReset<T>(
+  fn: (...args: unknown[]) => T,
+  thisArg: unknown,
+  args: unknown[],
+): T {
+  const stack = newTargetSlot.get();
+  if (stack.length === 0) return Reflect.apply(fn, thisArg, args) as T;
+  const saved = stack.splice(0, stack.length);
+  try {
+    return Reflect.apply(fn, thisArg, args) as T;
   } finally {
     stack.push(...saved);
   }
@@ -420,18 +468,21 @@ export function withAbstractForkArm<T>(fn: () => T): T {
   }
 }
 
-export class NudoLoopSignal extends Error {
+export class NudoLoopSignal {
   readonly kind: "break" | "continue";
   readonly label: string | undefined;
   readonly abstract: boolean;
   constructor(kind: "break" | "continue", label?: string) {
-    super("nudo:loop");
-    this.name = "NudoLoopSignal";
     this.kind = kind;
     this.label = label;
     this.abstract = loopSignalFromAbstractArm;
   }
 }
+/** 保持原 `extends Error` 的公开类型面。 */
+export interface NudoLoopSignal extends Error {}
+Object.setPrototypeOf(NudoLoopSignal.prototype, Error.prototype);
+(NudoLoopSignal.prototype as { name?: string }).name = "NudoLoopSignal";
+(NudoLoopSignal.prototype as { message?: string }).message = "nudo:loop";
 
 export function $loopBreak(label?: string): never {
   throw new NudoLoopSignal("break", label || undefined);

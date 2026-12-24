@@ -9,10 +9,10 @@ export {
 
 export {
   type ImplicationOracle, type Phi, type Pred, type PrimName, TYPEOF_NAMES,
-  type TypeofName, and, assumeFinite, emptyPhi, eq, ge, geNum,
+  type TypeofName, and, assumeFinite, conjAtoms, emptyPhi, endsWith, eq, ge, geNum,
   getImplicationOracle, gt, gtNum, implies, le, leNum, lt, ltNum, ne,
   negatePred, not, or, pFalse, pTrue, phiAnd, predEquals, predToString,
-  predVars, primToTypeof, ptypeof, setImplicationOracle, substPred
+  predVars, primToTypeof, ptypeof, setImplicationOracle, startsWith, substPred
 } from "./pred.ts";
 
 export {
@@ -157,17 +157,20 @@ export {
 } from "./directive-scan.ts";
 
 export {
-  type BinderTable, type ConstraintBuilder, type NudoConstraint, type NudoField,
-  type NudoFnConstraint, CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
+  type BinderTable, type ConstraintBuilder, type ConstraintInput, type NudoConstraint,
+  type NudoField, type NudoFnConstraint, type NudoKlassConstraint,
+  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
   CONSTRAINT_CHAIN_METHOD_NAMES,
-  CONSTRAINT_EXPR_RE, SELF, andC, any, array, bind, boolean,
+  CONSTRAINT_EXPR_RE, SELF, TEMPLATE_EXPANSION_CAP, andC, any, array, bind, boolean, brand,
   collectBinders, collectUnboundRefs, constraintAdmitsNullish,
-  constraintToEntryAbs, derefConstraint, fn,
-  fnConstraintToEntryReqs, getTerm, instantiateConstraint, isIntFlag,
-  isNudoConstraint, lazy, lenTerm, litC,
-  nullable, number, omit, partial, pick, ref, rel, resolveRefChain, shape,
-  string, throwConstraintToKinds,
-  union
+  constraintToEntryAbs, derefConstraint, eff, fn,
+  fnConstraintToEntryReqs, getTerm, indexed, instantiateConstraint, isIntFlag,
+  isNudoConstraint, keySet, klass, klassEffectiveInstanceConstraint,
+  klassEffectiveInstanceFields, klassEffectiveStatics, klassInstanceBrandConstraint,
+  klassMemberConstraintOf, klassThisBinders, lazy, lenTerm, litC, mapped,
+  nullable, number, omit, overloads, partial, pick, record, ref, rel, resolveRefChain, shape,
+  string, template, throwConstraintToKinds, tuple,
+  union, when
 } from "./constraint.ts";
 
 export {
@@ -223,6 +226,7 @@ export {
 
 export {
   type EffectiveContract, type EffectiveContractOpts, type ContractDiag,
+  type PackageContractLookup, type PackageContractResolver,
   type ContractSource, type ContractTierInfo, type ContractTierOpts,
   effectiveContract, formatConstraint, formatEffectiveContractDisplay,
   formatContractTierLine, generatedExportNames, contractDiagCount,

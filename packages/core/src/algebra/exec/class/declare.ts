@@ -28,11 +28,13 @@ import { abs, litValue, strLit, isAbsLike } from "../../abs.ts";
 import { objOf, getSlot, setSlot } from "../../objects.ts";
 import { hostBuiltinCtorOf } from "../runtime/members.ts";
 import { builtinCtorNameOf } from "../../builtins.ts";
-import { asAbsVal, NudoThrow } from "../../state/runtime-state.ts";
+import { asAbsVal, NudoThrow, wrapFunctionBoundary } from "../../state/runtime-state.ts";
+import { withCallBudgetFunction } from "../../call-budget.ts";
 import { $call } from "../call.ts";
 import { absFunction, hostFnCtorFacet } from "../../abs-fn.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import { isNullishLitAbs } from "../../surface.ts";
+import { symbolSlotKeyOf } from "../runtime/containers/symbol-slot.ts";
 import {
   registerEvalClass,
   registerClassValue,
@@ -94,6 +96,40 @@ function ownRec<T>(rec: Record<string, T> | undefined): Record<string, T> | unde
   const out = Object.create(null) as Record<string, T>;
   for (const k of Object.keys(rec)) out[k] = rec[k];
   return out;
+}
+
+/**
+ * 类方法 / 静态方法 / 构造器 / 实例与静态访问器都在 `$class` 建规格时包上
+ * 函数调用边界：这些裸闭包体内早退（`if (c) return x;`）发射 `$loopReturn`，
+ * 若调用点（`$invoke` / `$staticInvoke` / 访问器侧表读）直接调用它们：
+ * - 早退信号越过方法边界结束调用方（`new C().m(k) + "z"` 丢 `"z"`）；
+ * - 签名泛化桥 `$invoke` 收到未吸收的 NudoReturn ⇒ 所有带早退/分支的类方法
+ *   签名退 unknown opaque（yargs-factory 大量入口命中的根因之一）。
+ * 在规格拷贝上包（不改原 spec 对象）；`wrapFunctionBoundary` 按原函数弱缓存，
+ * 同一定义经 join/迁移复制不会重复包边界。
+ */
+function wrapClassSpecFunctions(full: EvalClassSpec): void {
+  const wrap = <T extends (...args: never[]) => Abs>(fn: T, label: string): T =>
+    wrapFunctionBoundary(withCallBudgetFunction(fn, label)) as unknown as T;
+  if (full.ctor) full.ctor = wrap(full.ctor, `${full.name}.constructor`);
+  for (const rec of [full.methods, full.staticMethods]) {
+    if (!rec) continue;
+    for (const k of Object.keys(rec)) {
+      const fn = rec[k];
+      if (fn !== undefined) rec[k] = wrap(fn, `${full.name}.${k}`);
+    }
+  }
+  for (const rec of [full.accessors, full.staticAccessors]) {
+    if (!rec) continue;
+    for (const k of Object.keys(rec)) {
+      const acc = rec[k];
+      if (acc === undefined) continue;
+      rec[k] = {
+        ...(acc.get ? { get: wrap(acc.get, `${full.name}.${k} get`) } : {}),
+        ...(acc.set ? { set: wrap(acc.set, `${full.name}.${k} set`) } : {}),
+      };
+    }
+  }
 }
 
 /** Bug 114：宿主 Symbol 命名空间的 well-known 反查表（键值 → "@@name"
@@ -253,7 +289,14 @@ export function $class(
         // 键字符串化恒等）→ 挂投影名；drops 只留真正无法静态列举的抽象键。
         const wk = lv.ok ? wellKnownSymbolKeyOf(lv.value) : undefined;
         if (wk !== undefined) renames.set(synth, wk);
-        else drops.add(synth);
+        else {
+          // 用户符号（Symbol('k') / Symbol.for('k')）→ 内部槽键
+          // "@@sym#<身份 id>"（symbol-slot.ts 单一映射，与对象面 / $invokeKey
+          // 同口径）；无身份 id 的抽象符号才真正无法静态列举。
+          const symKey = symbolSlotKeyOf(k);
+          if (symKey !== undefined) renames.set(synth, symKey);
+          else drops.add(synth);
+        }
       }
     }
     const rekey = (rec: Record<string, unknown> | undefined): void => {
@@ -327,6 +370,7 @@ export function $class(
     const sup = classSpecOfAbs(extVal as Abs);
     if (sup) full.superSpec = sup;
   }
+  wrapClassSpecFunctions(full);
   registerEvalClass(full);
   const slots: Record<string, { value: Abs }> = {};
   // R5：类值先行创建（共享空槽 brand）——静态字段 thunk 以类值为 this

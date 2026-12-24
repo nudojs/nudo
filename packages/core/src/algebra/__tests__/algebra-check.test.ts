@@ -2725,3 +2725,28 @@ describe("入口域与见证面证据通道", () => {
   });
 });
 
+
+describe("computed-key object method entry uses semantic key", () => {
+  beforeEach(() => {
+    resetEngineCaches();
+  });
+
+  it("const module key resolves member entry without opaque-result; dynamic key stays unnamed-entry", () => {
+    const constSrc = `const k = "m"; export const api = { [k]() { return 7; } };`;
+    const r = checkSource("/t/object-computed-method-entry.js", constSrc, pTrue, {});
+    expect(sigOf(r, "m")).toBe("7");
+    expect(r.issues.some((i) => i.code === "nudo:opaque-result")).toBe(false);
+    expect(r.issues.some((i) => i.code === "nudo:entry-may-throw")).toBe(false);
+
+    const propSrc = `const k = "m"; export const api = { [k]: () => 7 };`;
+    const r2 = checkSource("/t/object-computed-prop-entry.js", propSrc, pTrue, {});
+    expect(sigOf(r2, "m")).toBe("7");
+    expect(r2.issues.some((i) => i.code === "nudo:opaque-result")).toBe(false);
+
+    const dynSrc = `let k = "m"; export const api = { [k]() { return 7; } };`;
+    const r3 = checkSource("/t/object-computed-dyn-entry.js", dynSrc, pTrue, {});
+    expect(r3.issues.some((i) => i.code === "nudo:unnamed-entry" && i.fn === "api")).toBe(true);
+    expect(r3.signatures).toHaveLength(0);
+    expect(r3.issues.some((i) => i.code === "nudo:opaque-result")).toBe(false);
+  });
+});

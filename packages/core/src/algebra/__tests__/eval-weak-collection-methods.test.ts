@@ -1,11 +1,13 @@
 /**
  * ：弱集合实例方法三连（同族，一次修完）。
- * - evalBuiltinInstanceMethod 无 WeakMap/WeakSet case——方法值经
+ * - evalBuiltinInstanceMethod 原无 WeakMap/WeakSet case——方法值经
  * BUILTIN_BRAND_METHODS 的 no-op fn 被直接调用，折精确 undefined/false
- * （w.set(k,1) 后 w.get(k) 声称「键必不存在」）。修复：诚实域——条目表
- * 不建模（key 身份不在分析域）：get → unknown、has/delete → 抽象 boolean、
- * set/add → receiver（原生恒返 this）；确定非弱键时 get/has/delete 原生
- * 不抛直返 undefined/false，可精确折（node 实测）。
+ * （w.set(k,1) 后 w.get(k) 声称「键必不存在」）。WeakSet 保持诚实域
+ * （get → unknown、has/delete → 抽象 boolean、add → receiver）；WeakMap
+ * 改为按 **Abs 引用身份**建条目表（与 Map identEntries 同口径）：对象/
+ * symbol 键的 set/get/has/delete 精确，抽象键/抽象构造仍走 shadow/
+ * cardinalityUnknown 保守上界。确定非弱键时 get/has/delete 原生不抛直返
+ * undefined/false，仍精确折（node 实测）。
  * - set/add 缺 ValidateWeakMapKey——键过 CanBeHeldWeakly
  * （enforceCanBeHeldWeakly，与 FCR register 同口径）：prim/nullish 字面量
  * 与缺省 → 确定 TypeError；symbol/对象形态合法（node 26：Symbol() 不抛；
@@ -19,7 +21,7 @@
  * ground truth：node 原生实测（native 是 ground truth）。
  */
 import { describe, it, expect } from "vitest";
-import { runTranspiled, callTranspiledExportFull, litValue, abs } from "@nudojs/core";
+import { runTranspiled, callTranspiledExportFull, litValue, abs, checkSource, pTrue } from "@nudojs/core";
 import type { Abs } from "../abs.ts";
 import {
   runWithMayThrowSession,
@@ -29,6 +31,7 @@ import {
 
 /** 无约束实参（may 档探针——缺省会把 k 绑成 undefined 字面量而走定抛面） */
 const anyAbs = abs({ k: "any" }, undefined, undefined, "path");
+const num7Abs = abs({ k: "prim", type: "number" }, { op: "lit", value: 7 }, undefined, "exact");
 
 /** result + throws + may-effects 三面（effects 去重 kind）；args 传入 f 的实参 */
 function evalAbs(
@@ -91,24 +94,121 @@ function litOf(a: Abs | undefined): unknown {
   return r?.ok ? r.value : undefined;
 }
 
-describe("WeakMap/WeakSet 实例方法返回面（诚实域，不再折精确 undefined/false）", () => {
-  it("w.get(k) after w.set(k,1) → unknown（条目表不建模；修复前折精确 undefined）", () => {
+describe("WeakMap 条目表（身份键精确）与 WeakSet 诚实域", () => {
+  it("w.get(k) after w.set(k,1) → 精确 1", () => {
     const src = `export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); return w.get(k); }`;
     const r = evalAbs(src);
-    expect(shapeK(r.result), src).toBe("unknown");
-    expect(isUndefLit(r.result), src).toBe(false);
+    expect(litOf(r.result), src).toBe(1);
     expect(throwsTypeError(r.throws), src).toBe(false);
   });
 
-  it("w.has(k) / w.delete(k) → 抽象 boolean（修复前折精确 undefined）", () => {
-    for (const src of [
-      `export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); return w.has(k); }`,
-      `export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); return w.delete(k); }`,
-    ]) {
-      const r = evalAbs(src);
-      expect(isBoolPrim(r.result), src).toBe(true);
-      expect(r.effects, src).toEqual([]);
-    }
+  it("w.has(k) → true；w.delete(k) → true（同身份键）", () => {
+    const has = evalAbs(`export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); return w.has(k); }`);
+    expect(litOf(has.result)).toBe(true);
+    const del = evalAbs(`export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); return w.delete(k); }`);
+    expect(litOf(del.result)).toBe(true);
+    const after = evalAbs(`export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); w.delete(k); return w.get(k); }`);
+    expect(isUndefLit(after.result)).toBe(true);
+  });
+
+  it("身份表区分不同引用：未写入的对象键精确 miss（undefined / false）", () => {
+    expect(
+      isUndefLit(
+        evalAbs(
+          `export function f() { const w = new WeakMap(); const k = {}; const other = {}; w.set(k, 1); return w.get(other); }`,
+        ).result,
+      ),
+    ).toBe(true);
+    expect(
+      litOf(
+        evalAbs(
+          `export function f() { const w = new WeakMap(); const k = {}; const other = {}; w.set(k, 1); return w.has(other); }`,
+        ).result,
+      ),
+    ).toBe(false);
+  });
+
+  it("构造器条目入表：new WeakMap([[k, 1]]).get(k) → 1、has(k) → true", () => {
+    expect(
+      litOf(
+        evalAbs(
+          `export function f() { const k = {}; const w = new WeakMap([[k, 1]]); return w.get(k); }`,
+        ).result,
+      ),
+    ).toBe(1);
+    expect(
+      litOf(
+        evalAbs(
+          `export function f() { const k = {}; const w = new WeakMap([[k, 1]]); return w.has(k); }`,
+        ).result,
+      ),
+    ).toBe(true);
+  });
+
+  it("抽象键仍保守：w.get(anyKey) / w.has(anyKey) 不折精确值", () => {
+    const get = evalAbs(
+      `export function f(k) { const w = new WeakMap(); w.set(k, 1); return w.get(k); }`,
+      [anyAbs],
+    );
+    expect(["unknown", "sum", "prim", "any"]).toContain(shapeK(get.result));
+    expect(litOf(get.result)).not.toBe(1);
+    const has = evalAbs(
+      `export function f(k) { const w = new WeakMap(); w.set(k, 1); return w.has(k); }`,
+      [anyAbs],
+    );
+    expect(litOf(has.result)).toBeUndefined();
+  });
+
+  it("抽象构造实参保持 cardinalityUnknown：已知对象键 get 仍保守", () => {
+    const r = evalAbs(
+      `export function f(x) { const k = {}; return new WeakMap(x).get(k); }`,
+      [anyAbs],
+    );
+    expect(shapeK(r.result)).toBe("unknown");
+    expect(isUndefLit(r.result)).toBe(false);
+  });
+
+  it("私有字段 helper 模式（WeakMap state.has/get/set）在正常构造实例上精确", () => {
+    const src = `
+      var __classPrivateFieldGet = function(receiver, state, kind, f) {
+        if (typeof state === "function" ? receiver !== state || !f : !state.has(receiver))
+          throw new TypeError("Cannot read private member");
+        return kind === "a" ? f.call(receiver) : f ? f.value : state.get(receiver);
+      };
+      var __classPrivateFieldSet = function(receiver, state, value, kind, f) {
+        if (typeof state === "function" ? receiver !== state || !f : !state.has(receiver))
+          throw new TypeError("Cannot write private member");
+        return kind === "a" ? f.call(receiver, value) : f ? f.value = value : state.set(receiver, value), value;
+      };
+      var _x = new WeakMap();
+      class C {
+        constructor(v) { _x.set(this, void 0); __classPrivateFieldSet(this, _x, v, "f"); }
+        read() { return __classPrivateFieldGet(this, _x, "f"); }
+      }
+      export function f(v) { return new C(v).read(); }
+    `;
+    const r = evalAbs(src, [num7Abs]);
+    expect(litOf(r.result)).toBe(7);
+    expect(throwsTypeError(r.throws)).toBe(false);
+  });
+
+  it("构造器抛错 ⇒ bare 实例不得把 WeakMap.has 折 exact false（方法签名不回退为 never）", () => {
+    const src = `
+      var state = new WeakMap();
+      function getP(receiver, st) {
+        if (!st.has(receiver)) throw new TypeError("bad");
+        return st.get(receiver);
+      }
+      export class C {
+        constructor() { state.set(this, 7); throw new Error("boom"); }
+        m() { return getP(this, state); }
+      }
+    `;
+    const r = checkSource("/t/private-bare.js", src, pTrue, { entryThrows: "off" });
+    const sig = r.signatures.find((s) => s.name === "C.m");
+    expect(sig).toBeDefined();
+    expect(sig?.conf).not.toBe("exact");
+    expect(sig?.display).not.toBe("never");
   });
 
   it("w.set(k,1) 恒返 receiver：=== w 折精确 true（修复前精确 false，断链式）", () => {
@@ -246,12 +346,11 @@ describe("借用 .call/.apply/.bind 在 brand 实例方法值上转发既有派�
     expect(litOf(evalAbs(`export function f() { const m = new Map([["k", 1]]); const g = m.get; return g.call(m, "k"); }`).result)).toBe(1);
   });
 
-  it("WeakMap 借用走同一面：set.call 定抛 / get.call 诚实 unknown / set.call(k)===w 折 true", () => {
+  it("WeakMap 借用走同一面：set.call 定抛 / get.call 精确 1 / set.call(k)===w 折 true", () => {
     const t = evalAbs(`export function f() { const w = new WeakMap(); try { w.set.call(w, 1, 2); return "no-throw"; } catch (e) { return e.constructor.name; } }`);
     expect(litOf(t.result)).toBe("TypeError");
     const g = evalAbs(`export function f() { const w = new WeakMap(); const k = {}; w.set(k, 1); return w.get.call(w, k); }`);
-    expect(isUndefLit(g.result)).toBe(false);
-    expect(shapeK(g.result)).toBe("unknown");
+    expect(litOf(g.result)).toBe(1);
     expect(litOf(evalAbs(`export function f() { const w = new WeakMap(); const k = {}; return w.set.call(w, k, 1) === w; }`).result)).toBe(true);
   });
 

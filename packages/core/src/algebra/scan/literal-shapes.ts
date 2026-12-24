@@ -80,6 +80,7 @@ import type { Abs } from "../abs.ts";
 import { getSlot } from "../objects.ts";
 import { accessorReadDomain } from "../accessors.ts";
 import { mayBeUndefinedAbs, nonUndefinedAbsValues } from "../leq.ts";
+import { assertImplies } from "../postcondition.ts";
 import { projectAbsPath } from "./path-projection.ts";
 import {
   derefConstraint,
@@ -94,6 +95,7 @@ import type { CheckIssue } from "../check/check-report.ts";
 import type { RefineEntry } from "../refine.ts";
 import type { Pred } from "../pred.ts";
 import { predToString } from "../pred.ts";
+import type { Term } from "../term.ts";
 import { formatAbs } from "../format/format.ts";
 import { DIAG } from "../diagnostics/diag-codes.ts";
 import { assertNeverShape } from "../check/shape-kinds.ts";
@@ -140,13 +142,14 @@ function derefDeep(c: NudoConstraint): NudoConstraint {
  * - `nullish`：`null` / `undefined`（`shape.k === "unknown"` **且有 term**）
  * - `opaque` ：无信息（unknown / any / never）⇒ 不猜
  */
-type ArgForm = "shape" | "array" | "scalar" | "nullish" | "opaque";
+type ArgForm = "shape" | "array" | "scalar" | "nullish" | "eff" | "opaque";
 
 function argFormOf(a: Abs): ArgForm {
   const sh = a.shape;
   const s = sh.k === "brand" ? sh.shape.shape : sh;
   if (s.k === "obj") return "shape";
   if (s.k === "arr" || s.k === "tuple") return "array";
+  if (s.k === "eff") return "eff";
   if (s.k === "prim") return "scalar";
   if (s.k === "unknown" || s.k === "any" || s.k === "never") {
     return nullishKindOf(a) !== undefined ? "nullish" : "opaque";
@@ -162,11 +165,12 @@ function argFormOf(a: Abs): ArgForm {
  * - `scalar` ：带 `prim` 或 `preds`（`number()` / `lit(1)` / `number().gt(0)`）
  * - `any`    ：四者皆空（`any()`）⇒ 接受一切
  */
-type MemberForm = "shape" | "array" | "scalar" | "any";
+type MemberForm = "shape" | "array" | "scalar" | "eff" | "any";
 
 function memberFormOf(m: NudoConstraint): MemberForm {
-  if (m.fields) return "shape";
-  if (m.element) return "array";
+  if (m.fields || m.index || m.brand) return "shape";
+  if (m.element || m.tuple) return "array";
+  if (m.eff) return "eff";
   if (m.prim !== undefined || m.preds.length > 0) return "scalar";
   return "any";
 }
@@ -259,6 +263,118 @@ function argTypeofName(arg: Abs): string | undefined {
 }
 
 /**
+ * 契约的**原语域** vs 实参的域兼容性（三值：true 兼容 / false 确定不兼容 /
+ * undefined 不可判定，不猜）。
+ *
+ * 根因：union 成员的实例化（`instantiateOnTermScoped`）对「prim + pred」成员
+ * **不补 typeof 原子**（保 union 的 `or` 形态可判），pred 通道只拿到谓词本身
+ * ⇒ `union(string().min(1), number())` 收到数组 `[1, 2]` 时 `length(x) ≥ 1`
+ * 在数组长度上为真 ⇒ 类型域错误的实参通过；`sum` 实参（如 `x ? 1 : true`）
+ * 同样绕过 `checkReqs` 的 `typeof` 通道（`argTypeofName(sum)` 为 undefined）
+ * ⇒ 确定不兼容却零诊断。这里只看**域**（不看界/值谓词），复用既有形态判定，
+ * 由 checkReqs / checkFieldConstraint 在既有通道没有裁决时补位；不触碰谓词
+ * 实例化与产物面（dts / zod / standard / guard 口径不变）。
+ *
+ * 覆盖：
+ * - 标量 `prim` 约束（含 sum 实参逐臂判定；`.optional()` 放行 undefined）；
+ * - union（任一支兼容 ⇒ 兼容；全部确定不兼容 ⇒ 不兼容；有不可判定支 ⇒ 不猜）；
+ * - `lit(null)` / `lit(undefined)` 成员（nullish-only 域，union/nullable 用）；
+ * - 无义务 `any()` 成员（接受一切）。
+ * 结构约束（shape / array / tuple / brand / eff / fn / klass）归结构通道，
+ * 这里返回 undefined（不越权 / 不双报）。
+ */
+function constraintDomainVerdict(
+  constraint: NudoConstraint,
+  arg: Abs,
+): boolean | undefined {
+  // sum 实参：逐臂判定；任一臂可能兼容 ⇒ 兼容，全部确定不兼容 ⇒ 不兼容
+  if (arg.shape.k === "sum") {
+    const arms = arg.shape.members;
+    if (arms.length === 0) return undefined;
+    let unknown = false;
+    for (const arm of arms) {
+      if (arm.shape.k === "never") continue;
+      const v = constraintDomainVerdict(constraint, arm);
+      if (v === true) return true;
+      if (v === undefined) unknown = true;
+    }
+    return unknown ? undefined : false;
+  }
+  if (arg.shape.k === "never") return true;
+  const c = derefDeep(constraint);
+  if (c.ref || c.relational) return undefined;
+  // .optional()：顶层契约位允许 undefined
+  if (c.isOptional && nullishKindOf(arg) === "undefined") return true;
+  // union：析取域（任一成员兼容即兼容；全部确定不兼容才不兼容）
+  if (c.members && c.members.length > 0) {
+    let unknown = false;
+    for (const m of c.members) {
+      const v = constraintDomainVerdict(m, arg);
+      if (v === true) return true;
+      if (v === undefined) unknown = true;
+    }
+    return unknown ? undefined : false;
+  }
+  // 结构约束归结构通道（checkShapeReqs / 元素门 / P1 形状门），此处不越权
+  if (
+    c.fields ||
+    c.index ||
+    c.element ||
+    c.tuple ||
+    c.brand ||
+    c.eff ||
+    c.fn ||
+    c.klass
+  ) {
+    return undefined;
+  }
+  if (c.prim === undefined) {
+    // any()（无 prim / 无 preds）接受一切
+    if (c.preds.length === 0) return true;
+    // nullish-only（lit(null) / lit(undefined)）：union/nullable 的 nullish 支
+    let want: "null" | "undefined" | undefined;
+    for (const p of c.preds) {
+      for (const atom of flattenPred(p)) {
+        const nv = predEqNullish(atom);
+        if (!nv) return undefined;
+        const cur = nv.value === null ? "null" : "undefined";
+        if (want !== undefined && want !== cur) return undefined;
+        want = cur;
+      }
+    }
+    if (want === undefined) return undefined;
+    const nk = nullishKindOf(arg);
+    if (nk !== undefined) return nk === want;
+    const k = arg.shape.k;
+    if (
+      k === "prim" ||
+      k === "obj" ||
+      k === "arr" ||
+      k === "tuple" ||
+      k === "fn" ||
+      k === "brand" ||
+      k === "eff"
+    ) {
+      return false;
+    }
+    return undefined;
+  }
+  // 标量 prim 域
+  if (c.isOptional && nullishKindOf(arg) === "undefined") return true;
+  const actual = argTypeofName(arg);
+  if (actual === undefined) return undefined;
+  return actual === c.prim;
+}
+
+/** 契约域是否**确定**与实参不兼容（nullish/prim/union；不猜 unknown/any）。 */
+function constraintDomainIncompatible(
+  constraint: NudoConstraint,
+  arg: Abs,
+): boolean {
+  return constraintDomainVerdict(constraint, arg) === false;
+}
+
+/**
  * 谓词原子是否挂在**参数自身**（var 项）上。
  *
  * 结构成员（shape / array）实例化出来的原子挂在**字段 / 元素**上
@@ -271,6 +387,8 @@ function predOnVar(p: Pred): boolean {
     case "ne":
       return p.a.op === "var" || p.b.op === "var";
     case "typeof":
+    case "startsWith":
+    case "endsWith":
       return p.t.op === "var";
     case "gt":
     case "ge":
@@ -319,6 +437,13 @@ function orMembersOnVar(or: { op: "or"; args: Pred[] }): boolean {
  * 无信息（unknown / any / never / sum）⇒ 不猜（返回 false 会让 any 实参变
  * 假红，与「any ≤ 任意目标」口径冲突）。
  */
+/** `get(array, "0")` 形态（tuple 元素谓词）；与 `get(obj, "field")` 区分。 */
+function isTupleIndexGet(t: Term): boolean {
+  if (t.op !== "app" || t.fn !== "get") return false;
+  const key = t.args[1];
+  return key?.op === "lit" && typeof key.value === "string" && /^\d+$/.test(key.value);
+}
+
 function memberImpossible(
   q: Pred,
   arg: Abs,
@@ -329,7 +454,12 @@ function memberImpossible(
   const atoms = q.op === "and" ? q.args : [q];
   for (const atom of atoms) {
     if (atom.op === "typeof") {
-      if (atom.t.op === "app" && atom.t.fn === "get" && form !== "shape")
+      if (
+        atom.t.op === "app" &&
+        atom.t.fn === "get" &&
+        form !== "shape" &&
+        !(form === "array" && isTupleIndexGet(atom.t))
+      )
         return true;
       continue;
     }
@@ -341,7 +471,11 @@ function memberImpossible(
       // 长度可判（字符串字数 / tuple 元素个数）时由 judgeLiteralPred 裁决；
       // 不可判且实参没有 length 语义（form !== "array"）⇒ 该成员不可能满足。
       if (argLen === undefined && form !== "array") return true;
-    } else if (a.fn === "get" && form !== "shape") {
+    } else if (
+      a.fn === "get" &&
+      form !== "shape" &&
+      !(form === "array" && isTupleIndexGet(a))
+    ) {
       return true;
     }
   }
@@ -429,6 +563,9 @@ function memberDomainKind(q: Pred): string | undefined {
     }
     case "typeof":
       return q.t.op === "var" ? q.type : undefined;
+    case "startsWith":
+    case "endsWith":
+      return q.t.op === "var" ? "string" : undefined;
     case "gt":
     case "ge":
     case "lt":
@@ -535,6 +672,7 @@ export function checkReqs(
       string | undefined,
       boolean | undefined,
       number | undefined,
+      NudoConstraint | undefined,
     ]
   >,
   paramNames: string[],
@@ -549,12 +687,21 @@ export function checkReqs(
   skipParams?: ReadonlySet<number>,
 ): void {
   const out = ctx.out;
-  for (const [idx, pred, fieldPath, contractParam, rest, fieldIndex] of reqs) {
+  for (const [
+    idx,
+    pred,
+    fieldPath,
+    contractParam,
+    rest,
+    fieldIndex,
+    constraint,
+  ] of reqs) {
     if (skipParams?.has(idx)) continue;
     const argIdx = argIndexOf(idx);
     if (argIdx === undefined) continue;
     let arg = absArgs[argIdx];
     if (!arg) continue;
+    const issuesBefore = out.length;
     // Bug 400：rest 形参 → 值 = 该位之后**全部实参**聚成的数组（不是第 i 个）
     if (rest) arg = restArgAbs(absArgs.slice(argIdx));
     // C4.1：解构契约展示名优先用契约面（x），不回落到求值占位 _p0
@@ -629,6 +776,25 @@ export function checkReqs(
             formatAbs(arg),
             `typeof ${paramName} = "${expected}"`,
             `use a value of type ${expected}, or relax the refine on ${paramName}`,
+          );
+        }
+        continue;
+      }
+      // P1.2.8：字符串前缀/后缀通道（`string().startsWith(...)` / `.endsWith(...)`）：
+      // 字面量实参直接判定（字符串前缀/后缀；非字符串字面量确定违反），非字面量
+      // 实参判不了（不猜）；typeof 通道已报时让位（同一条违例只报一次）。
+      if (p.op === "startsWith" || p.op === "endsWith") {
+        if (p.t.op !== "var" || typeofReported) continue;
+        const r = judgeLiteralPred(p, arg, argLen);
+        if (r === false) {
+          pushPrecondIssue(
+            out,
+            displayName,
+            paramName,
+            loc,
+            formatAbs(arg),
+            predToString(p),
+            `use a value satisfying ${predToString(p)}, or relax the precondition on ${paramName}`,
           );
         }
         continue;
@@ -878,7 +1044,65 @@ export function checkReqs(
         }
       }
     }
+    // 原语域补位：谓词通道未能裁决（例如 union 成员的 prim+pred 在实例化时
+    // 不带 typeof、或 sum 实参绕过 typeof 通道）时，若契约域与实参**确定**
+    // 不兼容则报违例；不可判定/兼容一律不猜（不制造假红、不与既有通道双报）。
+    if (constraint !== undefined && out.length === issuesBefore) {
+      const c = derefDeep(constraint);
+      if (constraintDomainIncompatible(c, arg)) {
+        const prim = c.prim;
+        pushPrecondIssue(
+          out,
+          displayName,
+          paramName,
+          loc,
+          formatAbs(arg),
+          prim !== undefined ? `typeof ${paramName} = "${prim}"` : formatConstraint(c),
+          prim !== undefined
+            ? `use a value of type ${prim}, or relax the refine on ${paramName}`
+            : `use a value satisfying ${formatConstraint(c)}, or relax the precondition on ${paramName}`,
+        );
+      }
+    }
   }
+}
+
+/**
+ * P1 契约形状（tuple / brand / eff）的调用点结构检查。
+ *
+ * 这些形状没有 `fields` / `element` 的逐槽遍历路径；直接复用单一 Abs 语义
+ * `constraintToEntryAbs + leqAbs` 裁决，避免另写一套近似规则。unknown/any/never
+ * 无信息实参不猜；其余确定实参按 leq 结果报违例（fail-closed 形状的谓词通道
+ * 不参与该裁决）。
+ */
+function checkP1ShapeAgainstAbs(
+  ctx: LiteralScanCtx,
+  displayName: string,
+  paramName: string,
+  constraint: NudoConstraint,
+  absArg: Abs,
+  path: string,
+  loc?: { start: { line: number; column: number } },
+  actualOf?: Abs,
+): boolean {
+  const c = derefDeep(constraint);
+  if (!c.tuple && !c.brand && !c.eff) return false;
+  if (c.isOptional && nullishKindOf(absArg) === "undefined") return false;
+  const k = absArg.shape.k;
+  if (k === "never" || ((k === "unknown" || k === "any") && !absArg.term)) return false;
+  const proof = assertImplies(absArg, c);
+  if (proof.status !== "disproved") return false;
+  const shown = formatConstraint(c);
+  pushPrecondIssue(
+    ctx.out,
+    displayName,
+    paramName,
+    loc,
+    formatAbs(actualOf ?? absArg),
+    shown,
+    `use a value satisfying ${shown}`,
+  );
+  return true;
 }
 
 /**
@@ -903,7 +1127,7 @@ export function checkShapeAgainstAbs(
   // Bug 439：`lazy(() => shape(...))` 的结构信息在 thunk 里 ⇒ 先 deref
   // （包装自身 `fields` 为空 ⇒ 不 deref 就被下面的 `!constraint.fields` 丢掉）
   const c = derefDeep(constraint);
-  if (!c.fields) return false;
+  if (!c.fields && !c.index) return false;
   // Bug 17：契约级可选位（`shape(...).optional()`）明确允许 `undefined`
   // ⇒ dts 写 `x?`、guard 接受 undefined、check 签名写 `{…} | undefined`。
   // `undefined` 的 Abs 是「unknown 形状 + lit term」，会被下面 1021 的
@@ -954,7 +1178,8 @@ export function checkShapeAgainstAbs(
     return false;
   }
 
-  for (const [key, field] of Object.entries(c.fields) as Array<
+  const failedFieldKeys = new Set<string>();
+  for (const [key, field] of Object.entries(c.fields ?? {}) as Array<
     [string, NudoField]
   >) {
     const slot = getSlot(slots, key);
@@ -998,12 +1223,44 @@ export function checkShapeAgainstAbs(
         ? nonUndefinedAbsValues(fieldValue)
         : [fieldValue];
     for (const v of fieldValues) {
+      const before = out.length;
       checkFieldConstraint(
         ctx,
         displayName,
         paramName,
         field.constraint,
         v,
+        fieldPath,
+        loc,
+      );
+      if (out.length > before) failedFieldKeys.add(key);
+    }
+  }
+  if (c.index) {
+    const actualIndex = value.shape.k === "obj" ? value.shape.index : undefined;
+    if (actualIndex !== undefined) {
+      checkFieldConstraint(
+        ctx,
+        displayName,
+        paramName,
+        c.index.value,
+        actualIndex.value,
+        `${path}[*]`,
+        loc,
+      );
+    }
+    for (const [key, slot] of Object.entries(slots) as Array<
+      [string, { value: Abs; optional?: boolean; internal?: boolean; symbolKey?: boolean }]
+    >) {
+      if (slot.internal === true || slot.symbolKey === true) continue;
+      if (failedFieldKeys.has(key)) continue;
+      const fieldPath = path === paramName ? `${paramName}.${key}` : `${path}.${key}`;
+      checkFieldConstraint(
+        ctx,
+        displayName,
+        paramName,
+        c.index.value,
+        slot.value,
         fieldPath,
         loc,
       );
@@ -1138,10 +1395,26 @@ export function checkFieldConstraint(
 ): void {
   const out = ctx.out;
   if (fieldAbs.shape.k === "unknown" && !fieldAbs.term) return;
+  const issuesBefore = out.length;
 
   // Bug 439：`lazy(() => number())` 之类的字段约束，prim / preds 都在 thunk 里
   // ⇒ 先 deref 再判（包装自身 prim/preds 全空 ⇒ 义务被静默丢弃）
   const c = derefDeep(constraint);
+
+  // P1 结构形状：tuple / brand / eff 走单一 Abs 语义（不与字段/数组近似混用）。
+  if (c.tuple || c.brand || c.eff) {
+    checkP1ShapeAgainstAbs(
+      ctx,
+      displayName,
+      paramName,
+      c,
+      fieldAbs,
+      fieldPath,
+      loc,
+      actualOf,
+    );
+    return;
+  }
 
   // prim 类型
   //
@@ -1167,6 +1440,20 @@ export function checkFieldConstraint(
       // 无 prim 信息：nullish（有 term）**确定**违反裸 prim 契约；
       // 其它（无 term 的 unknown / any）不可证 ⇒ 不猜。
       if (nullishKindOf(fieldAbs) !== undefined && !hasEqDomain) {
+        pushPrecondIssue(
+          out,
+          displayName,
+          paramName,
+          loc,
+          formatAbs(actualOf ?? fieldAbs),
+          `typeof ${fieldPath} = "${c.prim}"`,
+          `change ${fieldPath} to ${c.prim}`,
+        );
+        return;
+      }
+      // sum / 可确定全臂不兼容的实参：`argScalarKind` 对 sum 落 undefined，
+      // 但原语域仍可确定不兼容 ⇒ 用契约域补位（不猜 unknown/any）。
+      if (constraintDomainIncompatible(c, fieldAbs)) {
         pushPrecondIssue(
           out,
           displayName,
@@ -1209,8 +1496,8 @@ export function checkFieldConstraint(
     }
   }
 
-  // 嵌套 shape
-  if (c.fields) {
+  // 嵌套 shape / record
+  if (c.fields || c.index) {
     checkShapeAgainstAbs(ctx, displayName, paramName, c, fieldAbs, fieldPath, loc);
   }
 
@@ -1328,6 +1615,25 @@ export function checkFieldConstraint(
       `use a ${fieldPath} satisfying ${formatConstraint(c)}`,
     );
   }
+  // union 字段：非字面量 / sum 实参的**原语域**补位（union 成员实例化不补
+  // typeof ⇒ `array(number()).min(1)` 这类长度谓词在错误域实参上可能为真）。
+  // 既有通道（prim 门 / 字面量域块）已报过则让位（不双报）。
+  if (
+    c.members &&
+    c.members.length > 0 &&
+    out.length === issuesBefore &&
+    constraintDomainIncompatible(c, fieldAbs)
+  ) {
+    pushPrecondIssue(
+      out,
+      displayName,
+      paramName,
+      loc,
+      formatAbs(actualOf ?? fieldAbs),
+      `${fieldPath} ∈ ${formatConstraint(c)}`,
+      `use a ${fieldPath} satisfying ${formatConstraint(c)}`,
+    );
+  }
 }
 
 /** 对带 shape / array / int / prim 的 refine 做结构检查 */
@@ -1357,7 +1663,18 @@ export function checkShapeReqs(
     // `domain-membership` 同口径）。
     // Bug 433：union 约束的结构义务在**成员**里 ⇒ 闸门也要放行 union。
     const c = derefDeep(entry.constraint);
-    if (!c.fields && !c.element && !isIntFlag(c) && !c.prim && !c.members) continue;
+    if (
+      !c.fields &&
+      !c.index &&
+      !c.element &&
+      !c.tuple &&
+      !c.brand &&
+      !c.eff &&
+      !isIntFlag(c) &&
+      !c.prim &&
+      !c.members
+    )
+      continue;
     const argIdx = argIndexOf(idx);
     if (argIdx === undefined) continue;
     let arg = absArgs[argIdx];
@@ -1395,9 +1712,14 @@ export function checkShapeReqs(
       checkUnionIntObligation(ctx, displayName, paramName, c, entry.pred, arg, loc);
       continue;
     }
+    // P1 结构形状：tuple / brand / eff 走单一 Abs 语义。
+    if (c.tuple || c.brand || c.eff) {
+      checkP1ShapeAgainstAbs(ctx, displayName, paramName, c, arg, paramName, loc);
+      continue;
+    }
     // 裸 prim 已由 checkReqs 的 typeof pred 覆盖；此处只处理 shape/array/int
-    // shape 字段
-    if (c.fields) {
+    // shape 字段 / record 索引
+    if (c.fields || c.index) {
       if (checkShapeAgainstAbs(ctx, displayName, paramName, c, arg, paramName, loc)) {
         notObject.add(idx);
       }
@@ -1497,7 +1819,9 @@ function checkUnionMembers(
   const members = (c.members ?? []).map(derefDeep);
   // `any()` 成员：接受一切 ⇒ union 无结构义务
   if (members.some((m) => memberFormOf(m) === "any")) return;
-  const structural = members.filter((m) => m.fields || m.element);
+  const structural = members.filter(
+    (m) => m.fields || m.index || m.element || m.tuple || m.brand || m.eff,
+  );
   if (structural.length === 0) return;
   const form = argFormOf(arg);
   // 实参形态必须与某个结构成员形态**一致**才接管（否则该实参只能由标量
@@ -1512,7 +1836,9 @@ function checkUnionMembers(
   for (const m of matching) {
     const tmp: CheckIssue[] = [];
     const sub: LiteralScanCtx = { ...ctx, out: tmp };
-    if (form === "shape") {
+    if (m.tuple || m.brand || m.eff) {
+      checkP1ShapeAgainstAbs(sub, displayName, paramName, m, arg, paramName, loc);
+    } else if (form === "shape") {
       checkShapeAgainstAbs(sub, displayName, paramName, m, arg, paramName, loc);
     } else {
       checkArrayElements(sub, displayName, paramName, m, arg, loc);
@@ -1549,7 +1875,7 @@ function checkUnionMembers(
 function unionMemberMayAcceptNumber(m: NudoConstraint): boolean {
   if (m.lazy) return true; // 判不准 ⇒ 放行（不猜）
   if (m.members) return m.members.some(unionMemberMayAcceptNumber);
-  if (m.fields || m.element || m.fn) return false;
+  if (m.fields || m.index || m.element || m.fn) return false;
   if (isIntFlag(m)) return false;
   if (m.prim === "number") return true;
   if (m.prim !== undefined) return false;

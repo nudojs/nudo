@@ -18,9 +18,9 @@ npx nudojs check path/to/file.js
 ```
 
 ```bash
-nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--summary] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
-           [--profile adoption|strict]
+           [--profile adoption|near-strict|strict]
 ```
 
 ![check validate vs export project](/img/check-vs-export.svg)
@@ -44,35 +44,30 @@ nudo check user.js
 ```
 
 ```text
-nudo check  user.js
-FAILED
-  2 error · 0 warning · 2 info · 3 fn
-
+nudo check  user.js  FAILED  2 error · 0 warning · 2 info · 3 fn
 signatures
   getName(user: any) => any  throws TypeError
   subtract(a: any, b: any) => number  throws TypeError
   clamp(n: any, lo: any, hi: any) => any
-
 issues
   [ERROR L1 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   getName(user: any) => any    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → property 'name' on any (unconstrained value) → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   getName(user: any) => any    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → property 'name' on any (unconstrained value) → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L5 subtract] subtract (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   subtract(a: any, b: any) => number    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   subtract(a: any, b: any) => number    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [INFO L1] export 'getName' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
   [INFO L5] export 'subtract' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
-
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
-    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+  nudo init — write a near-strict baseline config (unconstrained L2 → warning)
+  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file
+  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings
 ```
 
 The `onboarding` block is printed only when the whole run is pristine — zero `@nudo:*` directives, zero `nudo` config — and every error is L2. It never changes the exit code and disappears once a directive or config exists.
@@ -100,6 +95,8 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:partial-result` | L1 | info | Result Abs carries `#partial` confidence — observation only |
 | `nudo:contract-param-mismatch` | L1 | error | Handwritten contract param name is not on the formal surface |
 | `nudo:contract-conflict` | L1 | error | Handwritten contract conjunction unsatisfiable |
+| `nudo:contract-deprecated` | L1 | warning | Resolved call targets a contract export marked `.deprecated(reason?)` or an escape marker with `deprecated` — non-gating per-call nudge; local and package contracts share the rule |
+| `nudo:contract-signature` | L1 / package | error | Signed package-contract required by pinned trust keys is missing/tampered/unknown-key; fails before execution |
 | `nudo:contract-load` | L1 | error | Sidecar file failed to load (parse / import / resolution error) |
 | `nudo:contract-name-clash` | L1 | error | Sidecar export name collides with a source export, or emit would overwrite a handwritten binding (handwritten wins, write skipped) |
 | `nudo:contract-cycle` | L1 | error | Sidecar `@nudo:import` chain forms a cycle |
@@ -107,7 +104,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:contract-drift` | L1 | warning | Persisted `@generated` segment ≠ today's recomputed contract (also surfaced by `nudo health`; does not gate exit) |
 | `nudo:contract-entry-only` | L1 | info | Export has no contract root and no call-site domain (only synthesized `entry@`) — coverage gap, not a gate failure |
 | `nudo:contract-setter-only` | L1 | warning | A sidecar contract targets a setter-only class accessor — setters are not entries (a getter is), so the contract is not enforced; does not gate exit |
-| `nudo:dual-entry` | L1 | info | Browser/node dual entrypoints: call-site records do not cross files — analysis observes only one entry variant |
+| `nudo:dual-entry` | L1 | info | Browser/node dual entrypoints: call-site records do not cross files — analysis observes only one entry variant. Browser entries can add `/// @nudo:env web`, node entries `/// @nudo:env node` (or project `nudo.env`) |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` target outside the `package.json#nudo.contract.emit` allowlist — write skipped |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` section hand-merged into one multi-declarator export — kept verbatim |
 | `nudo:contract-not-projectable` | L1 | error | Assembled sidecar failed round-trip re-parse — nothing written (engine debt) |
@@ -121,7 +118,7 @@ The `onboarding` block is printed only when the whole run is pristine — zero `
 | `nudo:unsupported-syntax` | engine | warning | A declaration uses syntax the model does not cover (`using` / `await using`, class `accessor`, decorators, merged `namespace` / `enum`) — that declaration degrades to `unknown`; siblings are still analyzed. Opt out with `@nudo:skip => T` / `// @nudo:opaque => T` |
 | `nudo:recursion-truncated` | engine | info | Recursive evaluation cut short — `reason: cycle` (same abstract args on stack; a budget cannot lift it) or `depth`/`calls` (budget ran out) |
 | `nudo:loop-truncated` | engine | info | Loop exit condition stayed concrete-true past the iteration budget; loop state widened (not the call budget) |
-| `nudo:type-expansion-truncated` | engine | info | A type annotation hit a type-expansion bound (a recursive type unfolded to its depth limit, or the expansion budget); the declared domain past the bound widened to `any` (not the call budget) |
+| `nudo:type-expansion-truncated` | engine | info | Explicit TS-annotation mapping only (not emitted by Route A analysis): a type annotation hit a type-expansion bound (a recursive type unfolded to its depth limit, or the expansion budget); the declared domain past the bound widened to `any` (not the call budget) |
 | `nudo:fork-truncated` | engine | info | Branch-expansion (`$fork`) budget hit; result widened |
 | `nudo:host-effect-blocked` | engine | info | Host side-effect function (`fetch` / timers / …) not executed during analysis — result widened to `unknown#opaque`. Mock with `@nudo:mock` / `@nudo:env` |
 | `nudo:internal` | engine | error | The check gate could **not** run to completion for this file (engine internal fallback — e.g. the module failed to evaluate) ⇒ the file's exports could not be verified ⇒ **fail-closed**: `nudo check` exits non-zero and `nudo health` reports `Result: FAIL`. Distinct from `nudo:unsupported-syntax` (a single declaration degraded locally) and from `nudo:opaque-result` (inference precision) |
@@ -225,14 +222,16 @@ Semantics:
 
 Persist these in `package.json#nudo.check` — config block: [CLI Reference](../api/cli-reference.md#nudo-check).
 
-### Profiles: adoption vs strict
+### Profiles: near-strict, adoption, and strict {#profiles-adoption-vs-strict}
 
 `--profile` is a **named L2 preset** — it is not a way to turn the gate off:
 
 - `strict` (default) — L2 `entry-may-throw` is **error**.
-- `adoption` — migration profile: L2 entry may-throw demoted to **warning** (exit 0), while **L1 explicit contract violations stay error**. Adoption never swallows L1.
+- `near-strict` (written by `nudo init`) — L2 `entry-may-throw` stays **error** for entries with an explicit contract (sidecar `fn(...)`, `@nudo:contract`, or `@nudo:throws`), and is demoted to **warning** (exit 0) for unconstrained entries; **L1 explicit contract violations stay error** and `nudo:module-throw` stays error.
+- `adoption` — migration profile: L2 entry may-throw demoted to **warning** (exit 0) for all entries, while **L1 explicit contract violations stay error**. Adoption never swallows L1.
 
 ```bash
+nudo check src/ --profile near-strict
 nudo check src/ --profile adoption
 ```
 
@@ -242,7 +241,7 @@ Persist it under `package.json#nudo.check.profile` instead of passing the flag:
 {
   "nudo": {
     "check": {
-      "profile": "adoption"
+      "profile": "near-strict"
     }
   }
 }
@@ -251,7 +250,7 @@ Persist it under `package.json#nudo.check.profile` instead of passing the flag:
 L2 entry-throws severity resolves first-match:
 
 1. CLI `--entry-throws` — an explicit value overrides any profile
-2. CLI `--profile` (`adoption` → `warning`, `strict` → `error`)
+2. CLI `--profile` (`adoption` → `warning`, `near-strict` → `near-strict`, `strict` → `error`)
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. default `strict` (`error`)
@@ -271,6 +270,7 @@ All flags and `package.json#nudo.check` config are specified once in the [CLI Re
 | `--watch` / `-w` | Re-run on changes (flag, not a verb) |
 | `--json` | Machine-readable signatures + diagnostics (`CheckJson` / `CheckJsonMulti`) |
 | `--quiet` | Suppress the signature table — issues + summary + gate exit unchanged; a clean run prints one summary line (for large CI logs) |
+| `--summary` | Compact success/summary output for CI logs and agents: a clean batch prints one aggregate line (file count, status, error/warning/info/function counts); batches with issues print compact issues + summary (no signature table) only for affected files, then one aggregate line. Single-file clean runs match `--quiet`'s line. `--json --summary` emits a compact `kind:"summary"` document instead of the full `CheckJson`/`CheckJsonMulti` payload. Exit codes unchanged; incompatible with `--abs`, `--watch`, `--explain-unknown`, `--fix`, `--what-if`. `--json --summary` and `--summary` cannot be combined with those observation/materialization faces; `--gitlab` machine output is unchanged, and `--gha` annotations still fire. With `--quiet` too, `--summary` wins. See [CLI Reference](../api/cli-reference.md#nudo-check) for the compact JSON shape |
 | `--verbose` | Expand Abs signatures (term/pred/conf detail) |
 | `--abs` | Per-function algebra face (shape + conf; `--generalize` adds the symbolic term/pred α) — observation, still gates L1/L2 |
 | `--fn <name>` | With `--abs`: restrict to one function |
@@ -279,8 +279,9 @@ All flags and `package.json#nudo.check` config are specified once in the [CLI Re
 | `--from <paths…>` | Usage-site files injecting call records |
 | `--ignore-throws <names>` | Comma-separated L2 throw types to ignore (never swallows L1) |
 | `--entry-throws error\|warning\|off` | L2 severity (default `error`) |
-| `--profile adoption\|strict` | Gate profile (default `strict`); `adoption` ≡ L2 entry-throws `warning`, L1 stays error — see [Profiles](./check.md#profiles-adoption-vs-strict) |
+| `--profile adoption\|near-strict\|strict` | Gate profile (default `strict`); `near-strict` = L2 error for contracted entries / warning for unconstrained entries; `adoption` ≡ L2 entry-throws `warning`, L1 stays error — see [Profiles](./check.md#profiles-adoption-vs-strict) |
 | `--capabilities strict\|trusted` | Capability policy for untrusted source (default `strict`): side-effectful host globals and `node:` modules are hidden (`nudo:capability-denied`, value `unknown`); `trusted` restores the legacy `builtin-unknown` surface. Not a sandbox. |
+| `--isolated` | Run this check in an isolated child process under the Node permission model (read-only FS, no writes/network/child processes/addons, workers denied in the built CLI, allowlisted env, caches off). Refuses write/watch flags (`--fix`, `--write`, `--only`, `--dry-run`, `--gitlab`, `--watch`). Requires Node with `--allow-net` (Node 25+); fails closed otherwise. Host files stay readable; use a disposable no-secret runner. |
 | `--gha` | GitHub Actions inline annotations (`::error` / `::warning`); auto-enabled when `GITHUB_ACTIONS=true` |
 | `--gitlab` | GitLab Code Quality JSON array on stdout — redirect to `gl-code-quality-report.json` |
 
@@ -293,7 +294,24 @@ The sidecar / contract-plumbing codes (`nudo:contract-*`, `nudo:dual-entry`) are
 
 ## CI integration
 
-`nudo check` is the CI gate for contracts and entry throws — aligned with `tsc --noEmit`, except check **still prints signatures on success**. `--abs` remains observation but still gates on L1/L2 errors. Exit codes: `0` = no error-level diagnostic, `1` = any error-level diagnostic (L1 or non-ignored L2) — full table in [CLI Reference](../api/cli-reference.md#nudo-check). On large repos, add `--quiet` to keep logs signal-only: it suppresses the signature table (issues + summary + gate exit unchanged; a clean file prints one summary line).
+`nudo check` is the CI gate for contracts and entry throws — aligned with `tsc --noEmit`, except check **still prints signatures on success**. `--abs` remains observation but still gates on L1/L2 errors. Exit codes: `0` = no error-level diagnostic, `1` = any error-level diagnostic (L1 or non-ignored L2) — full table in [CLI Reference](../api/cli-reference.md#nudo-check). On large repos, add `--quiet` to keep logs signal-only: it suppresses the signature table (issues + summary + gate exit unchanged; a clean file prints one summary line). For large multi-file CI batches or agent runs, `--summary` goes further: a clean batch prints **one** aggregate line for the whole run, and an affected batch prints compact issue/summary reports only for the affected files (no signature table) before the aggregate line. `--json --summary` gives agents the same compactness as machine JSON.
+
+```bash
+# clean batch -> one aggregate line
+nudo check src/ --summary
+#   nudo check  42 files  OK  0 error · 0 warning · 0 info · 57 fn
+
+# failing batch -> compact affected-file report(s) + aggregate line
+nudo check src/ --summary
+#   nudo check  src/utils.js  FAILED  1 error · 0 warning · 0 info · 1 fn
+#     ...
+#   issues
+#     ...
+#   nudo check  42 files  FAILED  1 error · 0 warning · 0 info · 57 fn
+
+# compact machine summary (kind:"summary", only affected reports retained)
+nudo check src/ --json --summary
+```
 
 ### GitHub Actions
 
@@ -337,9 +355,10 @@ nudo check src/lib.js --json
 npx nudojs check packages/*/src
 ```
 
-**L2 adoption policy** — by default L2 (`nudo:entry-may-throw`) is error. Adopting on legacy JS? `--profile adoption` demotes only entry may-throw to warning while L1 stays error — semantics, persistence, and resolution order in [Profiles](./check.md#profiles-adoption-vs-strict):
+**L2 adoption policy** — by default L2 (`nudo:entry-may-throw`) is error. Adopting on a new package? `nudo init` writes the `near-strict` baseline: unconstrained entries become warnings while entries with an explicit contract stay error. On legacy JS, `--profile adoption` demotes only entry may-throw to warning while L1 stays error — semantics, persistence, and resolution order in [Profiles](./check.md#profiles-adoption-vs-strict):
 
 ```bash
+npx nudojs check . --profile near-strict
 npx nudojs check . --profile adoption
 ```
 

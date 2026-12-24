@@ -39,9 +39,9 @@ Declared on `initialize` (see [@nudojs/lsp API](../api/lsp.md)):
 
 | Capability | Server handler | Notes |
 |------------|----------------|-------|
-| Diagnostics | `validateText` (push) + `diagnosticProvider` (pull) | Adaptive debounce 300/400/800 ms; cancel-stale generations (A8); pull hits cache only when version + casesHash + depsHash match |
+| Diagnostics | `validateText` (push) + `diagnosticProvider` (pull) | Adaptive debounce 300/400/800 ms; cancel-stale generations (A8); pull hits cache only when version + sourceHash + casesHash + depsHash + config match |
 | Hover | `onHover` | Abs / intension; exported fn name shows `● contract / hw\|gen\|imp` (A7) |
-| Completion (`.`) | `onCompletion` | Inferred property/method members |
+| Completion (`.`) | `onCompletion` | Inferred property/method members; sidecar contract parameter shapes drive member completion inside the function body |
 | CodeLens | `onCodeLens` | **Observation selector**: `●/○ contract / hw\|gen\|imp` (default active) + persist/update; `●/○ case "…"` options follow (`nudo.selectCase` / `nudo.selectContract`) |
 | Inlay hints | `languages.inlayHint` | Case hints + Abs param/return (`derived` mark on implicit exports) |
 | Definition / References / Rename | standard LSP | Sidecar binding names included (A5) |
@@ -51,7 +51,7 @@ Declared on `initialize` (see [@nudojs/lsp API](../api/lsp.md)):
 | Semantic tokens (full) | `languages.semanticTokens` | Legend includes `contract` / `generated` / `derived` contract modifiers (A7) |
 | Execute command | `nudo.*` | `selectCase`, `contract`, `contract.draft`, `contract.emit`, agent tools |
 | Custom requests | `nudo/…` | Same handlers as commands (E5); slash-form is the protocol contract |
-| Pull diagnostics | `diagnosticProvider` | `interFileDependencies: false` |
+| Pull diagnostics | `diagnosticProvider` | `interFileDependencies: false`; `textDocument/diagnostic` per open document, `workspace/diagnostic` bounded workspace scan (sidecar-paired sources + contract modules; `resultId`/`previousResultIds` incremental `unchanged` reports) |
 
 **File detection (A1/A2):** targets are `.js` / `.mjs` / `.ts`. Shipped default is `nudo.analysis.mode = "exports"` — full gate semantics: [Coexistence](../guides/coexistence.md#when-to-use-modedirectives-vs-modeexports). CodeLens contract tier uses the broader target path even when diagnostics stay quiet for directive-less files.
 

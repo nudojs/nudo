@@ -97,12 +97,17 @@ export function projectModuleDtsInner(
             // TS2652：与 namespace 合并的声明不能自带默认导出 ⇒ 同 tsc 的形态
             // `declare function base(…)` + `export default base;`。
             if (form.kind === "default") {
-              for (let i = lines.length - projection.lines.length; i < lines.length; i++) {
+              const start = lines.length - projection.lines.length;
+              for (let i = start; i < lines.length; i++) {
                 const l = lines[i]!;
                 if (l.startsWith(`export default function ${local}`)) {
                   lines[i] = `declare function ${l.slice("export default function ".length)}`;
                 }
               }
+              // 重载 default 投影已带一条 `export default <local>;`；移到
+              // namespace 合并之后再发，避免重复默认导出（TS2528）。
+              const existingDefault = lines.lastIndexOf(`export default ${local};`);
+              if (existingDefault >= start) lines.splice(existingDefault, 1);
             }
             lines.push(
               `${form.kind === "named" ? "export " : ""}declare namespace ${local} {`,

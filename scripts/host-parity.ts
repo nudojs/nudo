@@ -256,7 +256,7 @@ function observeLspItems(result: unknown): Observation {
 
 type CheckJson = {
   issues?: Array<{ code?: string; severity?: string | number; message?: string }>;
-  signatures?: Array<{ name: string; params: string[]; paramTypes?: string[]; display: string }>;
+  signatures?: Array<{ name: string; params: string[]; paramTypes?: string[]; display: string; throws?: string }>;
 };
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean =>
@@ -378,12 +378,19 @@ function positionAfter(source: string, anchor: string): { line: number; characte
 }
 
 /** check --json 的签名行 ⇒ LSP signatureHelp 的 label 形态 `(a: A, b: B) => R`
- *  （与 `lsp-signature-help.test.ts` 同口径：弹窗不带被调者名，形参 `名: 类型`、返回位 `=> R`） */
+ *  （与 `lsp-signature-help.test.ts` 同口径：弹窗不带被调者名，形参 `名: 类型`、返回位 `=> R`）。
+ *  `check --json` 的 `display` 会把入口 may-throw 写在返回位后（`... throws X`，与签名行
+ *  同文）；signatureHelp 的 label 按对账口径只含形参 / 返回位，因此这里只剥掉该尾缀。 */
 function expectedSignatureLabel(json: CheckJson, fn: string): string | undefined {
   const sig = (json.signatures ?? []).find((s) => s.name === fn || s.name.endsWith(`.${fn}`));
   if (!sig) return undefined;
   const params = sig.params.map((p, i) => `${p}: ${sig.paramTypes?.[i] ?? "?"}`).join(", ");
-  return `(${params}) => ${sig.display}`;
+  const throwsSuffix = sig.throws ? ` throws ${sig.throws}` : "";
+  const ret =
+    throwsSuffix && sig.display.endsWith(throwsSuffix)
+      ? sig.display.slice(0, -throwsSuffix.length)
+      : sig.display;
+  return `(${params}) => ${ret}`;
 }
 
 /** agent 工具响应（`{ content: [{ text }], isError? }`）的文本与错误位 */

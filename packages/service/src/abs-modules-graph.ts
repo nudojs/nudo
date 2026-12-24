@@ -2,10 +2,11 @@
  * Host：import 图（相对 + 裸包 harvest）→ Abs 导出表 → 注入入口。
  * 读 fs / 解析路径 / harvest 在这里；core 只收 modules 表。
  */
+import "./babel/register.ts";
 
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { extractDirectivesQuiet, parse } from "@nudojs/parser";
+import { extractDirectivesQuiet, extractFileEnvNames, parse } from "@nudojs/parser";
 import {
   absFunction,
   bindingsOf,
@@ -23,16 +24,55 @@ import {
 } from "@nudojs/core";
 import { type File, type Node, type Program } from "@babel/types";
 import { bareSpecToAbsModules } from "@nudojs/harvester";
+import { resolvePackageContractForSpec, contractExportsToAbsModule } from "./package-contract.ts";
 import {
-  hashSource, stablePathKey, clearLiveImportRefreshers, BoundedLruMap,
-  isEsmProgram, collectDependencySpecsWithMode, parseModeFor, type DependencySpecEntry,
+  hashSource,
+  stablePathKey,
+  clearLiveImportRefreshers,
+  BoundedLruMap,
+  getSourceCompiler,
+  isEsmProgram,
+  collectDependencySpecsWithMode,
+  memoizeDepFingerprintEpoch,
+  parseModeFor,
+  type DependencySpecEntry,
 } from "@nudojs/core/internal";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
-import { moduleResolveCandidates, loadModuleOutcome, statFingerprint, type ModuleLoadOutcome } from "./load-module.ts";
+import {
+  moduleResolveCandidates,
+  loadModuleOutcome,
+  resolveModuleFileWithStat,
+  ModuleReadError,
+  statFingerprint,
+  type ModuleLoadOutcome,
+} from "./load-module.ts";
 import { resolveEvalInjection } from "./eval-injection.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { analysisGeneration } from "./analysis-generation.ts";
 import { mockDirectivesToAbsSeeds, mockSeedsToAbsMocks } from "./mock-abs.ts";
+import {
+  prepareSharedSourceAst,
+  preparedTransformFor,
+  recordPreparedTransform,
+  runWithSharedSourceAstScope,
+  sharedSourceAstFor,
+  withPreparedTransform,
+  type PreparedSourceTransform,
+} from "./analysis-source-ast.ts";
+import { setModuleDependencyResolver } from "./module-dependency-resolver.ts";
+import { collectEnvGlobals, collectEnvModules, mergeHarvestUnderEnv } from "./env-modules.ts";
+import { absolutizeEnvSpec, pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
+import { pathEnvContentFingerprint } from "./eval-cache.ts";
+import {
+  getProjectToolchainState,
+  getTransformToolchainState,
+  type ProjectToolchainState,
+} from "./toolchain/config.ts";
+import {
+  isToolchainTransformActive,
+  prepareToolchainModule,
+  type PreparedToolchainModule,
+} from "./source-toolchain.ts";
 
 /**
  * 模块 AST 的**源面严格性**（原生 strict mode code 判据）：
@@ -111,9 +151,129 @@ export function defaultAbsLoadModule(spec: string, fromFile: string): string | u
 }
 
 function resolveRel(spec: string, fromFile: string): string | null {
-  const r = readFirstRel(spec, fromFile);
-  // unreadable 也给路径：调用方据此读盘并把「不可读」报成不可读（不是缺失）
-  return r.kind === "missing" ? null : r.path;
+  // 只做候选 stat，不读内容：实际内容由 evalDep 的 loader / module cache 获取。
+  // 旧实现走 loadModuleOutcome 会把同一相对依赖读两遍（resolve 时读一遍并丢弃，
+  // evalDep 再读一遍）。stat 级真实故障仍返回候选路径，让上游报 unreadable 而非 missing。
+  try {
+    return resolveModuleFileWithStat(spec, fromFile)?.path ?? null;
+  } catch (e) {
+    if (e instanceof ModuleReadError) return e.path;
+    throw e;
+  }
+}
+
+/**
+ * 静态资源说明符（CSS/预处理器、图片、字体、音视频、wasm 等）：模块图不把它们
+ * 当 JS 源码求值。Babel 转换已删除的 import 不会进依赖表；转换后仍保留的资源
+ * import（由 bundler/loader 处理）在这里按外部/宿主资源跳过——不解析、不报
+ * missing/unreadable、不尝试 parse CSS 为 JS，也不污染依赖指纹。
+ *
+ * 仅按说明符扩展名判定（忽略 `?query`/`#hash`）；JS/TS/JSX/JSON 不在表内。
+ */
+const STATIC_ASSET_EXTENSIONS = new Set([
+  "css",
+  "scss",
+  "sass",
+  "less",
+  "styl",
+  "stylus",
+  "pcss",
+  "postcss",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "svg",
+  "webp",
+  "avif",
+  "ico",
+  "bmp",
+  "tif",
+  "tiff",
+  "woff",
+  "woff2",
+  "ttf",
+  "otf",
+  "eot",
+  "mp3",
+  "mp4",
+  "webm",
+  "ogg",
+  "wav",
+  "flac",
+  "aac",
+  "m4a",
+  "mov",
+  "avi",
+  "wasm",
+]);
+
+function isStaticAssetSpecifier(spec: string): boolean {
+  const pathPart = spec.split(/[?#]/, 1)[0] ?? spec;
+  const match = /\.([a-z0-9]+)$/i.exec(pathPart);
+  return match !== null && STATIC_ASSET_EXTENSIONS.has(match[1]!.toLowerCase());
+}
+
+type ToolchainLookup = { state: ProjectToolchainState | null; fingerprint: string };
+
+/**
+ * 单轮模块图内按路径记忆当前源工具链状态/指纹（Babel 优先，其次 Vite/esbuild/SWC）。
+ * 配置读取失败记哨兵指纹：不匹配任何旧缓存条目（宁冷勿陈旧），实际编译仍按
+ * 原路径抛错/fail-closed；无源工具链集成激活（宿主测试替换编译器）时不探测。
+ */
+function makeToolchainLookup(): (absPath: string) => ToolchainLookup {
+  const memo = new Map<string, ToolchainLookup>();
+  return (absPath: string): ToolchainLookup => {
+    const hit = memo.get(absPath);
+    if (hit !== undefined) return hit;
+    let out: ToolchainLookup;
+    if (getSourceCompiler() === undefined) {
+      out = { state: null, fingerprint: "" };
+    } else {
+      try {
+        const state = getProjectToolchainState(absPath);
+        out =
+          state === null
+            ? { state: null, fingerprint: "" }
+            : { state, fingerprint: state.fingerprint };
+      } catch {
+        out = { state: null, fingerprint: "\u0000toolchain-config-error" };
+      }
+    }
+    memo.set(absPath, out);
+    return out;
+  };
+}
+
+type GraphToolchainPreparation = {
+  toolchainFingerprint: string;
+  prepared?: PreparedToolchainModule;
+};
+
+/**
+ * 在依赖扫描前准备单个模块的工具链转换。转换失败不在此处抛出：调用方回退
+ * 原源码依赖扫描，后续编译仍走原有 fail-closed 路径并报告同一错误；成功时
+ * 返回转换后的最终依赖表供 `buildModulesForFile` 使用。
+ */
+function prepareGraphModule(
+  source: string,
+  absPath: string,
+  rawAst: File | undefined,
+  lookup: (absPath: string) => ToolchainLookup,
+  skipTransform: boolean,
+): GraphToolchainPreparation {
+  const info = lookup(absPath);
+  if (skipTransform || info.state === null || !isToolchainTransformActive()) {
+    return { toolchainFingerprint: info.fingerprint };
+  }
+  try {
+    const prepared = prepareToolchainModule(source, absPath, rawAst, info.state);
+    return prepared === undefined
+      ? { toolchainFingerprint: info.fingerprint }
+      : { toolchainFingerprint: info.fingerprint, prepared };
+  } catch {
+    return { toolchainFingerprint: info.fingerprint };
+  }
 }
 
 /** 一条 import 依赖：说明符 + **消费形态**（ESM import / CJS require，Bug 238）。
@@ -149,76 +309,244 @@ function packageJsMaxChars(): number {
   return Number.isFinite(n) && n >= 0 ? n : DEFAULT_PACKAGE_JS_MAX_CHARS;
 }
 
+/**
+ * 单个裸包依赖图（包入口 JS 及其相对/裸包传递依赖）的**图预算**：
+ * 模块数 + 累计源码字符数。重型工具链包（tsup/vite/webpack 等）的依赖图
+ * 会牵出数百个包（含 `typescript` 9MB / `rollup` 1MB 等发行 chunk 与其
+ * 声明面收割），即使每个单文件都在 `packageJsMaxChars` 内，整图仍可把堆
+ * 推到 V8 上限。超预算 ⇒ 该包图整体按**不透明包**处理（不继续扫描/求值/
+ * harvest 传递依赖，调用方回落该包自己的声明面 harvest）；绝不丢弃仓库
+ * 运行时源文件（预算只作用于 `node_modules` 包 JS 图，入口/相对源码不受限）。
+ * `NUDO_PACKAGE_GRAPH_MAX_MODULES` / `NUDO_PACKAGE_GRAPH_MAX_CHARS` 覆盖。
+ */
+const DEFAULT_PACKAGE_GRAPH_MAX_MODULES = 64;
+const DEFAULT_PACKAGE_GRAPH_MAX_CHARS = 1024 * 1024;
+function packageGraphBudgetValue(envName: string, fallback: number): number {
+  const raw = process.env[envName];
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+function packageGraphMaxModules(): number {
+  return packageGraphBudgetValue("NUDO_PACKAGE_GRAPH_MAX_MODULES", DEFAULT_PACKAGE_GRAPH_MAX_MODULES);
+}
+function packageGraphMaxChars(): number {
+  return packageGraphBudgetValue("NUDO_PACKAGE_GRAPH_MAX_CHARS", DEFAULT_PACKAGE_GRAPH_MAX_CHARS);
+}
+
+/**
+ * 嵌套 `node_modules` 包入口（包内自带版本依赖：`…/node_modules/<pkg>/
+ * node_modules/<dep>/…`，含 scoped 包）。这类传递依赖有自己的版本与发行 JS，
+ * 不是顶层包图的一部分；其顶层求值可触发求值器的病态放大（如
+ * `debug@3.2.7/src/common.js` 的自引用函数对象 + 抽象 `String.split` 循环
+ * 反复物化堆事务快照），而模块数/字符预算对它太小、拦不住。只把**嵌套包入口**
+ * 按不透明包处理（不解析/求值其 JS；调用方回落该包声明面 harvest/空表），
+ * 顶层包自身脚本与仓库源码不变——嵌套依赖的运行时值退化为保守未知，保持
+ * soundness；用户直接分析嵌套包源码（入口文件自身）不受影响（pkgJsDepth=0）。
+ */
+function isNestedNodeModulesPackage(absPath: string): boolean {
+  return /(?:^|[/\\])node_modules[/\\](?:@[^/\\]+[/\\])?[^/\\]+[/\\]node_modules[/\\]/.test(absPath);
+}
+
+type ModuleSpecLoadOutcome =
+  | { kind: "loaded"; exports: AbsModuleExports }
+  | { kind: "missing" }
+  | { kind: "skipped" };
+
 /** 把当前文件的全部 import（相对 + 裸包）编成 modules 表。
  * localDepsOut（可选）：收集本文件 evalDep 过的解析路径（stablePathKey 形态，
- * 相对依赖 + 裸包入口 JS）——供调用方组合子树内容指纹（DESIGN-002）。 */
+ * 相对依赖 + 裸包入口 JS）——供调用方组合子树内容指纹（DESIGN-002）。
+ * dependencySpecs（可选）：Babel 预转换后的最终依赖表（已反映删除/改写/注入），
+ * 优先于从原源码 `importSpecs` 扫描；缺省走原有原源码路径（无 Babel 配置）。
+ * 静态资源说明符（CSS/图片/字体等）按外部/宿主资源跳过，不当 JS 装载。
+ * 转换后新增依赖（JSX runtime / helper / 任意插件 import·require）也由同一
+ * loader/缓存/深度/issue 口径装载；resolver 只兜底直接 runTranspiled 时
+ * 尚未进入图依赖表的晚到依赖。 */
 function buildModulesForFile(
   source: string,
   fromFile: string,
   load: AbsLoadModule,
-  evalDep: (absPath: string, spec: string, fromFile: string, depth: number) => AbsModuleExports,
+  evalDep: (
+    absPath: string,
+    spec: string,
+    fromFile: string,
+    depth: number,
+    envNames: readonly string[],
+  ) => AbsModuleExports,
   /** 裸包入口求值（接住抛出、装载栈复原；调用方据此回落 harvest） */
   evalPkg: (
     absPath: string,
     spec: string,
     fromFile: string,
     depth: number,
+    envNames: readonly string[],
   ) => { exports?: AbsModuleExports; thrown?: unknown },
   depth: number,
   maxDepth: number,
   onIssue: (kind: AbsModuleLoadIssue["kind"], label: string, reason: string) => void,
+  /** 本模块求值时生效的 env 名（继承给其依赖） */
+  envNames: readonly string[],
   localDepsOut?: string[],
   ast?: (filename?: string) => File,
+  dependencySpecs?: readonly DependencySpecEntry[],
+  /** 包 JS 图预算已耗尽：跳过本级包图剩余依赖（不装载/不 harvest） */
+  isPackageGraphExhausted?: () => boolean,
 ): Record<string, AbsModuleExports> {
   const modules: Record<string, AbsModuleExports> = {};
-  for (const { spec, mode } of importSpecs(source, fromFile, ast)) {
+  const resolveSpec = (
+    spec: string,
+    mode: DependencySpecEntry["mode"],
+  ): ModuleSpecLoadOutcome => {
+    if (isPackageGraphExhausted?.()) return { kind: "skipped" };
+    if (spec.startsWith("node:")) return { kind: "skipped" };
+    if (isStaticAssetSpecifier(spec)) return { kind: "skipped" };
     if (spec.startsWith(".") || spec.startsWith("/")) {
       const childPath = resolveRel(spec, fromFile);
       if (!childPath) {
         onIssue("missing", spec, `Module file not found for '${spec}' (from ${moduleLabel(fromFile)}); tried: ${moduleResolveCandidates(spec, fromFile).join(", ")}`);
-        continue;
+        return { kind: "missing" };
       }
-      modules[spec] = evalDep(childPath, spec, fromFile, depth + 1);
+      const exports = evalDep(childPath, spec, fromFile, depth + 1, envNames);
       localDepsOut?.push(stablePathKey(childPath));
-    } else if (!spec.startsWith("node:")) {
-      // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；无入口 / **求值抛出**
-      // / **超体积预算**（`evalDep` 内部按 `pkgJsDepth` + `packageJsMaxChars` 跳过）再
-      // harvest stub。包 JS = 发行产物：顶层副作用可能引用宿主缺失的全局
-      // （`self` / `window`），那是**这个包**的装载失败，不是被分析文件的——回落
-      // 声明面继续分析（BUG-072 的 fail-closed 只在两处都没有信息时保留）。
-      // 消费形态透传（Bug 238）：require 消费方必须拿到 `require` 条件构建。
-      const resolved = resolveNpmJsEntryDetailed(spec, dirname(fromFile), mode);
-      if (resolved.exportsUnresolved) {
-        onIssue(
-          "exports-unresolved",
-          spec,
-          `package.json exports declared but '${spec}' did not resolve (from ${moduleLabel(fromFile)}); falling back to harvest`,
+      return { kind: "loaded", exports };
+    }
+    // P2：manifest 声明的依赖包契约（`nudo.contracts` / `exports.nudo`）是
+    // 公共入口权威面（先于包 JS 观测与 .d.ts harvest）。manifest 声明损坏/加载
+    // 失败 ⇒ fail-closed（不执行 JS 也不退回 harvest；check 面由 core 契约诊断
+    // 通道报 nudo:contract-load）。
+    const pkgContract = resolvePackageContractForSpec(spec, dirname(fromFile), mode);
+    if (pkgContract.kind === "found") {
+      const contractModule = memoizeDepFingerprintEpoch(
+        `pkg-contract-abs:${pkgContract.path}\u0000${pkgContract.fingerprint}`,
+        () => contractExportsToAbsModule(pkgContract.exports, pkgContract.path),
+      );
+      return {
+        kind: "loaded",
+        exports: contractModule,
+      };
+    }
+    if (pkgContract.kind === "error") {
+      return { kind: "loaded", exports: { named: {} } };
+    }
+    // A3：优先执行包入口 JS（ms/debug 等纯 JS 包返回面可折叠）；无入口 / **求值抛出**
+    // / **超体积预算**（`evalDep` 内部按 `pkgJsDepth` + `packageJsMaxChars` 跳过）再
+    // harvest stub。包 JS = 发行产物：顶层副作用可能引用宿主缺失的全局
+    // （`self` / `window`），那是**这个包**的装载失败，不是被分析文件的——回落
+    // 声明面继续分析（BUG-072 的 fail-closed 只在两处都没有信息时保留）。
+    // 消费形态透传（Bug 238）：require 消费方必须拿到 `require` 条件构建。
+    const resolved = resolveNpmJsEntryDetailed(spec, dirname(fromFile), mode);
+    if (resolved.exportsUnresolved) {
+      onIssue(
+        "exports-unresolved",
+        spec,
+        `package.json exports declared but '${spec}' did not resolve (from ${moduleLabel(fromFile)}); falling back to harvest`,
+      );
+    }
+    let thrown: unknown;
+    if (resolved.path) {
+      const attempt = evalPkg(resolved.path, spec, fromFile, depth + 1, envNames);
+      localDepsOut?.push(stablePathKey(resolved.path));
+      let executed = attempt.exports;
+      if (
+        executed &&
+        executed.cjsMain &&
+        Object.keys(executed.named ?? {}).length === 0
+      ) {
+        // CJS 包入口 `module.exports = require(...)` / `export = React` 的
+        // 执行面只拿到 default；声明面的具名成员（如 react 的 useState）
+        // 对 ESM named import 同样合法（TS/Node CJS 互操作），合并回来。
+        const declared = bareSpecToAbsModules(spec, fromFile);
+        const declaredNamed = declared?.named ?? {};
+        const extra: Record<string, Abs> = {};
+        for (const [k, v] of Object.entries(declaredNamed)) {
+          if (k !== "default") extra[k] = v;
+        }
+        if (Object.keys(extra).length > 0) {
+          executed = { ...executed, named: { ...extra, ...executed.named } };
+        }
+      }
+      if (executed && (executed.default !== undefined || Object.keys(executed.named ?? {}).length > 0)) {
+        return { kind: "loaded", exports: executed };
+      }
+      thrown = attempt.thrown;
+    }
+    const bare = bareSpecToAbsModules(spec, fromFile);
+    if (bare) return { kind: "loaded", exports: bare };
+    if (thrown !== undefined) {
+      // 求值抛出且没有声明面回落 ⇒ 该包无信息 ⇒ 保留 fail-closed（BUG-072）：
+      // 不静默判绿。仍然只影响「这个包的导出表」，不是整文件网关失败以外的语义。
+      noteEvalFallback(thrown, "module", { loadFailure: true });
+    }
+    // 裸包 harvest 失败 ≠ 文件缺失（可能是未覆盖的包形态），不报 missing
+    return { kind: "missing" };
+  };
+
+  const resolvedOutcomes = new Map<string, ModuleSpecLoadOutcome>();
+  const dependencies = dependencySpecs ?? importSpecs(source, fromFile, ast);
+  for (const { spec, mode } of dependencies) {
+    const outcome = resolveSpec(spec, mode);
+    resolvedOutcomes.set(spec, outcome);
+    if (outcome.kind === "loaded") modules[spec] = outcome.exports;
+  }
+
+  setModuleDependencyResolver(modules, (deps, targetModules) => {
+    for (const { spec, mode } of deps) {
+      if (spec.startsWith("node:") || isStaticAssetSpecifier(spec)) continue;
+      if (Object.prototype.hasOwnProperty.call(targetModules, spec)) continue;
+      let outcome = resolvedOutcomes.get(spec);
+      if (outcome === undefined) {
+        outcome = resolveSpec(spec, mode);
+        resolvedOutcomes.set(spec, outcome);
+      }
+      if (outcome.kind === "loaded") {
+        targetModules[spec] = outcome.exports;
+      } else if (outcome.kind === "missing") {
+        throw new Error(
+          `nudo module graph: transformed dependency ${JSON.stringify(spec)} could not be resolved from ${moduleLabel(fromFile)} (fail-closed)`,
         );
       }
-      let thrown: unknown;
-      if (resolved.path) {
-        const attempt = evalPkg(resolved.path, spec, fromFile, depth + 1);
-        localDepsOut?.push(stablePathKey(resolved.path));
-        const executed = attempt.exports;
-        if (executed && (executed.default !== undefined || Object.keys(executed.named ?? {}).length > 0)) {
-          modules[spec] = executed;
-          continue;
-        }
-        thrown = attempt.thrown;
-      }
-      const bare = bareSpecToAbsModules(spec, fromFile);
-      if (bare) {
-        modules[spec] = bare;
-      } else if (thrown !== undefined) {
-        // 求值抛出且没有声明面回落 ⇒ 该包无信息 ⇒ 保留 fail-closed（BUG-072）：
-        // 不静默判绿。仍然只影响「这个包的导出表」，不是整文件网关失败以外的语义。
-        noteEvalFallback(thrown, "module", { loadFailure: true });
-      }
-      // 裸包 harvest 失败 ≠ 文件缺失（可能是未覆盖的包形态），不报 missing
     }
-  }
+  });
+
   void maxDepth;
   return modules;
+}
+
+/**
+ * Env identity for module evaluation/caching: names + path-env file contents
+ * + async preload state (same dimensions as tryRunEval's envKey). Empty env
+ * names return "" so the no-env path pays no I/O and cache behavior is
+ * byte-for-byte unchanged.
+ */
+function envKeyFor(envNames: readonly string[], baseDir: string): string {
+  if (envNames.length === 0) return "";
+  const names = [...envNames];
+  return `${names.join(",")}#${pathEnvContentFingerprint(names, baseDir)}#${pathEnvPreloadFingerprint() || "-"}`;
+}
+
+/**
+ * File-level `/// @nudo:env` directives of one module, with relative path
+ * specs resolved against that module's own directory (so later lookup is
+ * independent of the process-level env baseDir).
+ */
+function ownEnvNamesOf(source: string, filePath: string): string[] {
+  const names = extractFileEnvNames(source, filePath);
+  if (names.length === 0) return [];
+  return absolutizeEnvSpec(names, dirname(filePath));
+}
+
+/**
+ * Merge inherited env names with a module's own file-level directives.
+ * Inherited context flows down to dependencies; a dependency's own directive
+ * applies to itself and its descendants, never back to parents/siblings.
+ */
+function effectiveEnvNames(
+  inherited: readonly string[],
+  own: readonly string[],
+): string[] {
+  if (inherited.length === 0) return [...new Set(own)];
+  if (own.length === 0) return [...new Set(inherited)];
+  return [...new Set([...inherited, ...own])];
 }
 
 /** 模块装载问题分类（求值引擎是唯一上报源；analyzer 映射诊断用） */
@@ -250,6 +578,15 @@ export type AbsGraphOptions = {
   seedVars?: Record<string, Abs>;
   seedFns?: Record<string, { params: string[]; body: Node; async?: boolean }>;
   /**
+   * Analysis-context env names (project-level `package.json#nudo.env` +
+   * entry file-level `/// @nudo:env`). Propagated to every dependency module
+   * evaluated in this graph; each dependency additionally unions its own
+   * file-level `/// @nudo:env` directives for itself and its transitive
+   * dependencies (never back to parents or siblings). Empty/undefined keeps
+   * the historical no-env behavior.
+   */
+  envNames?: string[];
+  /**
    * 装载链深度上限；缺省 / 非有限数 = 不按深度截断，只靠环检测终止。
    *
    * 默认不截断的原因：装载链的深度是**入口到该模块的最长路径**，不是模块
@@ -275,13 +612,25 @@ export type AbsGraphOptions = {
 export type AbsModuleDepFingerprint = {
   path: string;
   hash: string;
+  /** 该依赖文件适用的 Babel 配置指纹（无配置 ""；配置/插件变更使父条目失效）。 */
+  toolchainFingerprint: string;
   via?: { spec: string; fromFile: string };
+  /** 该依赖求值时生效的 env 名（含继承 + 自身指令；仅非空时记录）。 */
+  envNames?: string[];
+  /** 该依赖求值时的 env 指纹（名 + path env 内容 + 预载状态；仅非空时记录）。 */
+  envKey?: string;
 };
 
 /** 会话级依赖模块缓存条目：自身 stat 指纹 + 子树内容指纹 + 导出 + 子树装载 issue。 */
 export type AbsModuleCacheEntry = {
   mtimeMs: number;
   size: number;
+  /** 该模块自身源码声明的 env 名（已按模块目录绝对化）。 */
+  ownEnvNames: string[];
+  /** 该模块求值时生效的 env 名（继承 ∪ 自身；无 env 时为空）。 */
+  envNames: string[];
+  /** 该模块求值时的 env 指纹（无 env 时为 ""）。 */
+  envKey: string;
   /**
    * 插入时实际求值源码（loadModule 返回或磁盘回读）的内容 hash。
    * custom loader 接管本路径时，条目自身的命中校验即按此 hash（loader 当前
@@ -290,6 +639,8 @@ export type AbsModuleCacheEntry = {
    * 子依赖不再做第二次磁盘读。
    */
   contentHash: string;
+  /** 该模块适用 Babel 配置/插件指纹；配置变更使条目失效（模块导出由 Babel 转换决定）。 */
+  toolchainFingerprint: string;
   /**
    * 传递本地依赖闭包（自身除外）的 path → 内容 hash + 装载询问证据
    * （DESIGN-002，loader 感知复核见 depFingerprintCurrent）。命中时逐项
@@ -609,10 +960,18 @@ function applyDependencyScopedMocks(
   modules: Record<string, AbsModuleExports>,
   exports: AbsModuleExports,
   loadModule?: AbsGraphOptions["loadModule"],
-  ast?: (filename?: string) => File,
+  /** 原源码 AST（抽取指令注释用；不改写） */
+  directiveAst?: (filename?: string) => File,
+  rawAst?: File,
+  /** 转换后 AST（导出参数桥接与运行时一致） */
+  exportAst?: (filename?: string) => File,
+  preparedTransform?: PreparedSourceTransform,
+  envGlobals?: Record<string, Abs>,
 ): void {
   try {
-    const directives = extractDirectivesQuiet(ast ? ast(absPath) : parse(source, { filename: absPath }));
+    const directives = extractDirectivesQuiet(
+      directiveAst ? directiveAst(absPath) : parse(source, { filename: absPath }),
+    );
     if (directives.length === 0) return;
     const seeds = mockDirectivesToAbsSeeds(directives, {
       fromFile: absPath,
@@ -620,7 +979,7 @@ function applyDependencyScopedMocks(
     });
     const scoped = seeds.scoped;
     if (!scoped || scoped.length === 0) return;
-    const file = ast ? ast() : parse(source);
+    const file = exportAst ? exportAst() : parse(source);
     for (const scopeSeeds of scoped) {
       const scope = scopeSeeds.scope;
       if (!scope || typeof exports.named[scope] === "undefined") continue;
@@ -629,12 +988,17 @@ function applyDependencyScopedMocks(
         seedFns: scopeSeeds.seedFns,
       });
       if (Object.keys(mocks).length === 0) continue;
-      const scopedRun = tryRunTranspiled(source, {
-        mode: "analyze",
-        modules,
-        ...inj,
-        mocks,
-      });
+      const scopedRun = withPreparedTransform(source, absPath, preparedTransform, () =>
+        tryRunTranspiled(source, {
+          mode: "analyze",
+          filename: absPath,
+          modules,
+          ...inj,
+          ...(envGlobals && Object.keys(envGlobals).length > 0 ? { envGlobals } : {}),
+          mocks,
+          ...(rawAst !== undefined ? { rawAst } : {}),
+        }),
+      );
       if (!scopedRun) continue;
       const scopedExports = evalExportsToModuleExports(
         scopedRun,
@@ -1642,6 +2006,16 @@ export function evalAbsModuleGraph(
   entryFile: string,
   opts: AbsGraphOptions = {},
 ): AbsModuleGraphResult {
+  return runWithSharedSourceAstScope(() =>
+    evalAbsModuleGraphUnscoped(entrySource, entryFile, opts),
+  );
+}
+
+function evalAbsModuleGraphUnscoped(
+  entrySource: string,
+  entryFile: string,
+  opts: AbsGraphOptions = {},
+): AbsModuleGraphResult {
   // 共享写边界：本函数是不经 analyzeFile 的宿主（LSP hover / code action / agent 工具的
   // checkSource 注入装配、vite 插件）读会话缓存的唯一入口 ⇒ 读缓存（absModuleCache /
   // harvest 缓存）之前先丢弃被上一轮就地写污染的条目。analyzeFile* 已在入口做过同一
@@ -1662,12 +2036,47 @@ export function evalAbsModuleGraph(
   const maxDepth = opts.maxDepth !== undefined && Number.isFinite(opts.maxDepth) ? opts.maxDepth : Number.POSITIVE_INFINITY;
   const cache = new Map<string, AbsModuleExports>();
   const loading: string[] = [];
+  const lookupToolchain = makeToolchainLookup();
+  // 入口分析上下文的 env（项目级 + 入口文件级；相对路径说明符按入口目录
+  // 绝对化 ⇒ 后续依赖求值不再依赖进程级 env 基准槽）。继承给整张依赖图；
+  // 依赖自身的 `/// @nudo:env` 只并入该依赖及其子树。
+  const rootEnvNames =
+    opts.envNames && opts.envNames.length > 0
+      ? absolutizeEnvSpec(opts.envNames, dirname(entryFile))
+      : [];
+  type GraphEnvBundle = {
+    names: string[];
+    key: string;
+    globals: Record<string, Abs>;
+    modules: Record<string, AbsModuleExports>;
+  };
+  const envBundles = new Map<string, GraphEnvBundle>();
+  const envBundleOf = (names: string[], baseDir: string): GraphEnvBundle => {
+    const key = envKeyFor(names, baseDir);
+    let hit = envBundles.get(key);
+    if (hit) return hit;
+    hit = {
+      names,
+      key,
+      globals: names.length > 0 ? collectEnvGlobals(names) : {},
+      modules: names.length > 0 ? collectEnvModules(names) : {},
+    };
+    envBundles.set(key, hit);
+    return hit;
+  };
   /**
    * 当前求值链是否在**包 JS**（裸包入口及其相对依赖）里。`evalDep` 据此做两件事：
    * 装载失败不设 gate-fatal（包里顶层副作用引用宿主缺失的全局不该判死整文件）、
    * 体积超预算不执行（回落 harvest，见 `packageJsMaxChars`）。
    */
   let pkgJsDepth = 0;
+  /**
+   * 当前顶层裸包依赖图预算（`evalPackageJsEntry` 在 pkgJsDepth 0→1 时新建）。
+   * 超预算 ⇒ 该包图剩余模块/依赖全部不透明：不 parse、不递归、不 harvest
+   * 传递依赖；回落到该包自己的声明面 harvest。嵌套包共享同一预算。
+   */
+  type PackageGraphBudget = { modules: number; chars: number; exhausted: boolean };
+  let packageGraphBudget: PackageGraphBudget | undefined;
   const issues: AbsModuleLoadIssue[] = [];
   const seenIssue = new Set<string>();
   // 未去重的全量 issue 流水：缓存条目的子树切片从这里截取，保证自包含。
@@ -1683,7 +2092,14 @@ export function evalAbsModuleGraph(
   // fail-closed：不可追踪的模块不进会话缓存（宁冷勿陈旧）。
   const depMeta = new Map<
     string,
-    | { contentHash: string; depFingerprints: AbsModuleDepFingerprint[]; via?: { spec: string; fromFile: string } }
+    | {
+        contentHash: string;
+        toolchainFingerprint: string;
+        depFingerprints: AbsModuleDepFingerprint[];
+        via?: { spec: string; fromFile: string };
+        envNames?: string[];
+        envKey?: string;
+      }
     | null
   >();
 
@@ -1747,6 +2163,12 @@ export function evalAbsModuleGraph(
    */
   const depFingerprintCurrent = (deps: AbsModuleDepFingerprint[]): boolean => {
     for (const d of deps) {
+      // Babel 配置/插件变化会改变该依赖的转换结果（即使文件内容/stat 未动）。
+      // 无配置 "" 与配置出现/消失同样必须逐项比对，保证暖缓存不陈旧。
+      if (lookupToolchain(d.path).fingerprint !== d.toolchainFingerprint) return false;
+      // env 身份（含 path env 内容 / 预载状态）变了 ⇒ 该依赖的求值结果可能
+      // 不同（env 全局 / env 模块可见性），父条目不得回放旧子树。
+      if (d.envKey && envKeyFor(d.envNames ?? [], dirname(d.path)) !== d.envKey) return false;
       let hash: string;
       try {
         const via = customLoad ? d.via : undefined;
@@ -1779,20 +2201,31 @@ export function evalAbsModuleGraph(
     spec: string,
     fromFile: string,
     depth: number,
+    envNames: readonly string[],
   ): { exports?: AbsModuleExports; thrown?: unknown } {
     const mark = loading.length;
+    const isRootPackage = pkgJsDepth === 0;
+    const prevBudget = packageGraphBudget;
+    if (isRootPackage) packageGraphBudget = { modules: 0, chars: 0, exhausted: false };
     pkgJsDepth++;
     try {
-      return { exports: evalDep(absPath, spec, fromFile, depth) };
+      return { exports: evalDep(absPath, spec, fromFile, depth, envNames) };
     } catch (thrown) {
       loading.length = mark;
       return { thrown };
     } finally {
       pkgJsDepth--;
+      if (isRootPackage) packageGraphBudget = prevBudget;
     }
   }
 
-  function evalDep(absPathRaw: string, spec: string, fromFile: string, depth: number): AbsModuleExports {
+  function evalDep(
+    absPathRaw: string,
+    spec: string,
+    fromFile: string,
+    depth: number,
+    inheritedEnvNames: readonly string[],
+  ): AbsModuleExports {
     // 键/图节点统一 stablePathKey（FIX-RESIDUAL-4）：resolve 输出是 fs 原生
     // 形态（Windows `c:\x`），逐出方可能传 `c:/x` / `/c:/x`——同键才命中。
     // fs 调用（stat/read）接受 `/` 形态，无需保留原拼写。
@@ -1811,6 +2244,8 @@ export function evalAbsModuleGraph(
     // 本轮已定出导出表的模块：直接返回（环内 / 已走过的子树不重走）。
     if (cache.has(absPath)) return cache.get(absPath)!;
 
+    const toolchainFingerprint = lookupToolchain(absPath).fingerprint;
+
     // 会话缓存命中：自身指纹 + 子树内容指纹（DESIGN-002）逐项复核，跳过重读
     // 重解析；byPath 也回填完整导出。指纹翻转（任何传递依赖内容变更）→
     // 删条目走 miss 重求值。自身指纹按 loader 分叉：custom loader（LSP 未保存
@@ -1824,32 +2259,41 @@ export function evalAbsModuleGraph(
     // 不对同一 loader 二次调用。
     let preloaded: string | undefined;
     if (shared) {
-      let hit = false;
-      try {
-        const viaLoader = askLoader(spec, fromFile);
-        if (viaLoader !== undefined) {
-          preloaded = viaLoader;
-          hit = askHash(spec, fromFile) === shared.contentHash;
-        } else {
-          const st = statFingerprint(absPath);
-          hit = st !== undefined && st.mtimeMs === shared.mtimeMs && st.size === shared.size;
-          // custom loader 在场但当前不接管该路径：条目可能是 loader 时期的
-          // 覆写内容（如 LSP buffer 未保存即关闭回退磁盘），stat 只证明磁盘
-          // 未动、不证明条目内容 == 磁盘内容——补内容 hash 复核（宁冷勿陈旧；
-          // 读出的磁盘内容进 preloaded，miss 重装载复用不二次读盘）。
-          // 默认 loader（无 opts.loadModule）插入内容本就来自磁盘，保持纯
-          // stat 快路径（DESIGN-002），不退化为每依赖内容读。
-          if (hit && customLoad) {
-            preloaded = diskContent(absPath);
-            hit = diskHash(absPath) === shared.contentHash;
+      // 当前继承 env ∪ 条目记录的自身指令 env ⇒ 当前生效 env 指纹。
+      // env 变化（项目配置 / 入口文件指令 / path env 内容或预载状态）必须
+      // miss，不得回放按另一套 env 求出的导出表。
+      const hitEnvNames = effectiveEnvNames(inheritedEnvNames, shared.ownEnvNames ?? []);
+      const hitEnvKey = envKeyFor(hitEnvNames, dirname(absPath));
+      let hit =
+        shared.toolchainFingerprint === toolchainFingerprint &&
+        shared.envKey === hitEnvKey;
+      if (hit) {
+        try {
+          const viaLoader = askLoader(spec, fromFile);
+          if (viaLoader !== undefined) {
+            preloaded = viaLoader;
+            hit = askHash(spec, fromFile) === shared.contentHash;
+          } else {
+            const st = statFingerprint(absPath);
+            hit = st !== undefined && st.mtimeMs === shared.mtimeMs && st.size === shared.size;
+            // custom loader 在场但当前不接管该路径：条目可能是 loader 时期的
+            // 覆写内容（如 LSP buffer 未保存即关闭回退磁盘），stat 只证明磁盘
+            // 未动、不证明条目内容 == 磁盘内容——补内容 hash 复核（宁冷勿陈旧；
+            // 读出的磁盘内容进 preloaded，miss 重装载复用不二次读盘）。
+            // 默认 loader（无 opts.loadModule）插入内容本就来自磁盘，保持纯
+            // stat 快路径（DESIGN-002），不退化为每依赖内容读。
+            if (hit && customLoad) {
+              preloaded = diskContent(absPath);
+              hit = diskHash(absPath) === shared.contentHash;
+            }
           }
+          // 子树复核同口径 loader 感知：带装载证据的传递依赖按原询问对重问
+          // 当前 loader（depFingerprintCurrent）——loader 覆写传递依赖且磁盘
+          // 未动时，自身指纹双双通过也不得陈旧命中。
+          if (hit) hit = depFingerprintCurrent(shared.depFingerprints);
+        } catch {
+          /* 文件已删除 / loader 抛错 → 指纹失效，走 miss 重新装载 */
         }
-        // 子树复核同口径 loader 感知：带装载证据的传递依赖按原询问对重问
-        // 当前 loader（depFingerprintCurrent）——loader 覆写传递依赖且磁盘
-        // 未动时，自身指纹双双通过也不得陈旧命中。
-        if (hit) hit = depFingerprintCurrent(shared.depFingerprints);
-      } catch {
-        /* 文件已删除 / loader 抛错 → 指纹失效，走 miss 重新装载 */
       }
       if (hit) {
         shared.touchedGeneration = analysisGeneration();
@@ -1859,8 +2303,12 @@ export function evalAbsModuleGraph(
         // 的 loader 不接管——父条目复核按当前 loader 重问同一对。
         depMeta.set(absPath, {
           contentHash: shared.contentHash,
+          toolchainFingerprint: shared.toolchainFingerprint,
           depFingerprints: shared.depFingerprints,
           via: { spec, fromFile },
+          ...(shared.envKey
+            ? { envNames: shared.envNames, envKey: shared.envKey }
+            : {}),
         });
         return shared.exports;
       }
@@ -1958,17 +2406,70 @@ export function evalAbsModuleGraph(
       return placeholder;
     }
 
+    // 本模块的生效 env = 继承上下文 ∪ 本文件 `/// @nudo:env`（相对 path
+    // 说明符按本模块目录绝对化）。只沿装载链向下传播，不回漏父/兄弟模块。
+    const ownEnvNames = isJsonModulePath(absPath) ? [] : ownEnvNamesOf(source, absPath);
+    const moduleEnvNames = effectiveEnvNames(inheritedEnvNames, ownEnvNames);
+    const envBundle = envBundleOf(moduleEnvNames, dirname(absPath));
+
+    // 包 JS 图预算：每个顶层裸包依赖图独立的模块数/字符预算；超限或单文件
+    // 超体积 ⇒ 本模块（及其包图）按不透明处理——不 parse/不递归/不求值/不
+    // harvest 传递依赖，调用方回落该包自己的声明面。仓库源码（pkgJsDepth=0）
+    // 与 JSON 源不受此预算影响，不静默丢弃任何运行时源文件。
+    const activePackageBudget = pkgJsDepth > 0 ? packageGraphBudget : undefined;
+    let packageOpaque = false;
+    if (activePackageBudget !== undefined && !isJsonModulePath(absPath)) {
+      if (activePackageBudget.exhausted) {
+        packageOpaque = true;
+      } else {
+        activePackageBudget.modules++;
+        activePackageBudget.chars += source.length;
+        if (
+          source.length > packageJsMaxChars() ||
+          activePackageBudget.modules > packageGraphMaxModules() ||
+          activePackageBudget.chars > packageGraphMaxChars()
+        ) {
+          activePackageBudget.exhausted = true;
+          packageOpaque = true;
+        } else if (isNestedNodeModulesPackage(absPath)) {
+          // 嵌套版本包入口不透明（见 isNestedNodeModulesPackage）；仍计入父包图预算，
+          // 但不因自身耗尽父包剩余预算（父包后续模块可继续）。
+          packageOpaque = true;
+        }
+      }
+    }
+
     // 子树 issue 切片起点：本模块自身（含其依赖）产生的装载问题。
     // 锚定 issueFlow（未去重）——切片必须与兄弟模块是否先报过同一 issue 无关。
     const issueStart = issueFlow.length;
     const localDeps: string[] = [];
+    // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器并供下面的
+    // parse 经 core 缓存 clone+stripTypes 派生分析树）。JSON 不是 JS 源，跳过。
+    // 单轮 lookup 已判定无配置时不重复探测配置；有配置时复用 lookup 结果。
+    const transformState = packageOpaque
+      ? null
+      : getTransformToolchainState(absPath, lookupToolchain(absPath).state);
+    const sharedRawAst =
+      packageOpaque || isJsonModulePath(absPath) || transformState === null
+        ? undefined
+        : (sharedSourceAstFor(source, absPath) ??
+          prepareSharedSourceAst(source, absPath, { configPresent: true }));
+    // 依赖扫描前先用项目 Babel 配置转换（转换后的最终依赖表才反映被删除/
+    // 改写的 import/require）。包 JS 超体积预算时不执行也不白跑 Babel。
+    const skipBabelForBudget =
+      packageOpaque || (pkgJsDepth > 0 && source.length > packageJsMaxChars());
+    const graphToolchain: GraphToolchainPreparation =
+      packageOpaque || isJsonModulePath(absPath)
+        ? { toolchainFingerprint: lookupToolchain(absPath).fingerprint }
+        : prepareGraphModule(source, absPath, sharedRawAst, lookupToolchain, skipBabelForBudget);
+    const preparedTransform = graphToolchain.prepared?.transform;
     // 本模块的 AST 每轮只解析一次，各消费方共用（装载说明符表 / 导出表桥接 /
     // mock 作用域 / 歧义剪枝 / 缺名）。不变量：同一轮内 source 不变。filename
     // 决定解析模式（`.js` 跳过 strip-types），按实参分别记忆（此前 5 个消费方
     // 各自全量 Babel 解析同一份源码）；解析抛错不记忆——各调用方的 try/catch
     // 语义（fail-open / fail-loud）逐处不变。
     const astMemo = new Map<string, File>();
-    const depParse = (filename?: string): File => {
+    const originalDepParse = (filename?: string): File => {
       let file = astMemo.get(filename ?? "");
       if (file === undefined) {
         file = parse(source, filename === undefined ? undefined : { filename });
@@ -1976,22 +2477,44 @@ export function evalAbsModuleGraph(
       }
       return file;
     };
-    const modules = buildModulesForFile(
-      source,
-      absPath,
-      load,
-      evalDep,
-      evalPackageJsEntry,
-      depth,
-      maxDepth,
-      (kind, label, reason) => {
-        pushIssue(kind, label, reason);
-      },
-      localDeps,
-      depParse,
-    );
+    // 图后处理（缺名/歧义 star/mock 导出桥）必须与 Babel 实际执行/依赖表同一
+    // AST 口面：Babel 转换成功时一律用转换后 AST；无 Babel 配置或转换失败时
+    // 回退原源码 parse（无 Babel 配置路径不受影响）。
+    const depParse = (filename?: string): File =>
+      preparedTransform !== undefined ? preparedTransform.ast : originalDepParse(filename);
+    const rawModules = packageOpaque
+      ? {}
+      : buildModulesForFile(
+          source,
+          absPath,
+          load,
+          evalDep,
+          evalPackageJsEntry,
+          depth,
+          maxDepth,
+          (kind, label, reason) => {
+            pushIssue(kind, label, reason);
+          },
+          moduleEnvNames,
+          localDeps,
+          depParse,
+          graphToolchain.prepared?.dependencies,
+          () => pkgJsDepth > 0 && packageGraphBudget?.exhausted === true,
+        );
+    // 依赖求值途中包图预算耗尽 ⇒ 本模块也不求值（整包图不透明，向上回落）。
+    if (activePackageBudget?.exhausted) packageOpaque = true;
+    // env 模块（node:fs / path …）必须进入依赖模块自己的 modules 表，否则
+    // 依赖顶层 `import fs from "node:fs"` 只能看到 unknown。手写 env 优先于
+    // harvest（B8）——与 composeEvalModules 根侧同一合并入口。
+    const modules = packageOpaque
+      ? {}
+      : Object.keys(envBundle.modules).length > 0
+        ? mergeHarvestUnderEnv(rawModules, envBundle.modules)
+        : rawModules;
     let exports: AbsModuleExports;
-    if (isJsonModulePath(absPath)) {
+    if (packageOpaque) {
+      exports = { named: {} };
+    } else if (isJsonModulePath(absPath)) {
       // JSON 依赖：不是 JS 源——按 JSON 解析成导出表。原生语义（Node）：
       //   - `require("./data.json")` → 整个文档（default 槽 = 文档本身）
       //   - `import d from "./data.json"` → default 槽 = 整个文档
@@ -2023,14 +2546,21 @@ export function evalAbsModuleGraph(
         // （导出表留空，裸包分支回落 harvest）。体积是可查事实，不是失败，不记回落。
         exports = { named: {} };
       } else {
-        const evalRun = tryRunTranspiled(source, {
-          mode: "analyze",
-          modules,
-          ...inj,
-          // 包 JS 的装载失败有回落来源（harvest）⇒ 不让整文件失败；根 / 相对依赖
-          // 保持缺省（fail-closed）
-          loadFailureFatal: !inPackageJs,
-        });
+        const evalRun = withPreparedTransform(source, absPath, preparedTransform, () =>
+          tryRunTranspiled(source, {
+            mode: "analyze",
+            filename: absPath,
+            modules,
+            ...inj,
+            ...(Object.keys(envBundle.globals).length > 0
+              ? { envGlobals: envBundle.globals }
+              : {}),
+            ...(sharedRawAst !== undefined ? { rawAst: sharedRawAst } : {}),
+            // 包 JS 的装载失败有回落来源（harvest）⇒ 不让整文件失败；根 / 相对依赖
+            // 保持缺省（fail-closed）
+            loadFailureFatal: !inPackageJs,
+          }),
+        );
         if (evalRun) {
           // P1：evaluator 优先——转译执行收集导出（specifier/re-export/star/default
           // 全量进 __nudoExport 动态表）；unsupported/internal 回落见
@@ -2045,7 +2575,19 @@ export function evalAbsModuleGraph(
         // （graph 只传根 seeds）⇒ 同一个函数「作为目标」与「作为依赖」给出
         // 互斥结论。按**声明函数作用域**逐份重求值：mock 只覆盖该函数导出，
         // 其它函数保留无 mock 基线（`@nudo:mock` 是函数级指令，不泄漏）。
-        applyDependencyScopedMocks(source, absPath, inj, modules, exports, opts.loadModule, depParse);
+        applyDependencyScopedMocks(
+          source,
+          absPath,
+          inj,
+          modules,
+          exports,
+          opts.loadModule,
+          originalDepParse,
+          sharedRawAst,
+          depParse,
+          preparedTransform,
+          envBundle.globals,
+        );
         // `export *` 同名冲突 ⇒ 歧义名不导出（Bug 269）：宿主链接期 SyntaxError，
         // 引擎不得给确定值 ⇒ 剔除后导入方走 missing-export。
         // 只在 **JS 模块**分支做（JSON 源不是 JS，`parse` 会抛）。
@@ -2057,7 +2599,12 @@ export function evalAbsModuleGraph(
       }
     }
     let depTypeExports: Set<string> | undefined;
-    if (!isJsonModulePath(absPath) && parseModeFor(absPath) !== "js" && source.includes("export")) {
+    if (
+      !packageOpaque &&
+      !isJsonModulePath(absPath) &&
+      parseModeFor(absPath) !== "js" &&
+      source.includes("export")
+    ) {
       try {
         const keepTsFile = parse(source, { filename: absPath, keepTs: true });
         pruneTypeOnlyReExports(keepTsFile, modules, exports);
@@ -2068,8 +2615,10 @@ export function evalAbsModuleGraph(
       }
     }
     // named import / re-export 缺名（仅 evaluated 表；fail-closed 空表不报）
-    for (const iss of collectMissingExportIssues(source, modules, absPath, depParse)) {
-      pushIssue(iss.kind, iss.label, iss.reason);
+    if (!packageOpaque) {
+      for (const iss of collectMissingExportIssues(source, modules, absPath, depParse)) {
+        pushIssue(iss.kind, iss.label, iss.reason);
+      }
     }
     loading.pop();
     // 就地回填占位：环内 import 持有的是 placeholder 引用，换新对象会永远空导出。
@@ -2122,11 +2671,14 @@ export function evalAbsModuleGraph(
         // 直接依赖的本体条目：带上子依赖本轮的装载询问证据（via）——复核时
         // 按原 spec/fromFile 重问 loader；传递闭包条目（下方 for）原样传播，
         // 其 via 由更深的装载轮次记录。
-        depFingerprints.push(
-          meta.via
-            ? { path: depPath, hash: meta.contentHash, via: meta.via }
-            : { path: depPath, hash: meta.contentHash },
-        );
+        const direct: AbsModuleDepFingerprint = {
+          path: depPath,
+          hash: meta.contentHash,
+          toolchainFingerprint: meta.toolchainFingerprint,
+          ...(meta.via ? { via: meta.via } : {}),
+          ...(meta.envKey ? { envNames: meta.envNames, envKey: meta.envKey } : {}),
+        };
+        depFingerprints.push(direct);
       }
       for (const e of meta.depFingerprints) {
         if (seenDep.has(e.path)) continue;
@@ -2136,7 +2688,13 @@ export function evalAbsModuleGraph(
     }
     const subtree = untrackable
       ? null
-      : { contentHash: hashSource(source), depFingerprints, via: viaLoadPair };
+      : {
+          contentHash: hashSource(source),
+          toolchainFingerprint,
+          depFingerprints,
+          via: viaLoadPair,
+          ...(envBundle.key ? { envNames: moduleEnvNames, envKey: envBundle.key } : {}),
+        };
     depMeta.set(absPath, subtree);
 
     let fingerprint: { mtimeMs: number; size: number } | undefined;
@@ -2145,10 +2703,14 @@ export function evalAbsModuleGraph(
     } catch {
       /* 无指纹（如自定义 loader 的虚拟文件）→ 不入会话缓存 */
     }
-    if (fingerprint && subtree) {
+    if (fingerprint && subtree && !packageOpaque) {
       absModuleCache.set(absPath, {
         ...fingerprint,
+        ownEnvNames,
+        envNames: moduleEnvNames,
+        envKey: envBundle.key,
         contentHash: subtree.contentHash,
+        toolchainFingerprint: subtree.toolchainFingerprint,
         depFingerprints: subtree.depFingerprints,
         exports: placeholder,
         issues: issueFlow.slice(issueStart),
@@ -2158,6 +2720,25 @@ export function evalAbsModuleGraph(
     return placeholder;
   }
 
+  // 根模块同样先经 Babel 转换再扫描依赖（根源码里的删除/改写 import 必须
+  // 立即反映在图依赖表里）；转换后 AST 登记到当前分析作用域，后续根求值
+  // 直接复用不再 Babel transform。
+  const rootTransformState = getTransformToolchainState(
+    entryFile,
+    lookupToolchain(entryFile).state,
+  );
+  const rootSharedRawAst =
+    isJsonModulePath(entryFile) || rootTransformState === null
+      ? undefined
+      : (sharedSourceAstFor(entrySource, entryFile) ??
+        prepareSharedSourceAst(entrySource, entryFile, { configPresent: true }));
+  const rootToolchain: GraphToolchainPreparation = isJsonModulePath(entryFile)
+    ? { toolchainFingerprint: lookupToolchain(entryFile).fingerprint }
+    : prepareGraphModule(entrySource, entryFile, rootSharedRawAst, lookupToolchain, false);
+  const rootPreparedTransform = rootToolchain.prepared?.transform;
+  if (rootPreparedTransform !== undefined) {
+    recordPreparedTransform(entrySource, entryFile, rootPreparedTransform);
+  }
   const modules = buildModulesForFile(
     entrySource,
     entryFile,
@@ -2169,9 +2750,15 @@ export function evalAbsModuleGraph(
     (kind, label, reason) => {
       pushIssue(kind, label, reason);
     },
+    rootEnvNames,
+    undefined,
+    undefined,
+    rootToolchain.prepared?.dependencies,
   );
-  // 入口文件自身的 named import / re-export 缺名
-  for (const iss of collectMissingExportIssues(entrySource, modules, entryFile)) {
+  // 入口文件自身的 named import / re-export 缺名（用转换后 AST，避免把
+  // Babel 已删除/改写的原 import 当运行时依赖面）
+  const rootAst = rootPreparedTransform === undefined ? undefined : () => rootPreparedTransform.ast;
+  for (const iss of collectMissingExportIssues(entrySource, modules, entryFile, rootAst)) {
     pushIssue(iss.kind, iss.label, iss.reason);
   }
 
@@ -2183,11 +2770,12 @@ function importLocalBindings(
   source: string,
   modules: Record<string, AbsModuleExports>,
   filename?: string,
+  fileOverride?: File,
 ): Map<string, Abs> {
   const out = new Map<string, Abs>();
   let file: Node;
   try {
-    file = parse(source, filename ? { filename } : undefined);
+    file = fileOverride ?? parse(source, filename ? { filename } : undefined);
   } catch {
     return out;
   }
@@ -2240,6 +2828,31 @@ function importLocalBindings(
 }
 
 /**
+ * 把一次已完成的根 `run` 结果投影为顶层绑定表。
+ *
+ * 抽取自 {@link collectAbsBindingsFromGraph} 的后半段：`run` 是
+ * `tryRunEval` / `tryRunTranspiled` 返回的原始导出表（带 bindingsOf 分析槽），
+ * 允许分析编排复用 `assembleModuleGraph` 已经完成的根求值，避免同一次分析内
+ * 对根模块重复编译/求值。失败按 fail-closed 返回已收集部分（与旧实现同口径）。
+ *
+ * 仅供 service 内部复用，不在 `@nudojs/service` 公共面转出。
+ */
+export function collectAbsBindingsFromEvalRun(
+  source: string,
+  filePath: string,
+  run: Record<string, unknown>,
+  modules: Record<string, AbsModuleExports>,
+): Map<string, Abs> {
+  const out = new Map<string, Abs>();
+  try {
+    fillAbsBindingsFromRun(out, source, filePath, run, modules);
+  } catch {
+    /* fail-closed：保留已投影的部分（与 collectAbsBindingsFromGraph 同口径） */
+  }
+  return out;
+}
+
+/**
  * 收集顶层绑定名 → Abs（含相对 import / 裸包 harvest 注入）。
  * 供 bindings / hover 从 Abs 投影（求值引擎绑定表是唯一来源）。
  *
@@ -2253,76 +2866,113 @@ export function collectAbsBindingsFromGraph(
   filePath: string,
   opts: AbsGraphOptions = {},
 ): Map<string, Abs> {
-  const out = new Map<string, Abs>();
+  return runWithSharedSourceAstScope(() => {
+    const out = new Map<string, Abs>();
+    try {
+      const { modules: graphModules } = evalAbsModuleGraph(source, filePath, opts);
+      const envNames = opts.envNames ?? [];
+      const envGlobals = envNames.length > 0 ? collectEnvGlobals(envNames) : {};
+      const envModules = envNames.length > 0 ? collectEnvModules(envNames) : {};
+      const modules =
+        Object.keys(envModules).length > 0
+          ? mergeHarvestUnderEnv(graphModules, envModules)
+          : graphModules;
+      const mocks = seedFnsToMocks(opts.seedVars ?? {}, opts.seedFns ?? {});
+      // 根侧同样按源码取注入表（Bug 473）：与依赖侧同源 ⇒ 同一文件作为根 /
+      // 作为依赖得到同一类型。
+      const inj = resolveEvalInjection(source);
+      const sharedRawAst = prepareSharedSourceAst(source, filePath);
+      const run = tryRunTranspiled(source, {
+        mode: "analyze",
+        modules,
+        filename: filePath,
+        ...(sharedRawAst !== undefined ? { rawAst: sharedRawAst } : {}),
+        ...(Object.keys(envGlobals).length > 0 ? { envGlobals } : {}),
+        // Bug 274（service 侧剩余半边）：seed 造的 mock 走 `mocks` 形参，
+        // **不再**混进 `envGlobals`——core 的注入面按两张表分别过滤，
+        // 「不遮蔽宿主内建」跳过表只作用于 env 全局 ⇒ 宿主内建名的 mock
+        // 不再被静默丢弃（env 全局里若也有同名，mock 仍然赢：core 的
+        // `__nudoEnv` 读面 = { ...envGlobals, ...mocks }）。
+        mocks: Object.keys(mocks).length ? mocks : undefined,
+        ...inj,
+      });
+      if (!run) return out;
+      fillAbsBindingsFromRun(out, source, filePath, run, modules);
+    } catch {
+      /* ignore */
+    }
+    return out;
+  });
+}
+
+function activePreparedTransform(
+  source: string,
+  filePath: string,
+): PreparedSourceTransform | undefined {
+  if (!isToolchainTransformActive()) return undefined;
   try {
-    const { modules } = evalAbsModuleGraph(source, filePath, opts);
-    const mocks = seedFnsToMocks(opts.seedVars ?? {}, opts.seedFns ?? {});
-    // 根侧同样按源码取注入表（Bug 473）：与依赖侧同源 ⇒ 同一文件作为根 /
-    // 作为依赖得到同一类型。
-    const inj = resolveEvalInjection(source);
-    const run = tryRunTranspiled(source, {
-      mode: "analyze",
-      modules,
-      filename: filePath,
-      // Bug 274（service 侧剩余半边）：seed 造的 mock 走 `mocks` 形参，
-      // **不再**混进 `envGlobals`——core 的注入面按两张表分别过滤，
-      // 「不遮蔽宿主内建」跳过表只作用于 env 全局 ⇒ 宿主内建名的 mock
-      // 不再被静默丢弃（env 全局里若也有同名，mock 仍然赢：core 的
-      // `__nudoEnv` 读面 = { ...envGlobals, ...mocks }）。
-      mocks: Object.keys(mocks).length ? mocks : undefined,
-      ...inj,
-    });
-    if (!run) return out;
-    const file = parse(source, { filename: filePath });
-    // 顶层 const/let（$recordBinding 通道，Abs 值）+ 私有顶层函数声明
-    // （宿主 JS 函数，见 core bindingsOf）
-    const binds = bindingsOf(run);
-    const hostFns: Record<string, unknown> = {};
-    if (binds) {
-      for (const [name, v] of binds) {
-        if (isAbsVal(v)) out.set(name, v);
-        else if (typeof v === "function") hostFns[name] = v;
-      }
+    const state = getTransformToolchainState(filePath);
+    return state === null ? undefined : preparedTransformFor(source, filePath, state.fingerprint);
+  } catch {
+    return undefined;
+  }
+}
+
+function fillAbsBindingsFromRun(
+  out: Map<string, Abs>,
+  source: string,
+  filePath: string,
+  run: Record<string, unknown>,
+  modules: Record<string, AbsModuleExports>,
+): void {
+  const prepared = activePreparedTransform(source, filePath);
+  const file = prepared?.ast ?? parse(source, { filename: filePath });
+  // 顶层 const/let（$recordBinding 通道，Abs 值）+ 私有顶层函数声明
+  // （宿主 JS 函数，见 core bindingsOf）
+  const binds = bindingsOf(run);
+  const hostFns: Record<string, unknown> = {};
+  if (binds) {
+    for (const [name, v] of binds) {
+      if (isAbsVal(v)) out.set(name, v);
+      else if (typeof v === "function") hostFns[name] = v;
     }
-    // 私有顶层函数：复用**导出面**的宿主 fn → Abs 转换（同一 source
-    // paramTable / ctor facet / apply 桥口径），不另立 second convention。
-    // 合成表是普通对象（无 ANALYSIS_SLOTS）⇒ apply 桥回落自身属性（直接调
-    // 宿主函数）；独立指纹前缀避免与真实导出桥的预算键撞车。
-    if (Object.keys(hostFns).length > 0) {
-      const fnExports = evalExportsToModuleExports(
-        hostFns,
-        file,
-        `eval:bindings-fn:${filePath}`,
-      );
-      for (const [name, v] of Object.entries(fnExports.named)) {
-        if (!out.has(name)) out.set(name, v);
-      }
-    }
-    // 导出名（export function/const + specifier/star/default）→ fn Abs 桥接。
-    // 与依赖装载同口径：转出被擦除的纯类型导入的本地再导出
-    // （`import { T } from "./dep.ts"; export { T };`）不进运行时导出表，
-    // 否则它会以伪绑定出现在 bindings / hover 面。
-    const exports = evalExportsToModuleExports(run, file, `eval:bindings:${filePath}`);
-    if (parseModeFor(filePath) !== "js") {
-      try {
-        pruneTypeOnlyReExports(
-          parse(source, { filename: filePath, keepTs: true }),
-          modules,
-          exports,
-        );
-      } catch {
-        /* 非常规源 keepTs 解析失败 ⇒ 不剪枝（保守，保留既有导出表） */
-      }
-    }
-    for (const [name, v] of Object.entries(exports.named)) {
+  }
+  // 私有顶层函数：复用**导出面**的宿主 fn → Abs 转换（同一 source
+  // paramTable / ctor facet / apply 桥口径），不另立 second convention。
+  // 合成表是普通对象（无 ANALYSIS_SLOTS）⇒ apply 桥回落自身属性（直接调
+  // 宿主函数）；独立指纹前缀避免与真实导出桥的预算键撞车。
+  if (Object.keys(hostFns).length > 0) {
+    const fnExports = evalExportsToModuleExports(
+      hostFns,
+      file,
+      `eval:bindings-fn:${filePath}`,
+    );
+    for (const [name, v] of Object.entries(fnExports.named)) {
       if (!out.has(name)) out.set(name, v);
     }
-    // import 本地名 → 依赖模块导出
-    for (const [local, absVal] of importLocalBindings(source, modules, filePath)) {
-      if (!out.has(local)) out.set(local, absVal);
-    }
-  } catch {
-    /* ignore */
   }
-  return out;
+  // 导出名（export function/const + specifier/star/default）→ fn Abs 桥接。
+  // 与依赖装载同口径：转出被擦除的纯类型导入的本地再导出
+  // （`import { T } from "./dep.ts"; export { T };`）不进运行时导出表，
+  // 否则它会以伪绑定出现在 bindings / hover 面。
+  const exports = evalExportsToModuleExports(run, file, `eval:bindings:${filePath}`);
+  if (parseModeFor(filePath) !== "js") {
+    try {
+      pruneTypeOnlyReExports(
+        parse(source, { filename: filePath, keepTs: true }),
+        modules,
+        exports,
+      );
+    } catch {
+      /* 非常规源 keepTs 解析失败 ⇒ 不剪枝（保守，保留既有导出表） */
+    }
+  }
+  for (const [name, v] of Object.entries(exports.named)) {
+    if (!out.has(name)) out.set(name, v);
+  }
+  // import 本地名 → 依赖模块导出（转换后 AST 优先：Babel 改写的导入面
+  // 才能与依赖表键对齐）
+  for (const [local, absVal] of importLocalBindings(source, modules, filePath, file)) {
+    if (!out.has(local)) out.set(local, absVal);
+  }
 }

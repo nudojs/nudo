@@ -109,7 +109,7 @@ type SkipDirective = {
 }
 ```
 
-Skips evaluation; uses `returns` or existing type annotations.
+Skips evaluation; uses `returns` when given (TS annotations are stripped and ignored under Route A).
 
 ### SampleDirective
 
@@ -311,7 +311,7 @@ Parses a directive type expression into an Abs — the product grammar is constr
 | <a id="nudoimportrecord"></a>`NudoImportRecord` | type | — | — |
 | <a id="opaquedirective"></a>`OpaqueDirective` | type | 语句级 `// @nudo:opaque [=> T]`：整条语句不转译、不求值，替换为声明值 （`=> T` 缺席 ⇒ unknown）。与 `@nudo:skip` 的分工：skip 作用于函数声明、 opaque 作用于承载指令的**任意语句**（表达式 / 变量声明 / 分支…）。 | `OpaqueDirective = { kind: "opaque"; typeAbs?: Abs; }` |
 | <a id="paramdisplayname"></a>`paramDisplayName` | fn | Parameter display label: `name`, `...rest`, or `_`. | `paramDisplayName(param: Node \| null \| undefined): string` |
-| <a id="parse"></a>`parse` | fn | 所有权：Babel 解析与 TS 剥除的**实现**在 `@nudojs/core` （`algebra/parse-source.ts` / `strip-types.ts`）—— core 代数层 （check/scan/generalize）需要 AST 且不能反向依赖本包。本包职责是 `@nudo:` 指令抽取与 AST 卫兵；`parse()` 是宿主入口，委托 core 同一实现与 AST LRU。 | `parse( source: string, opts?: { errorRecovery?: boolean; filename?: string; keepTs?: boolean }, ): File` |
+| <a id="parse"></a>`parse` | fn | 所有权：Babel 解析与 TS 剥除的**实现**在 `@nudojs/core` （`algebra/parse-source.ts` / `strip-types.ts`）—— core 代数层 （check/scan/generalize）需要 AST 且不能反向依赖本包。本包职责是 `@nudo:` 指令抽取与 AST 卫兵；`parse()` 是宿主入口，委托 core 同一实现与 AST LRU。 | `parse( source: string, opts?: { errorRecovery?: boolean; filename?: string; keepTs?: boolean; preserveTypeAnnotations?: boolean; }, ): File` |
 | <a id="parsecaseargexpr"></a>`parseCaseArgExpr` | fn | case 实参 / 指令类型表达式唯一文法：约束构建器优先，其余为具体字面量、 结构字面量与箭头函数。`T.*` 文法已物理删除。 | `parseCaseArgExpr(expr: string, depth = 0): Abs` |
 | <a id="parseenvpayload"></a>`parseEnvPayload` | const | — | — |
 | <a id="parsemockmodulepayload"></a>`parseMockModulePayload` | const | — | — |

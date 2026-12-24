@@ -9,7 +9,9 @@ import {
   num,
   number,
   shape,
+  str,
   string,
+  undefAbs,
   union,
   type Abs,
 } from "@nudojs/core";
@@ -255,6 +257,66 @@ describe("standard runtime — arrays, tuples, optional/nullish, rest", () => {
     expect(accepted(validate(arrayArgs, [{}]))).toBe(false);
   });
 
+  it("supports tuple holes, including rest tuples, without densifying into acceptance", async () => {
+    const holesAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectStandard([manualEntry(holesAbs, holesAbs)]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadStandard(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, [[1, , 3]]))).toBe(true);
+    const badUndefined = validate(args, [[1, undefined, 3]]);
+    expect(accepted(badUndefined)).toBe(false);
+    expect(issuesOf(badUndefined)[0]?.path).toEqual([0, 1]);
+    expect(issuesOf(badUndefined)[0]?.message).toContain("array hole");
+    expect(accepted(validate(args, [[1, 2, 3]]))).toBe(false);
+    expect(accepted(validate(args, [[1, , 3, 4]]))).toBe(false);
+    expect(accepted(validate(args, [[1, "x", 3]]))).toBe(false);
+    expect(accepted(validate(ret, [1, , 3]))).toBe(true);
+    expect(accepted(validate(ret, [1, undefined, 3]))).toBe(false);
+    expect(accepted(validate(ret, [1, 2, 3]))).toBe(false);
+
+    const restAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], rest: num(), holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const rest = projectStandard([manualEntry(restAbs, restAbs, "rest")]);
+    expect(rest.diagnostics).toEqual([]);
+    const restMod = await loadStandard(rest.code);
+    const restArgs = schemaOf(restMod, "RestArgs");
+    const restReturn = schemaOf(restMod, "RestReturn");
+    expect(accepted(validate(restArgs, [[1, , 3]]))).toBe(true);
+    expect(accepted(validate(restArgs, [[1, , 3, 4, 5]]))).toBe(true);
+    expect(accepted(validate(restArgs, [[1, undefined, 3, 4]]))).toBe(false);
+    expect(accepted(validate(restArgs, [[1, 2, 3, 4]]))).toBe(false);
+    expect(accepted(validate(restArgs, [[1, , 3, "x"]]))).toBe(false);
+    expect(accepted(validate(restArgs, [[1, , 3, , 5]]))).toBe(false);
+    expect(accepted(validate(restReturn, [1, , 3, 4]))).toBe(true);
+    expect(accepted(validate(restReturn, [1, undefined, 3, 4]))).toBe(false);
+
+    const denseAbs = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectStandard([manualEntry(denseAbs, denseAbs, "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadStandard(dense.code);
+    const denseArgs = schemaOf(denseMod, "DenseArgs");
+    expect(accepted(validate(denseArgs, [[1, 2]]))).toBe(true);
+    expect(accepted(validate(denseArgs, [[1, undefined]]))).toBe(false);
+    expect(accepted(validate(denseArgs, [[1, "x"]]))).toBe(false);
+  });
+
   it("admits omitted/undefined optional params and nullable returns, rejecting required gaps", async () => {
     const optional = await projectionFor(
       `export function f(x) { return x; }`,
@@ -306,6 +368,34 @@ describe("standard runtime — arrays, tuples, optional/nullish, rest", () => {
     expect(accepted(badRest)).toBe(false);
     expect(issuesOf(badRest)[0]?.path).toEqual([1]);
     expect(accepted(validate(schemaOf(mod, "FReturn"), 2))).toBe(true);
+  });
+
+  it("validates restArgs signature entries as the collected argument array plus element domain", async () => {
+    const sem: EntrySemantics = {
+      name: "f",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    const projection = projectStandard([sem]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadStandard(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const ret = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, []))).toBe(true);
+    expect(accepted(validate(args, [1, 2, 3]))).toBe(true);
+    expect(accepted(validate(args, [NaN]))).toBe(true);
+    expect(accepted(validate(args, ["x"]))).toBe(false);
+    const bad = validate(args, [1, "x"]);
+    expect(accepted(bad)).toBe(false);
+    expect(issuesOf(bad)[0]?.path).toEqual([1]);
+    expect(accepted(validate(args, [[1]]))).toBe(false);
+    expect(accepted(validate(ret, 1))).toBe(true);
+    expect(accepted(validate(ret, "1"))).toBe(false);
   });
 });
 
@@ -429,6 +519,13 @@ describe("standard output — shape, return toggle, naming", () => {
     expect(projection.code).toMatch(/^\/\/ @generated by @nudojs\/standard \(standard schema v1\)/);
     expect(projection.code).not.toMatch(/^\s*import\s/m);
     expect(projection.code.endsWith("\n")).toBe(true);
+    expect(projection.declaration).toMatch(
+      /^\/\/ @generated by @nudojs\/standard \(standard schema v1\)/,
+    );
+    expect(projection.declaration).not.toMatch(/^\s*import\s/m);
+    expect(projection.declaration).toContain("export interface StandardSchemaV1<");
+    expect(projection.declaration).toContain("export declare const FArgs: StandardSchemaV1;");
+    expect(projection.declaration).toContain("export declare const FReturn: StandardSchemaV1;");
     const args = schemaOf(mod, "FArgs");
     expect(args["~standard"].version).toBe(1);
     expect(args["~standard"].vendor).toBe("nudo");
@@ -447,6 +544,10 @@ describe("standard output — shape, return toggle, naming", () => {
     expect(withoutReturn.diagnostics).toEqual([]);
     expect(withoutReturn.entries[0]?.ok).toBe(true);
     expect(withoutReturn.entries[0]?.return).toBeUndefined();
+    expect(withoutReturn.declaration).toContain(
+      "export declare const InputOnlyArgs: StandardSchemaV1;",
+    );
+    expect(withoutReturn.declaration).not.toContain("InputOnlyReturn");
     const mod = await loadStandard(withoutReturn.code);
     expect(mod.InputOnlyReturn).toBeUndefined();
     expect(accepted(validate(schemaOf(mod, "InputOnlyArgs"), [1]))).toBe(true);
@@ -465,5 +566,246 @@ describe("standard output — shape, return toggle, naming", () => {
     expect(projection.entries.map((e) => e.ident)).toEqual(["MyFn", "MyFn2"]);
     expect(projection.entries.map((e) => e.args)).toEqual(["MyFnArgs", "MyFn2Args"]);
     expect(projection.entries.map((e) => e.return)).toEqual(["MyFnReturn", "MyFn2Return"]);
+  });
+});
+
+describe("standard runtime — standard runtime brands", () => {
+  const brandAbs = (name: string): Abs =>
+    abs(
+      { k: "brand", name, shape: abs({ k: "obj", slots: {} }, undefined, undefined, "exact") },
+      undefined,
+      undefined,
+      "exact",
+    );
+
+  const cases: ReadonlyArray<{ name: string; sample: () => unknown }> = [
+    { name: "Date", sample: () => new Date() },
+    { name: "RegExp", sample: () => /x/ },
+    { name: "Map", sample: () => new Map() },
+    { name: "Set", sample: () => new Set() },
+    { name: "WeakMap", sample: () => new WeakMap() },
+    { name: "WeakSet", sample: () => new WeakSet() },
+    { name: "ArrayBuffer", sample: () => new ArrayBuffer(8) },
+    { name: "SharedArrayBuffer", sample: () => new SharedArrayBuffer(8) },
+    { name: "DataView", sample: () => new DataView(new ArrayBuffer(8)) },
+    { name: "Int8Array", sample: () => new Int8Array(1) },
+    { name: "Uint8Array", sample: () => new Uint8Array(1) },
+    { name: "Uint8ClampedArray", sample: () => new Uint8ClampedArray(1) },
+    { name: "Int16Array", sample: () => new Int16Array(1) },
+    { name: "Uint16Array", sample: () => new Uint16Array(1) },
+    { name: "Int32Array", sample: () => new Int32Array(1) },
+    { name: "Uint32Array", sample: () => new Uint32Array(1) },
+    { name: "Float16Array", sample: () => new Float16Array(1) },
+    { name: "Float32Array", sample: () => new Float32Array(1) },
+    { name: "Float64Array", sample: () => new Float64Array(1) },
+    { name: "BigInt64Array", sample: () => new BigInt64Array(1) },
+    { name: "BigUint64Array", sample: () => new BigUint64Array(1) },
+    { name: "Error", sample: () => new Error("boom") },
+    { name: "EvalError", sample: () => new EvalError("boom") },
+    { name: "RangeError", sample: () => new RangeError("boom") },
+    { name: "ReferenceError", sample: () => new ReferenceError("boom") },
+    { name: "SyntaxError", sample: () => new SyntaxError("boom") },
+    { name: "TypeError", sample: () => new TypeError("boom") },
+    { name: "URIError", sample: () => new URIError("boom") },
+    { name: "AggregateError", sample: () => new AggregateError([], "boom") },
+    { name: "Promise", sample: () => Promise.resolve(1) },
+    { name: "URL", sample: () => new URL("https://example.com") },
+    { name: "URLSearchParams", sample: () => new URLSearchParams("a=1") },
+    { name: "TextEncoder", sample: () => new TextEncoder() },
+    { name: "TextDecoder", sample: () => new TextDecoder() },
+  ];
+
+  it("accepts real instances and rejects plain objects and wrong values for every supported brand", async () => {
+    const active = cases.filter(
+      (c) => typeof (globalThis as Record<string, unknown>)[c.name] === "function",
+    );
+    const entries = active.map((c) => manualEntry(brandAbs(c.name), brandAbs(c.name), c.name));
+    const projection = projectStandard(entries);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadStandard(projection.code);
+    for (const c of active) {
+      const ident = projection.entries.find((e) => e.name === c.name)!.ident;
+      const args = schemaOf(mod, `${ident}Args`);
+      const ret = schemaOf(mod, `${ident}Return`);
+      const sample = c.sample();
+      expect(accepted(validate(args, [sample])), `${c.name} args accept instance`).toBe(true);
+      expect(accepted(validate(ret, sample)), `${c.name} return accepts instance`).toBe(true);
+      expect(accepted(validate(args, [{}])), `${c.name} args reject plain object`).toBe(false);
+      expect(accepted(validate(ret, {})), `${c.name} return rejects plain object`).toBe(false);
+      expect(accepted(validate(args, [null])), `${c.name} rejects null`).toBe(false);
+      expect(accepted(validate(args, ["x"])), `${c.name} rejects wrong value`).toBe(false);
+    }
+  });
+
+  it("distinguishes sibling brands and supports the Error constructor chain", async () => {
+    const names: Array<[name: string, entryName: string]> = [
+      ["Map", "mapBrand"],
+      ["Set", "setBrand"],
+      ["Date", "dateBrand"],
+      ["RegExp", "regexpBrand"],
+      ["Error", "errorBrand"],
+      ["TypeError", "typeErrorBrand"],
+    ];
+    const projection = projectStandard(
+      names.map(([name, entryName]) => manualEntry(brandAbs(name), num(), entryName)),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadStandard(projection.code);
+    const argsOf = (entryName: string) => {
+      const ident = projection.entries.find((e) => e.name === entryName)!.ident;
+      return schemaOf(mod, `${ident}Args`);
+    };
+    expect(accepted(validate(argsOf("mapBrand"), [new Map()]))).toBe(true);
+    expect(accepted(validate(argsOf("mapBrand"), [new Set()]))).toBe(false);
+    expect(accepted(validate(argsOf("mapBrand"), [{}]))).toBe(false);
+    expect(accepted(validate(argsOf("setBrand"), [new Set()]))).toBe(true);
+    expect(accepted(validate(argsOf("setBrand"), [new Map()]))).toBe(false);
+    expect(accepted(validate(argsOf("dateBrand"), [new Date()]))).toBe(true);
+    expect(accepted(validate(argsOf("dateBrand"), [{}]))).toBe(false);
+    expect(accepted(validate(argsOf("regexpBrand"), [/x/]))).toBe(true);
+    expect(accepted(validate(argsOf("regexpBrand"), [new Date()]))).toBe(false);
+    expect(accepted(validate(argsOf("errorBrand"), [new Error("x")]))).toBe(true);
+    expect(accepted(validate(argsOf("errorBrand"), [new TypeError("x")]))).toBe(true);
+    expect(accepted(validate(argsOf("errorBrand"), [{ name: "Error", message: "x" }]))).toBe(false);
+    expect(accepted(validate(argsOf("typeErrorBrand"), [new TypeError("x")]))).toBe(true);
+    expect(accepted(validate(argsOf("typeErrorBrand"), [new Error("x")]))).toBe(false);
+    expect(accepted(validate(argsOf("typeErrorBrand"), [{ name: "TypeError", message: "x" }]))).toBe(
+      false,
+    );
+  });
+});
+
+describe("standard runtime — index signatures, fn, eff", () => {
+  it("validates declared slots and every own enumerable index value, including nested values", async () => {
+    const indexObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: num() } },
+        index: { key: str(), value: num() },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedValue = abs(
+      { k: "obj", slots: { n: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: nestedValue } },
+        index: { key: str(), value: nestedValue },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const fromWriteObj = abs(
+      {
+        k: "obj",
+        slots: {},
+        index: { key: str(), value: num(), fromWrite: true },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectStandard([
+      manualEntry(indexObj, num(), "map"),
+      manualEntry(nestedObj, num(), "nested"),
+      manualEntry(fromWriteObj, num(), "fromWrite"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadStandard(projection.code);
+    const mapArgs = schemaOf(mod, "MapArgs");
+    expect(accepted(validate(mapArgs, [{ id: 1 }]))).toBe(true);
+    expect(accepted(validate(mapArgs, [{ id: 1, a: 2 }]))).toBe(true);
+    const badIndex = validate(mapArgs, [{ id: 1, a: "x" }]);
+    expect(accepted(badIndex)).toBe(false);
+    expect(issuesOf(badIndex)[0]?.path).toEqual([0, "a"]);
+    expect(accepted(validate(mapArgs, [{ id: "x" }]))).toBe(false);
+    expect(accepted(validate(mapArgs, [{ a: 1 }]))).toBe(false);
+    expect(accepted(validate(mapArgs, [null]))).toBe(false);
+    expect(accepted(validate(mapArgs, [[1]]))).toBe(false);
+
+    const nestedArgs = schemaOf(mod, "NestedArgs");
+    expect(accepted(validate(nestedArgs, [{ id: { n: 0 }, a: { n: 1 }, b: { n: 2 } }]))).toBe(true);
+    expect(accepted(validate(nestedArgs, [{ id: { n: 0 }, a: { n: "x" } }]))).toBe(false);
+    expect(accepted(validate(nestedArgs, [{ id: { n: 0 }, a: {} }]))).toBe(false);
+
+    const fromWriteArgs = schemaOf(mod, "FromWriteArgs");
+    expect(accepted(validate(fromWriteArgs, [{ a: 1 }]))).toBe(true);
+    expect(accepted(validate(fromWriteArgs, [{ a: "x" }]))).toBe(false);
+  });
+
+  it("validates fn shapes as callable containers only (including ctor/slots)", async () => {
+    const unknownAbs = abs({ k: "unknown" }, undefined, undefined, "exact");
+    const fnAbs = abs(
+      {
+        k: "fn",
+        params: ["x"],
+        paramTypes: [unknownAbs],
+        returnType: unknownAbs,
+        ctor: true,
+        slots: { tag: { value: num() } },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectStandard([manualEntry(fnAbs, num(), "cb")]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadStandard(projection.code);
+    const args = schemaOf(mod, "CbArgs");
+    expect(accepted(validate(args, [() => 1]))).toBe(true);
+    expect(accepted(validate(args, [function named() {}]))).toBe(true);
+    expect(accepted(validate(args, [class C {}]))).toBe(true);
+    expect(accepted(validate(args, [{}]))).toBe(false);
+    expect(accepted(validate(args, [1]))).toBe(false);
+    expect(accepted(validate(args, [null]))).toBe(false);
+  });
+
+  it("validates promise and generator effects as containers only", async () => {
+    const promiseAbs = abs(
+      { k: "eff", eff: "promise", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const generatorAbs = abs(
+      { k: "eff", eff: "generator", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectStandard([
+      manualEntry(promiseAbs, num(), "promise"),
+      manualEntry(generatorAbs, num(), "gen"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadStandard(projection.code);
+    const promiseArgs = schemaOf(mod, "PromiseArgs");
+    expect(accepted(validate(promiseArgs, [Promise.resolve(1)]))).toBe(true);
+    expect(accepted(validate(promiseArgs, [Promise.resolve("inner-not-validated")]))).toBe(true);
+    expect(accepted(validate(promiseArgs, [{ then() {} }]))).toBe(false);
+    expect(accepted(validate(promiseArgs, [1]))).toBe(false);
+
+    const genArgs = schemaOf(mod, "GenArgs");
+    const gen = (function* () {
+      yield "x";
+    })();
+    const asyncGen = (async function* () {
+      yield 1;
+    })();
+    expect(accepted(validate(genArgs, [gen]))).toBe(true);
+    expect(accepted(validate(genArgs, [asyncGen]))).toBe(true);
+    expect(accepted(validate(genArgs, [function* () {}]))).toBe(false);
+    expect(accepted(validate(genArgs, [{}]))).toBe(false);
+    expect(
+      accepted(validate(genArgs, [{ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} }])),
+    ).toBe(false);
   });
 });

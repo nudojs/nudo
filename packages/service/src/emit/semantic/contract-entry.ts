@@ -30,7 +30,11 @@ import { wrapPromise } from "@nudojs/core/internal";
 import type { CaseResult, FunctionAnalysis } from "../../analyzer-types.ts";
 import { tryEvalCall } from "../../eval-run.ts";
 import { domainEvidenceCases } from "../domain-cases.ts";
-import { contractFaceOf, type DtsContractFace } from "./evidence.ts";
+import {
+  contractFaceOf,
+  type DtsContractFace,
+  type DtsOverloadFace,
+} from "./evidence.ts";
 
 /** 契约参数面的一条：槽位键 + entry Abs + 可选性。 */
 export type ParamFace = {
@@ -355,8 +359,8 @@ function constraintDisproved(actual: Abs, constraint: NudoConstraint): boolean {
     // union 契约：任一成员不被证否即不违约
     return !constraint.members.some((m) => !constraintDisproved(actual, m));
   }
-  if (constraint.fields) {
-    // shape 契约：非对象即证否；对象的字段细节不判。
+  if (constraint.fields || constraint.index) {
+    // shape / record 契约：非对象即证否；对象字段细节不判。
     //
     // union 实际值（BUG-121）：与上面 `prim` 分支的 sum 处理**对称** —— 任一
     // 成员可能是对象 ⇒ 不可判定（不证否）。缺这道判定时 identity 函数把
@@ -417,9 +421,66 @@ export function resolveDtsContractFace(
   const contractReturn = shouldSeedDtsContractReturn(fn, contractParams, reviewedReturn)
     ? seedDtsContractReturn(fn, eff, ctx)
     : reviewedReturn;
-  return contractFaceOf(
+  const face = contractFaceOf(
     contractParams,
     contractReturn,
     eff?.returns ? formatConstraint(eff.returns.constraint) : undefined,
   );
+  const overloads: DtsOverloadFace[] | undefined = eff?.overloads?.map((arm) => {
+    const binders = eff.binders ? new Map(Object.entries(eff.binders)) : undefined;
+    const params = Object.entries(arm.params).map(([name, constraint]) => ({
+      name,
+      abs: constraintToEntryAbs(constraint, name, undefined, binders),
+      ...(constraint.isOptional === true && !name.startsWith("...")
+        ? { optional: true }
+        : {}),
+    }));
+    const armReturn = arm.returns
+      ? { return: constraintToEntryAbs(arm.returns, "return", undefined, binders) }
+      : {};
+    return { params, ...armReturn };
+  });
+  const deprecation = eff?.deprecation;
+  const relational = contractRelationalObligations(eff);
+  const attachMeta = (f: DtsContractFace): DtsContractFace => {
+    let out = f;
+    if (deprecation !== undefined) out = { ...out, deprecated: deprecation };
+    if (relational.length > 0) out = { ...out, relational };
+    return out;
+  };
+  if (overloads !== undefined && overloads.length > 0) {
+    return attachMeta(face !== undefined ? { ...face, overloads } : { params: [], overloads });
+  }
+  if (face !== undefined) return attachMeta(face);
+  if (deprecation === undefined && relational.length === 0) return undefined;
+  return attachMeta({ params: [] });
+}
+
+/**
+ * Check-only relational obligations on contract slots (`rel(op, name)`), in
+ * declaration order: params, return, then overload arms. Displays are the same
+ * `formatConstraint` text used in dts JSDoc.
+ */
+function contractRelationalObligations(eff: EffectiveContract | undefined): string[] {
+  if (!eff) return [];
+  const out: string[] = [];
+  for (const p of eff.params) {
+    if (p.constraint.relational !== undefined) {
+      out.push(`${p.param}: ${formatConstraint(p.constraint)}`);
+    }
+  }
+  if (eff.returns?.constraint.relational !== undefined) {
+    out.push(`return: ${formatConstraint(eff.returns.constraint)}`);
+  }
+  for (const arm of eff.overloads ?? []) {
+    for (const [name, constraint] of Object.entries(arm.params)) {
+      if (constraint.relational !== undefined) {
+        out.push(`overload ${name}: ${formatConstraint(constraint)}`);
+      }
+    }
+    if (arm.returns?.relational !== undefined) {
+      out.push(`overload return: ${formatConstraint(arm.returns)}`);
+    }
+  }
+  return out;
 }

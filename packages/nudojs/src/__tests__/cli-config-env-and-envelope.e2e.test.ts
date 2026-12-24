@@ -59,9 +59,11 @@ function makeProject(): { cwd: string; files: string[]; missing: string } {
   return { cwd: dir, files: [a, b], missing: join(dir, "nope.js") };
 }
 
-/** 人类面计数：每个文件一段「 N error · M warning · …」，求和 */
+/** 人类面计数：每个文件一行 `nudo check  file  OK|FAILED  N error · M warning · …`，求和 */
 function humanErrorCount(stdout: string): number {
-  const all = [...stdout.matchAll(/^\s*(\d+) error · /gm)].map((m) => Number(m[1]));
+  const all = [...stdout.matchAll(/^(?:nudo check  .*  (?:OK|FAILED)  )?(\d+) error · /gm)].map(
+    (m) => Number(m[1]),
+  );
   expect(all.length).toBeGreaterThan(0);
   return all.reduce((a, b) => a + b, 0);
 }
@@ -534,8 +536,8 @@ function ancestorWithInvalidChild(): { root: string; sub: string } {
     const code = runInit(sub, { out: () => {}, err: (l) => errors.push(l) });
     expect(code).toBe(0);
     const parsed = JSON.parse(readFileSync(join(sub, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
-    expect(errors.join("\n")).toContain("replaced with the adoption baseline");
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
+    expect(errors.join("\n")).toContain("replaced with the near-strict baseline");
   }
   {
     const { sub } = ancestorWithInvalidChild();
@@ -576,7 +578,7 @@ function ancestorWithInvalidChild(): { root: string; sub: string } {
     const code = runInit(root, { out: () => {}, err: (l) => errors.push(l) });
     expect(code).toBe(0);
     const parsed = JSON.parse(readFileSync(join(root, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
     // 作用域必须说清（nudo 键对下层所有包生效）
     expect(errors.join("\n")).toContain("workspace / container root");
   }

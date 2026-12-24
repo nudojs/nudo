@@ -410,10 +410,16 @@ function evalArrayFrom(args: Abs[]): Abs {
         }
         // 元素数不可知（迭代器未耗尽 / 非用户迭代器——引擎自建迭代器的
         // @@iterator 是空体占位）⇒ 元素域 = 已采集元素 join（未耗尽时 elemsOf
-        // 已并入 unknown 兜底——剩余元素个数不可知，sound）
-        let el = unknown;
-        for (let i = 0; i < els.length; i++) el = joinAbs(el, mapOne(els[i]!, numLit(i)));
-        return abs({ k: "arr", element: el }, undefined, undefined, "path");
+        // 已并入 unknown 兜底——剩余元素个数不可知，sound）。
+        // 初始种子取已采集元素本身（无元素才落 unknown）：此前以 unknown
+        // 起 join，声明式 `Iterable<T>`（facets.genElements 单代表 T）也被
+        // 污染成 `unknown | T` 的过近似。
+        let el: Abs | undefined;
+        for (let i = 0; i < els.length; i++) {
+          const mapped = mapOne(els[i]!, numLit(i));
+          el = el === undefined ? mapped : joinAbs(el, mapped);
+        }
+        return abs({ k: "arr", element: el ?? unknown }, undefined, undefined, "path");
       }
     }
     // Bug 51：array-like——length 槽决定迭代次数（ToLength 折叠），元素按

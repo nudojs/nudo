@@ -517,7 +517,7 @@ describe("--from-dts 不得绕过用法校验（先校验、后分派）", () =>
  *
  * 修法（族 20 · 片 A）：`--from-dts` **不早退** ⇒ 与其它模式共用同一套
  * 「先校验、后分派」的顺序（互斥 / `--write` 需要草稿模式 / `--exit-on-diff`
- * 的前置条件 / `--json` 与 `--from-dts` 互斥）。
+ * 的前置条件）。`--json` 是 `--from-dts` 的机器面（不再与 `--from-dts` 互斥）。
  *
  * ⚠ `--write` + `--from-dts` 是**合法**组合（help 与 cli-reference 的口径都是
  * 「With --draft / --from-dts」）⇒ 校验按**模式**判定，不误伤。
@@ -542,7 +542,7 @@ afterEach(() => {
 });
 
 describe("-from-dts 不得绕过用法校验（先校验、后分派）", () => {
-  it("--from-dts + --emit --draft：报互斥错误 + exit 1（改前：静默出 draft、exit 0）；--from-dts + --exit-on-diff：报前置条件错误 + exit 1（改前：静默忽略、exit 0）；--from-dts + --json：显式拒绝（机器面拿不到 JSON ⇒ 不是静默吞旗标）；控制组：--from-dts（无旗标）仍然照常出 draft 正文 + exit 0（不误伤）；控制组：--from-dts + --", () => {
+  it("--from-dts + --emit --draft：报互斥错误 + exit 1（改前：静默出 draft、exit 0）；--from-dts + --exit-on-diff：报前置条件错误 + exit 1（改前：静默忽略、exit 0）；--from-dts + --json：合法 JSON 载荷（机器面，draftPath/draftSource/stats/acceptTargets/write 状态）；控制组：--from-dts（无旗标）仍然照常出 draft 正文 + exit 0（不误伤）；控制组：--from-dts + --", () => {
   {
   dir = mkdtempSync(join(tmpdir(), "nudo-cli-659-"));
   dts = join(dir, "types.d.ts");
@@ -572,13 +572,20 @@ describe("-from-dts 不得绕过用法校验（先校验、后分派）", () => 
 
 
     const r = runCli(["contract", "--from-dts", dts, "--json"], { cwd: dir });
-    expect(r.status).toBe(1);
-    // stdout 是**机器可读**的拒绝信封（不是 draft 文本）
-    const docs = JSON.parse(r.stdout) as { pathErrors?: { code: string; message: string }[] }[];
+    expect(r.status).toBe(0);
+    const docs = JSON.parse(r.stdout) as Array<Record<string, unknown>>;
     expect(Array.isArray(docs)).toBe(true);
     expect(docs).toHaveLength(1);
-    expect(docs[0].pathErrors?.[0]?.code).toBe("nudo:usage-error");
-    expect(docs[0].pathErrors?.[0]?.message).toContain("--json cannot be combined with --from-dts");
+    expect(docs[0].pathErrors).toBeUndefined();
+    expect(docs[0].file).toBe("types.d.ts");
+    expect(docs[0].draftPath).toBe("types.nudo.draft.ts");
+    expect(typeof docs[0].draftSource).toBe("string");
+    expect(String(docs[0].draftSource)).toContain("export const mul = fn({ a: number(), b: number() }, number());");
+    expect(docs[0].stats).toMatchObject({ files: 1, exports: 1, skipped: 0 });
+    expect(docs[0].acceptTargets).toMatchObject([
+      { file: "types.d.ts", sidecar: "types.nudo.ts", bound: false },
+    ]);
+    expect(docs[0]).toMatchObject({ requested: false, dryRun: false, written: false });
   }
   {
   dir = mkdtempSync(join(tmpdir(), "nudo-cli-659-"));

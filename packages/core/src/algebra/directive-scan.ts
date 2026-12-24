@@ -269,7 +269,9 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
   const out: FnDirectiveScope[] = [];
   // 计算键的稳定实体名：`const K = "hello"` 的 `[K]()` 是 `hello`（与语义索引
   // 入口表 / generalize 的值域桥共用同一份 `memberKeyNameOf` 口径）。
-  const literalConsts = literalConstValuesOf(file.program.body);
+  let literalConsts: ReadonlyMap<string, string> | undefined;
+  const literalConstsOf = (): ReadonlyMap<string, string> =>
+    (literalConsts ??= literalConstValuesOf(file.program.body));
 
   const pushNamedFn = (
     name: string,
@@ -424,7 +426,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
         // （语义索引入口表的类方法登记）是「同名时只登记**实例**方法」⇒
         // 指令侧同口径：实例方法保名 `C.m`，静态方法改名
         // `C.static.m`（类里没有同名实例方法时静态方法仍是 `C.m`——与入口表同名）。
-        const instanceKeys = classInstanceKeys(body, literalConsts);
+        const instanceKeys = classInstanceKeys(body, literalConstsOf());
         for (const m of body) {
           visit(m as Node, { owner: cname, depth: ctx.depth ?? 0, instanceKeys });
         }
@@ -433,7 +435,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
       case "ClassMethod":
       case "ClassPrivateMethod":
       case "ObjectMethod": {
-        const key = memberKeyNameOf(n, literalConsts);
+        const key = memberKeyNameOf(n, literalConstsOf());
         const owner = ctx.owner;
         // Bug 425：static 与实例同名 ⇒ 静态方法改名（`C.static.m`），实例方法
         // 保名（`C.m`）⇒ 两条 `@nudo:contract` 不再互相顶替。
@@ -453,7 +455,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
       case "ObjectProperty":
       case "ClassProperty":
       case "ClassPrivateProperty": {
-        const key = memberKeyNameOf(n, literalConsts);
+        const key = memberKeyNameOf(n, literalConstsOf());
         const val = (n.value ?? n.init) as Node | null | undefined;
         if (isFnExpr(val)) {
           const owner = ctx.owner;
@@ -656,7 +658,7 @@ function listFnDirectiveScopesUncached(file: File): FnDirectiveScope[] {
       const cname = d.id?.name ?? "default";
       const body = (d.body as { body?: unknown[] })?.body ?? [];
       // Bug 425：同 `visit` 的 ClassDeclaration 分支（static / 实例同名消歧）
-      const instanceKeys = classInstanceKeys(body, literalConsts);
+      const instanceKeys = classInstanceKeys(body, literalConstsOf());
       for (const m of body) {
         visit(m as Node, { owner: cname, depth: ctx.depth ?? 0, instanceKeys });
       }
@@ -1099,7 +1101,14 @@ function computeFileEnvNames(source: string, filename?: string): string[] {
   return out;
 }
 
+const NUDO_DIRECTIVE_PREFIX_RE = /@nudo\s*:/;
+
+function hasNudoDirectivePrefix(source: string): boolean {
+  return NUDO_DIRECTIVE_PREFIX_RE.test(source);
+}
+
 export function extractFileEnvNames(source: string, filename?: string): string[] {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<string[]>(
     source,
@@ -1130,6 +1139,7 @@ function computeMockModuleRecords(source: string, filename?: string): MockModule
 }
 
 export function extractMockModuleRecords(source: string, filename?: string): MockModuleRecord[] {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<MockModuleRecord[]>(
     source,
@@ -1279,6 +1289,7 @@ function computeNudoImportRecords(source: string, filename?: string): NudoImport
 
 /** `@nudo:import` 命名/namespace 记录（refine 与 load-deps 共用单源） */
 export function extractNudoImportRecords(source: string, filename?: string): NudoImportRecord[] {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<NudoImportRecord[]>(
     source,
@@ -1297,6 +1308,7 @@ export function scanMalformedNudoImports(
   source: string,
   filename?: string,
 ): Array<"malformed-default" | "malformed"> {
+  if (!hasNudoDirectivePrefix(source)) return [];
   const variant = filenameFactVariant(filename);
   const cached = getSourceFact<Array<"malformed-default" | "malformed">>(
     source,

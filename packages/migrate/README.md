@@ -28,7 +28,9 @@ nudo-migrate apply plan.json --write --baseline pre-check.json
 nudo-migrate verify packages/tool/src --json
 ```
 
-Unsupported constructs (JSX/TSX, decorators, class `accessor`, runtime namespaces, `import = require`, `export =`, `const enum` by default) are rejected with diagnostics rather than guessed at.
+With a supported project toolchain (Babel config, or Vite/esbuild / tsup / SWC project signals), `.tsx` sources rewrite to sibling `.jsx` targets with JSX preserved and TypeScript syntax stripped; relative specifiers rewrite `.tsx` → `.jsx` (and extensionless imports resolving to `.tsx` append `.jsx`). Existing `.jsx` inputs are already JavaScript/JSX and are skipped unchanged, so mixed `.tsx` + `.jsx` projects migrate together. Without a supported toolchain, `.tsx`/`.jsx` are rejected with `migrate:unsupported-jsx` (fail-closed, zero writes).
+
+Unsupported constructs (decorators, class `accessor`, runtime namespaces, `import = require`, `export =`, `const enum` by default) are rejected with diagnostics rather than guessed at. Migrate never lowers JSX and never emits `.tsx` targets.
 
 See the [migration guide](https://github.com/nudojs/nudo/blob/main/packages/website/docs/guides/migrating-from-typescript.md) for the full workflow.
 

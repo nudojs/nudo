@@ -70,10 +70,62 @@ function expectAlignedForUnsupported(sem: EntrySemantics): void {
   expect(comparable(schema.diagnostics)).toEqual(comparable(guard.diagnostics));
   expect(schema.code).toContain("z.never()");
   expect(schema.code).not.toContain("z.any()");
+  expect(schema.declaration).toContain('import type { z } from "zod";');
+  expect(schema.declaration).toContain(
+    `export declare const ${schema.entries[0]!.args}: z.ZodType;`,
+  );
+  expect(schema.declaration).toContain(
+    `export declare const ${schema.entries[0]!.return!}: z.ZodType;`,
+  );
   expect(schema.diagnostics.every((d) => d.code === "schema-unsupported")).toBe(true);
 }
 
 describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnostics", () => {
+  it("check-only relational obligations fail closed and align with guard diagnostics", async () => {
+    const sem: EntrySemantics = {
+      ...entry(num(), num()),
+      relational: ['return: rel(">", "lo")'],
+    };
+    const projection = projectSchema([sem]);
+    expect(projection.entries[0]?.ok).toBe(false);
+    expect(projection.diagnostics.map((d) => [d.code, d.entry, d.path])).toEqual([
+      ["schema-unsupported", "f", "entry"],
+    ]);
+    expectAlignedForUnsupported(sem);
+    const mod = await loadSchema(projection.code);
+    const args = mod.FArgs;
+    if (!args) throw new Error("fail-closed stub missing");
+    expect(args.safeParse([1, 0]).success).toBe(false);
+  });
+
+  it("custom brands resolve by name when brandRegistry is configured and stay aligned with guard", async () => {
+    const brand = abs(
+      { k: "brand", name: "UserId", shape: obj({}) },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const sem = entry(brand, num(), "branded");
+    expectAlignedForUnsupported(sem);
+
+    const projection = projectSchema([sem], { brandRegistry: "./brands.js" });
+    expect(projection.entries[0]?.ok).toBe(true);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.code).toContain('import * as __nudoBrands from "./brands.js";');
+    expect(projection.code).toContain('__isRegistryBrand(v, "UserId")');
+    expect(projection.code).not.toContain('__isBrand(v, "UserId")');
+
+    const registryUrl = `data:text/javascript;base64,${Buffer.from(
+      "export function UserId(v) { return typeof v === 'number' && Number.isInteger(v); }\n",
+      "utf8",
+    ).toString("base64")}`;
+    const mod = await loadSchema(
+      projection.code.replace('"./brands.js"', JSON.stringify(registryUrl)),
+    );
+    expect(mod.BrandedArgs!.safeParse([3]).success).toBe(true);
+    expect(mod.BrandedArgs!.safeParse([1.5]).success).toBe(false);
+  });
+
   it("unconstrained unknown params/returns produce diagnostics and z.never stubs", async () => {
     const sem = semanticsOf(`export function f(x) { return x; }`);
     const projection = projectSchema([sem]);
@@ -105,21 +157,97 @@ describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnos
     expectAlignedForUnsupported(sem);
   });
 
+  it("tuple holes are accepted and enforce absence at hole positions", async () => {
+    const holesParam = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectSchema([entry(holesParam, num(), "holes")]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadSchema(projection.code);
+    const args = mod[projection.entries[0]!.args];
+    if (!args) throw new Error("generated tuple holes schema missing");
+    expect(args.safeParse([[1, , 3]]).success).toBe(true);
+    expect(args.safeParse([[1, undefined, 3]]).success).toBe(false);
+    expect(args.safeParse([[1, 2, 3]]).success).toBe(false);
+    expect(args.safeParse([[1, , 3, 4]]).success).toBe(false);
+
+    const denseParam = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectSchema([entry(denseParam, num(), "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadSchema(dense.code);
+    const denseArgs = denseMod[dense.entries[0]!.args];
+    if (!denseArgs) throw new Error("generated dense tuple schema missing");
+    expect(denseArgs.safeParse([[1, 2]]).success).toBe(true);
+    expect(denseArgs.safeParse([[1, undefined]]).success).toBe(false);
+    expect(denseArgs.safeParse([[1, "x"]]).success).toBe(false);
+  });
+
   it("every unsupported Abs shape matches guard diagnostics and rejects all values", async () => {
     const cases: Array<{ name: string; param: Abs }> = [
       {
-        name: "holes",
+        name: "indexUnknownKey",
         param: abs(
-          { k: "tuple", elements: [num(), undefAbs()], holes: [1] },
+          {
+            k: "obj",
+            slots: {},
+            index: { key: abs({ k: "unknown" }, undefined, undefined, "exact"), value: num() },
+          },
           undefined,
           undefined,
           "exact",
         ),
       },
       {
-        name: "indexed",
+        name: "indexAnyKey",
         param: abs(
-          { k: "obj", slots: {}, index: { key: num(), value: num() } },
+          { k: "obj", slots: {}, index: { key: anyAbs, value: num() } },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "indexSymbolKey",
+        param: abs(
+          {
+            k: "obj",
+            slots: {},
+            index: {
+              key: abs({ k: "prim", type: "symbol" }, undefined, undefined, "exact"),
+              value: num(),
+            },
+          },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "indexObjectKey",
+        param: abs(
+          {
+            k: "obj",
+            slots: {},
+            index: { key: abs({ k: "obj", slots: {} }, undefined, undefined, "exact"), value: num() },
+          },
+          undefined,
+          undefined,
+          "exact",
+        ),
+      },
+      {
+        name: "badEff",
+        param: abs(
+          { k: "eff", eff: "stream" as never, inner: num() },
           undefined,
           undefined,
           "exact",
@@ -136,15 +264,20 @@ describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnos
       },
       {
         name: "branded",
-        param: abs({ k: "brand", name: "Map", shape: obj({}) }, undefined, undefined, "exact"),
+        param: abs({ k: "brand", name: "Counter", shape: obj({}) }, undefined, undefined, "exact"),
       },
       {
-        name: "fny",
-        param: abs({ k: "fn", params: ["x"] }, undefined, undefined, "exact"),
+        name: "genericBrand",
+        param: abs(
+          { k: "brand", name: "Map<string, number>", shape: obj({}) },
+          undefined,
+          undefined,
+          "exact",
+        ),
       },
       {
-        name: "promised",
-        param: abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact"),
+        name: "unknownBrand",
+        param: abs({ k: "brand", name: "Nope", shape: obj({}) }, undefined, undefined, "exact"),
       },
       {
         name: "internal",
@@ -209,5 +342,69 @@ describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnos
     expect(projection.diagnostics[0]?.code).toBe("schema-invalid-entry");
     expect(projection.entries[0]?.ok).toBe(false);
     expect(comparable(projection.diagnostics)).toEqual(comparable(guard.diagnostics));
+  });
+
+  it("supports restArgs signatures only with a supported rest element domain", async () => {
+    const skipped = semanticsOf(
+      `/** @nudo:skip => number() */\nexport function f(...xs) { return xs.length; }`,
+    );
+    expect(skipped.signatureKind).toBe("restArgs");
+    const unknownRest = projectSchema([skipped]);
+    expect(unknownRest.entries[0]?.ok).toBe(false);
+    expect(unknownRest.diagnostics.map((d) => [d.code, d.path])).toEqual([
+      ["schema-unsupported", "args[0][]"],
+    ]);
+    expect(unknownRest.diagnostics[0]!.message).toContain("unknown");
+    expectAlignedForUnsupported(skipped);
+
+    const rawAnyRest: EntrySemantics = {
+      name: "anyRest",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: anyAbs }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    expectAlignedForUnsupported(rawAnyRest);
+    const rawAnyProjection = projectSchema([rawAnyRest]);
+    expect(rawAnyProjection.diagnostics.map((d) => d.path)).toEqual(["args[0][]"]);
+    expect(rawAnyProjection.diagnostics[0]!.message).toContain("non-declared any");
+  });
+
+  it("malformed rest bindings fail closed with explicit diagnostics", async () => {
+    const cases: Array<{ label: string; params: EntrySemantics["params"][number][] }> = [
+      {
+        label: "nonArray",
+        params: [{ name: "args", abs: num(), optional: false, rest: true, route: "observed" }],
+      },
+      {
+        label: "notLast",
+        params: [
+          { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "observed" },
+          { name: "x", abs: num(), optional: false, rest: false, route: "observed" },
+        ],
+      },
+      {
+        label: "optionalRest",
+        params: [{ name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: true, rest: true, route: "observed" }],
+      },
+    ];
+    for (const { label, params } of cases) {
+      const sem: EntrySemantics = {
+        name: "f",
+        signatureKind: "restArgs",
+        params,
+        returnAbs: num(),
+        returnRoute: "observed",
+      };
+      expectAlignedForUnsupported(sem);
+      const projection = projectSchema([sem]);
+      expect(projection.diagnostics[0]?.code, label).toBe("schema-unsupported");
+      expect(projection.diagnostics[0]?.path, label).toBe("args[0]");
+      expect(projection.diagnostics[0]?.message, label).toContain("malformed rest parameter");
+      const mod = await loadSchema(projection.code);
+      expect(mod.FArgs?.safeParse([1]).success, label).toBe(false);
+    }
   });
 });

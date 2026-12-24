@@ -19,10 +19,30 @@
  * this module (would close a cycle); it consumes the leaves directly. `dts-widen.ts`
  * and `abs-widen.ts` are pure compatibility re-export shims.
  */
-import type { Abs } from "@nudojs/core";
+import { conjAtoms, termEquals, type Abs, type Pred } from "@nudojs/core";
 import { widenObservationAbs, type ProjectionBudget } from "@nudojs/core/internal";
 import { widenModuleValueAbs, widenParamAbs, widenReturnAbs } from "./widen-rules.ts";
 import { widenTopLevelAbs } from "./widen-leaf.ts";
+
+/**
+ * P1.2.8：契约参数字符串前缀/后缀谓词可投影为 dts 模板字面量类型——
+ * `widenParamAbs` 会剥离 pred，这里在 `contractParam` 站点把这类谓词
+ * （及其锚定 term）保留回来；数值界等 dts 不可表达的谓词照旧丢弃。
+ */
+function keepStringPatternPred(orig: Abs, widened: Abs): Abs {
+  if (widened.shape.k !== "prim" || widened.shape.type !== "string") return widened;
+  if (orig.shape.k !== "prim" || orig.shape.type !== "string") return widened;
+  if (orig.pred === undefined || orig.term === undefined || widened.pred !== undefined) {
+    return widened;
+  }
+  const atoms = conjAtoms(orig.pred).filter(
+    (p): p is Extract<Pred, { op: "startsWith" | "endsWith" }> =>
+      (p.op === "startsWith" || p.op === "endsWith") && termEquals(p.t, orig.term!),
+  );
+  if (atoms.length === 0) return widened;
+  const pred: Pred = atoms.length === 1 ? atoms[0]! : { op: "and", args: atoms };
+  return { ...widened, term: orig.term, pred };
+}
 
 export type WidenSite =
   | "observation"
@@ -56,12 +76,21 @@ export function widenForSite(
     case "observation":
       return widenObservationAbs(abs);
     case "param":
-    case "contractParam":
       return widenParamAbs(
         abs,
         opts.budget,
         opts.keepDeclared ?? false,
         opts.declaredCtx ?? false,
+      );
+    case "contractParam":
+      return keepStringPatternPred(
+        abs,
+        widenParamAbs(
+          abs,
+          opts.budget,
+          opts.keepDeclared ?? false,
+          opts.declaredCtx ?? false,
+        ),
       );
     case "return":
       return widenReturnAbs(abs, opts.deep === true);

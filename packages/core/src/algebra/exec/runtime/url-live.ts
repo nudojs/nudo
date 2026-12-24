@@ -21,9 +21,22 @@ import {
   serializeUrlSearchParams,
   urlSearchParamsEntriesOf,
 } from "../../builtins/error/web.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../state/heap-side-tables.ts";
 
 /** URLSearchParams brand → 拥有它的 URL brand（仅经 `u.searchParams` 读取时登记）。 */
 const urlParents = new WeakMap<Abs, Abs>();
+
+registerHeapSideCodec({
+  name: "url-parent",
+  capture(target) {
+    return urlParents.get(target) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) urlParents.delete(target);
+    else urlParents.set(target, state as Abs);
+  },
+});
 
 /** 会原地改 `@@entries` 的方法（读方法 / size / 迭代器不触发回写）。 */
 const URL_SP_MUTATORS = new Set(["set", "append", "delete", "sort"]);
@@ -34,6 +47,8 @@ export function isUrlSpMutator(method: string): boolean {
 
 export function registerUrlSearchParamsParent(sp: Abs | undefined, url: Abs): void {
   if (sp && sp.shape.k === "brand" && sp.shape.name === "URLSearchParams") {
+    if (urlParents.get(sp) === url) return;
+    noteHeapWrite(sp);
     urlParents.set(sp, url);
   }
 }
@@ -44,6 +59,7 @@ export function syncUrlSearchParamsParent(sp: Abs): void {
   if (!url || url.shape.k !== "brand" || url.shape.name !== "URL") return;
   const inner = url.shape.shape;
   if (inner.shape.k !== "obj") return;
+  noteHeapWrite(url);
   const slots = (inner.shape as { slots: Record<string, { value: Abs }> }).slots;
   const entries = urlSearchParamsEntriesOf(sp);
   if (entries === undefined) {

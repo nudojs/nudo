@@ -51,7 +51,7 @@ describe("parseIgnoreThrows", () => {
 });
 
 describe("isGateProfile / isEntryThrowsMode", () => {
-  it.each(["adoption", "strict"] as const)("accepts %s", (p) => {
+  it.each(["adoption", "near-strict", "strict"] as const)("accepts %s", (p) => {
     expect(isGateProfile(p)).toBe(true);
   });
 
@@ -73,6 +73,9 @@ describe("isGateProfile / isEntryThrowsMode", () => {
 describe("profileEntryThrows", () => {
   it("adoption → warning", () => {
     expect(profileEntryThrows("adoption")).toBe("warning");
+  });
+  it("near-strict → near-strict", () => {
+    expect(profileEntryThrows("near-strict")).toBe("near-strict");
   });
   it("strict → error", () => {
     expect(profileEntryThrows("strict")).toBe("error");
@@ -123,7 +126,7 @@ describe("checkGateFromConfig", () => {
 
 describe("resolveEntryThrows matrix (profile × entryThrows)", () => {
   const modes: EntryThrowsMode[] = ["error", "warning", "off"];
-  const profiles: GateProfile[] = ["adoption", "strict"];
+  const profiles: GateProfile[] = ["adoption", "near-strict", "strict"];
   const undefMode: EntryThrowsMode | undefined = undefined;
   const undefProfile: GateProfile | undefined = undefined;
 
@@ -229,7 +232,7 @@ describe("validateGateFlags", () => {
 
   it("invalid profile message", () => {
     expect(validateGateFlags({ profile: "bogus" })).toBe(
-      "Invalid --profile value: bogus (expected: adoption | strict)",
+      "Invalid --profile value: bogus (expected: adoption | near-strict | strict)",
     );
   });
 

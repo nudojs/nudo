@@ -390,8 +390,11 @@ connection.onCodeAction((params) => {
         code,
         fn,
         expected: data.expected,
+        actual: data.actual,
         suggestion: data.suggestion,
         reason: data.reason,
+        // 与 CLI `check --json` 同口径：带目标的动作以本文件为路径参数
+        file: filePath,
       });
     const sidecarPath = sidecarPathOf(filePath);
     const sidecarText = (() => {
@@ -422,6 +425,7 @@ connection.onCodeAction((params) => {
           sidecarPath,
           action,
           throwsKind,
+          actual: data.actual,
           expected: data.expected,
           suggestion: data.suggestion,
           reason: data.reason,

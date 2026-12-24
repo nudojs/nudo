@@ -2797,10 +2797,21 @@ function tsNodeIteratorGeneric(name: string, el: Abs): Abs | undefined {
     case "ReadonlyIterable":
       return assembleObjAbs({ "@@iterator": { value: seqIteratorMethod(el), symbolKey: true } }, undefined);
     case "Iterator":
+      // TS `Iterator<T>` 不声明 `[Symbol.iterator]`（只有 IterableIterator /
+      // IteratorObject 才声明）⇒ 可迭代性只到 may（spread/for-of 记可能抛，
+      // 元素域仍取实参）；不得冒充确定可迭代的合成假绿。
+      return abstractSeqIteratorAbs(el, { syncIterator: "optional" });
     case "IterableIterator":
-    case "AsyncIterator":
-    case "AsyncIterableIterator":
       return abstractSeqIteratorAbs(el);
+    case "AsyncIterator":
+      // `AsyncIterator<T>` 同样不保证任何同步/异步迭代协议槽。
+      return abstractSeqIteratorAbs(el, { syncIterator: "optional" });
+    case "AsyncIterableIterator":
+      // `[Symbol.asyncIterator]` 是声明面保证；`[Symbol.iterator]` 不保证。
+      return abstractSeqIteratorAbs(el, {
+        syncIterator: "optional",
+        asyncIterator: "required",
+      });
     case "AsyncIterable":
       return assembleObjAbs({ "@@asyncIterator": { value: seqIteratorMethod(el), symbolKey: true } }, undefined);
     default:

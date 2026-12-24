@@ -32,33 +32,37 @@ import { setPropFlags } from "./invariants.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
 import { createScopedStateSlot } from "../collector-scope.ts";
+import { noteHeapWrite } from "../state/heap-barrier.ts";
+import {
+  isPendingPromiseState,
+  registerPendingPromiseState,
+  addPendingPromiseWaiter,
+  takePendingPromiseWaiters,
+} from "../state/promise-side.ts";
 
 /**
  * Bug 1126/1148：live promise 的 **pending 态**（体尚未 settle）与 **waiter
  * 列表**（等它 settle 才恢复的回调：await 恢复点 / 组合子聚合刷新点）。
  *
- * 键 = promise 的 shape 对象（活通道本体：`inner` 就地填）。每个 live promise
- * 一个 shape ⇒ 键唯一；WeakMap ⇒ 随 promise 回收，不泄漏。
- *
- * **不挂在 shape 上**：`Shape` 是 `abs.ts` 的公开联合类型（eff 面无 pending
- * 槽），且 waiter 闭包不该进投影 / 指纹面（`absShapeKey` / `shapeKey` 只读
- * `inner`）。
+ * 状态表已迁到叶子模块 `state/promise-side.ts`（按 promise Abs 归属的
+ * shape 存储 + heap side codec，fork 臂快照/回滚/合并不会丢 waiter 或把
+ * pending 误判成 settled）。这里的导出保持 shape 兼容签名，并在变更前
+ * 通过 owner Abs 触发 `noteHeapWrite` 写屏障（arm 新建的 fresh promise
+ * 由 birth 判定自动跳过）。
  *
  * **单一机制**：`exec/runtime/async.ts` 的 `$asyncGen`（await 恢复点）与本文件
  * `Promise.all` 的活通道聚合（元素 settle 后刷新兑现值）**共用**本表——不另造
- * 第二套 pending 机制。放本文件的原因：依赖方向单向（`exec/runtime/async.ts`
- * → `builtins/promise.ts` 已是既有边；反向 import 会成环）。
+ * 第二套 pending 机制。
  */
-const pendingPromiseWaiters = new WeakMap<object, (() => void)[]>();
 
 /** 该 promise 是否处于 pending（live 体尚未 settle） */
 export function isPendingPromiseShape(sh: object): boolean {
-  return pendingPromiseWaiters.has(sh);
+  return isPendingPromiseState(sh);
 }
 
 /** 登记 pending 活通道（新建 live promise 时调用——体 settle 时冲刷） */
-export function registerPendingPromise(sh: object): void {
-  pendingPromiseWaiters.set(sh, []);
+export function registerPendingPromise(shOrPromise: object, owner?: Abs): void {
+  registerPendingPromiseState(shOrPromise, owner);
 }
 
 /**
@@ -68,13 +72,10 @@ export function registerPendingPromise(sh: object): void {
  * 已 settle（不在 pending 表里）⇒ 直接排微任务（原生：await 已兑现的 promise
  * ⇒ 恢复点即刻入队）。
  */
-export function onPromiseSettled(sh: object, cb: () => void): void {
-  const list = pendingPromiseWaiters.get(sh);
-  if (list === undefined) {
+export function onPromiseSettled(shOrPromise: object, cb: () => void): void {
+  if (!addPendingPromiseWaiter(shOrPromise, cb)) {
     queuePromiseMicro(cb);
-    return;
   }
-  list.push(cb);
 }
 
 /**
@@ -83,10 +84,9 @@ export function onPromiseSettled(sh: object, cb: () => void): void {
  * 口径：原生 `await p` 的恢复点在 **p settle 之后**才入队 ⇒ 排在 settle 时刻
  * 的队尾即是原生序（settle 之后续跑）。
  */
-export function flushPromiseWaiters(sh: object): void {
-  const list = pendingPromiseWaiters.get(sh);
+export function flushPromiseWaiters(shOrPromise: object): void {
+  const list = takePendingPromiseWaiters(shOrPromise);
   if (list === undefined) return;
-  pendingPromiseWaiters.delete(sh);
   for (const cb of list) queuePromiseMicro(cb);
 }
 
@@ -149,8 +149,14 @@ const promiseExecStateSlot = createScopedStateSlot<PromiseExecState>({
   init: createPromiseExecState,
   publish: false,
 });
+/** 跨作用域活跃 executor 计数：求值全同步，0 时所有 executor 观测钩子可零成本跳过
+ *  slot.get（$fork/臂/退出路径在无 Promise executor 的代码上占多数）。交错作用域在
+ *  await 窗口可以并存，计数只增不减直到各作用域 finally leave ⇒ 任一作用域有活跃
+ *  executor 时计数恒 > 0，slot 本身仍按作用域隔离。 */
+let promiseExecActiveDepth = 0;
 
 function notePromiseSettle(token: number): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.settleLogToken.push(token);
@@ -159,6 +165,7 @@ function notePromiseSettle(token: number): void {
 
 /** N5：runForkArm 捕获 throw/return 时打点（executor 外零开销） */
 export function notePromiseForkExit(token: number): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.exitLogArm.push(token);
@@ -166,12 +173,14 @@ export function notePromiseForkExit(token: number): void {
 }
 
 export function enterPromiseExecutorScope(): void {
+  promiseExecActiveDepth++;
   const state = promiseExecStateSlot.get();
   state.execStack.push(0);
   state.execArms.push({ arms: [], hang: null, hangSettled: null, depth: state.execStack.length });
 }
 
 export function leavePromiseExecutorScope(settledArms: number[]): boolean {
+  if (promiseExecActiveDepth > 0) promiseExecActiveDepth--;
   const state = promiseExecStateSlot.get();
   const rec = state.execArms.pop() ?? null;
   state.execStack.pop();
@@ -192,7 +201,7 @@ export function leavePromiseExecutorScope(settledArms: number[]): boolean {
 
 /** executor scope 是否活跃（$fork/$switch 隐式臂打点的零开销门闩） */
 export function promiseExecutorActive(): boolean {
-  return promiseExecStateSlot.get().execStack.length > 0;
+  return promiseExecActiveDepth > 0 && promiseExecStateSlot.get().execStack.length > 0;
 }
 
 /**
@@ -201,6 +210,7 @@ export function promiseExecutorActive(): boolean {
  * 的 token-0 / 臂子树 settle 能证明其已 settle。executor 外零开销。
  */
 export function notePromiseExecutorHang(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   const rec = state.execArms[state.execArms.length - 1]!;
@@ -249,6 +259,7 @@ function armChildrenOf(state: PromiseExecState, scopeArms: number[]): Map<number
 
 /** $fork 在 executor 内发生时打点（多臂 resolve 需 join，不得 first-wins 假精确） */
 export function notePromiseExecutorFork(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length > 0) {
     state.execStack[state.execStack.length - 1]!++;
@@ -258,6 +269,7 @@ export function notePromiseExecutorFork(): void {
 /** N1：fork 臂执行区间（runForkArm）压入新路径 token；executor 外零开销。
  * N5：token 同时记入当前 executor scope 的臂表（覆盖判定用）。 */
 export function enterPromiseForkArm(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.settleArmCounter += 1;
@@ -268,6 +280,7 @@ export function enterPromiseForkArm(): void {
 }
 
 export function leavePromiseForkArm(): void {
+  if (promiseExecActiveDepth === 0) return;
   const state = promiseExecStateSlot.get();
   if (state.execStack.length === 0) return;
   state.currentSettleArm = state.settleArmParents.get(state.currentSettleArm) ?? 0;
@@ -277,6 +290,7 @@ export function leavePromiseForkArm(): void {
  * 路径 first-wins no-op。链走穿（防御环，token 树构造上无环）视为活——
  * 收集是过近似方向（sound）。 */
 export function promiseSettlePathHas(settledArms: number[]): boolean {
+  if (promiseExecActiveDepth === 0) return settledArms.includes(0);
   const state = promiseExecStateSlot.get();
   let t = state.currentSettleArm;
   for (let i = 0; i <= state.settleArmParents.size; i++) {
@@ -288,7 +302,7 @@ export function promiseSettlePathHas(settledArms: number[]): boolean {
 }
 
 export function currentPromiseSettleArm(): number {
-  return promiseExecStateSlot.get().currentSettleArm;
+  return promiseExecActiveDepth === 0 ? 0 : promiseExecStateSlot.get().currentSettleArm;
 }
 
 /**
@@ -1045,19 +1059,21 @@ function deferredPromiseMethod(name: string, recv: Abs, args: Abs[]): Abs {
   const shape: LivePromiseShape = { k: "eff", eff: "promise", inner: unknown, unsettled: true };
   const promise = markFreshInstance(abs(shape, undefined, undefined, "path"));
   // 结果 promise 自身 pending（await 方登记 waiter ⇒ settle 后才恢复）
-  registerPendingPromise(shape);
-  onPromiseSettled(recv.shape, () => {
+  registerPendingPromise(promise);
+  onPromiseSettled(recv, () => {
     // 接收者已 settle ⇒ 反应此刻才跑（此时读到的是**终值**，不是占位符）
     const r = evalPromiseMethod(name, recv, args);
     if (r === undefined) {
-      flushPromiseWaiters(shape);
+      noteHeapWrite(promise);
+      flushPromiseWaiters(promise);
       return;
     }
     // 反应自身在微任务里跑（then/catch 回调）⇒ 拷贝排在其后（原生序：反应
     // 先跑，结果 promise 后 settle）
     queuePromiseMicro(() => {
+      noteHeapWrite(promise);
       copyPromiseState(r.shape, shape);
-      flushPromiseWaiters(shape);
+      flushPromiseWaiters(promise);
     });
   });
   return promise;
@@ -1615,7 +1631,7 @@ function liveAllAggregate(a0: Abs | undefined, els: Abs[]): Abs {
   } = { k: "eff", eff: "promise", inner: unknown, unsettled: true };
   const promise = markFreshInstance(abs(shape, undefined, undefined, "path"));
   // 组合子自身 pending（与 live asyncGen promise 同一套 pending/waiter 机制）
-  registerPendingPromise(shape);
+  registerPendingPromise(promise);
   let done = false;
   const settle = (): void => {
     if (done) return;
@@ -1625,11 +1641,12 @@ function liveAllAggregate(a0: Abs | undefined, els: Abs[]): Abs {
     const anyPending = els.some((el) => isPromiseEff(el) && isPendingPromiseShape(el.shape));
     if (!definiteReject && anyPending) return;
     done = true;
+    noteHeapWrite(promise);
     if (definiteReject) {
       shape.inner = never;
       shape.rejected = reason;
       delete shape.unsettled;
-      flushPromiseWaiters(shape);
+      flushPromiseWaiters(promise);
       return;
     }
     const values = settles.map((s) => s.value);
@@ -1651,11 +1668,11 @@ function liveAllAggregate(a0: Abs | undefined, els: Abs[]): Abs {
       // 全部元素状态确定 → 组合子确定兑现
       delete shape.unsettled;
     }
-    flushPromiseWaiters(shape);
+    flushPromiseWaiters(promise);
   };
   // 逐元素登记刷新点（元素 settle 后重算聚合）
   for (const el of els) {
-    if (isPromiseEff(el) && isPendingPromiseShape(el.shape)) onPromiseSettled(el.shape, settle);
+    if (isPromiseEff(el) && isPendingPromiseShape(el.shape)) onPromiseSettled(el, settle);
   }
   return promise;
 }
@@ -1671,7 +1688,7 @@ function liveAllAggregate(a0: Abs | undefined, els: Abs[]): Abs {
 function newLiveCombinator(): { promise: Abs; shape: LivePromiseShape } {
   const shape: LivePromiseShape = { k: "eff", eff: "promise", inner: unknown, unsettled: true };
   const promise = markFreshInstance(abs(shape, undefined, undefined, "path"));
-  registerPendingPromise(shape);
+  registerPendingPromise(promise);
   return { promise, shape };
 }
 
@@ -1712,6 +1729,7 @@ function liveRaceAggregate(els: Abs[]): Abs {
     const reason = joinReasons([winner.reason, ...unknowns.map((s) => s.reason)].filter(
       (r): r is Abs => r !== undefined,
     ));
+    noteHeapWrite(promise);
     if (unknowns.length === 0 && winner.value.shape.k === "never" && winner.reason !== undefined) {
       // 确定拒绝（赢家拒绝且无未知候选）⇒ fulfilled 域不可能
       shape.inner = never;
@@ -1729,7 +1747,7 @@ function liveRaceAggregate(els: Abs[]): Abs {
         delete shape.unsettled;
       }
     }
-    flushPromiseWaiters(shape);
+    flushPromiseWaiters(promise);
   };
   const states = els.map(elementSettle);
   // 已 settle 的元素：数组序最前者赢（原生：race 的反应 job 按数组序入队）
@@ -1741,7 +1759,7 @@ function liveRaceAggregate(els: Abs[]): Abs {
   // 全部 pending：等首个 settle 的元素（waiter 冲刷序 = settle 序）
   els.forEach((el, i) => {
     if (isPromiseEff(el) && isPendingPromiseShape(el.shape)) {
-      onPromiseSettled(el.shape, () => settleRace(i));
+      onPromiseSettled(el, () => settleRace(i));
     }
   });
   return promise;
@@ -1769,6 +1787,7 @@ function liveAnyAggregate(els: Abs[]): Abs {
     const states = els.map(elementSettle);
     const winner = states[winnerIdx]!;
     const unknowns = states.filter((s) => s.unknownState);
+    noteHeapWrite(promise);
     shape.inner = joinOf([winner.value, ...unknowns.map((s) => s.value)]);
     const reason = joinReasons(
       [winner.reason, ...unknowns.map((s) => s.reason)].filter((r): r is Abs => r !== undefined),
@@ -1782,7 +1801,7 @@ function liveAnyAggregate(els: Abs[]): Abs {
     } else {
       delete shape.unsettled;
     }
-    flushPromiseWaiters(shape);
+    flushPromiseWaiters(promise);
   };
   /** 全部元素确定拒绝 ⇒ AggregateError（原生 errors = 各元素 reason） */
   const rejectAll = (): void => {
@@ -1790,10 +1809,11 @@ function liveAnyAggregate(els: Abs[]): Abs {
     const states = els.map(elementSettle);
     if (!states.every((s) => s.value.shape.k === "never" && s.reason !== undefined)) return;
     done = true;
+    noteHeapWrite(promise);
     shape.inner = never;
     shape.rejected = aggregateErrorAbs(states.map((s) => s.reason!));
     delete shape.unsettled;
-    flushPromiseWaiters(shape);
+    flushPromiseWaiters(promise);
   };
   const states = els.map(elementSettle);
   // 已 settle 且 fulfilled 的元素：数组序最前者赢
@@ -1804,7 +1824,7 @@ function liveAnyAggregate(els: Abs[]): Abs {
   }
   els.forEach((el, i) => {
     if (isPromiseEff(el) && isPendingPromiseShape(el.shape)) {
-      onPromiseSettled(el.shape, () => {
+      onPromiseSettled(el, () => {
         if (done) return;
         const s = elementSettle(el);
         // fulfilled 臂在场 ⇒ 赢（原生 any：首个 fulfilled 赢）
@@ -1834,6 +1854,7 @@ function liveAllSettledAggregate(a0: Abs | undefined, els: Abs[]): Abs {
     // 还有元素未 settle ⇒ 等它 settle 后再兑现（原生：allSettled 等全部）
     if (els.some((el) => isPromiseEff(el) && isPendingPromiseShape(el.shape))) return;
     done = true;
+    noteHeapWrite(promise);
     const entries = els.map(settledEntry);
     shape.inner =
       a0?.shape.k === "tuple"
@@ -1845,11 +1866,11 @@ function liveAllSettledAggregate(a0: Abs | undefined, els: Abs[]): Abs {
             "path",
           );
     delete shape.unsettled;
-    flushPromiseWaiters(shape);
+    flushPromiseWaiters(promise);
   };
   // 逐元素登记刷新点（元素 settle 后重算逐项投影）
   for (const el of els) {
-    if (isPromiseEff(el) && isPendingPromiseShape(el.shape)) onPromiseSettled(el.shape, settle);
+    if (isPromiseEff(el) && isPendingPromiseShape(el.shape)) onPromiseSettled(el, settle);
   }
   return promise;
 }

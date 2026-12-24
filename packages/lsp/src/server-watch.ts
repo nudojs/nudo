@@ -20,6 +20,8 @@ export type WatchDeps = {
   nudoFileCache: Map<string, boolean>;
   validationDeps: () => ValidateTextDeps;
   refreshPullDiagnostics: () => void;
+  /** Clear cached workspace pull reports when watched files may have changed. */
+  invalidateWorkspaceDiagnostics?: () => void;
   onDidChangeWatchedFiles: (
     handler: (event: { changes: readonly FileEvent[] }) => void,
   ) => void;
@@ -57,6 +59,7 @@ export function handleWatchedFilesChanges(
   isOpen: (uri: string) => boolean,
   deps: WatchDeps,
 ): string[] {
+  if (changes.length > 0) deps.invalidateWorkspaceDiagnostics?.();
   const gone: string[] = [];
   const nudoTouched: string[] = [];
   for (const change of changes) {

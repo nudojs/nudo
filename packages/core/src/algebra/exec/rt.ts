@@ -21,7 +21,9 @@ import * as classRt from "./class.ts";
 import * as callsRt from "./calls.ts";
 // Bug 201：async 体的真挂起驱动（生成器路径）——**内部**运行时符号：
 // 不进 runtime.ts facade（facade 只再导出公开符号面），只进绑定表。
-import { $asyncGen } from "./runtime/async.ts";
+import { $asyncGen, $genYield } from "./runtime/async.ts";
+import { $snap, $snapFreeze, $forkArmSnap, $forkBaseline, $forkArmInit } from "./runtime/heap-transaction.ts";
+import { $cellNew, $cellGet, $cellSet, $cellPostUpdateAdd, $cellPostUpdateSub } from "./runtime/cell.ts";
 import { $call } from "./call.ts";
 // 加载期注册叶子（只存回调，零依赖）：宿主单元形参面 → 算子名卫生。
 import { setHostUnitParamFace } from "../state/hooks.ts";
@@ -39,13 +41,33 @@ export function rtAllBindings(): Record<string, unknown> {
     cached.$call = $call;
     // Bug 201：async 体（含 await）编译成宿主生成器，由本符号驱动挂起/恢复
     cached.$asyncGen = $asyncGen;
+    // A1 步骤 4：生成器真挂起（宿主生成器 `yield`）的挂起点助手
+    cached.$genYield = $genYield;
+    // Phase 2：惰性 COW 快照（循环 pack / 生成器 capture）
+    cached.$snap = $snap;
+    cached.$snapFreeze = $snapFreeze;
+    cached.$forkArmSnap = $forkArmSnap;
+    cached.$forkBaseline = $forkBaseline;
+    cached.$forkArmInit = $forkArmInit;
+    // Phase 4 cell 原型（flag 驱动；运行时原始调用由转译产物按名引用）
+    cached.$cellNew = $cellNew;
+    cached.$cellGet = $cellGet;
+    cached.$cellSet = $cellSet;
+    cached.$cellPostUpdateAdd = $cellPostUpdateAdd;
+    cached.$cellPostUpdateSub = $cellPostUpdateSub;
   }
   return cached;
 }
 
+let cachedArgNames: string[] | undefined;
+let cachedArgValues: unknown[] | undefined;
+let cachedModuleArgNames: string[] | undefined;
+let cachedModuleArgValues: unknown[] | undefined;
+
 /** 编译单元的运行时形参名（与 runtimeArgValues 一一对应；compileRuntimeUnit 的形参面）。 */
 export function runtimeArgNames(): string[] {
-  return Object.keys(rtAllBindings());
+  if (cachedArgNames === undefined) cachedArgNames = Object.keys(rtAllBindings());
+  return cachedArgNames;
 }
 
 let hostUnitParamFaceSet: ReadonlySet<string> | undefined;
@@ -55,8 +77,11 @@ setHostUnitParamFace(() => (hostUnitParamFaceSet ??= new Set(runtimeArgNames()))
 
 /** runtimeArgNames 同序的绑定值——只能喂给 compileRuntimeUnit 编译的单元。 */
 export function runtimeArgValues(): unknown[] {
-  const all = rtAllBindings();
-  return runtimeArgNames().map((n) => all[n]);
+  if (cachedArgValues === undefined) {
+    const all = rtAllBindings();
+    cachedArgValues = runtimeArgNames().map((n) => all[n]);
+  }
+  return cachedArgValues;
 }
 
 /** 模块体单元的运行时形参名（与 runtimeModuleArgValues 一一对应；
@@ -65,14 +90,20 @@ export function runtimeArgValues(): unknown[] {
  *  宿主注入名由 run.ts 追加；非运算符绑定（isNudoReturn / takeThrowExits
  *  等）不进模块体形参面（模块体不按这些名字引用）。 */
 export function runtimeModuleArgNames(): string[] {
-  return runtimeArgNames().filter(isRuntimeOpName);
+  if (cachedModuleArgNames === undefined) {
+    cachedModuleArgNames = runtimeArgNames().filter(isRuntimeOpName);
+  }
+  return cachedModuleArgNames;
 }
 
 /** runtimeModuleArgNames 同序的绑定值——只能喂给 compileRuntimeModuleUnit
  *  编译的模块体单元。 */
 export function runtimeModuleArgValues(): unknown[] {
-  const all = rtAllBindings();
-  return runtimeModuleArgNames().map((n) => all[n]);
+  if (cachedModuleArgValues === undefined) {
+    const all = rtAllBindings();
+    cachedModuleArgValues = runtimeModuleArgNames().map((n) => all[n]);
+  }
+  return cachedModuleArgValues;
 }
 
 export { compileRuntimeUnit, compileRuntimeModuleUnit } from "./runtime-unit.ts";

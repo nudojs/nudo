@@ -1,7 +1,13 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve, dirname, relative, sep } from "node:path";
+import { resolvePathAbs } from "../path-fast.ts";
 import { setSessionCacheFromProject } from "../session-cache-limits.ts";
-import { setEvalForkBudgetLimit, getEvalForkBudgetLimit, MAX_EVAL_TOTAL_FORKS } from "@nudojs/core/internal";
+import {
+  setEvalForkBudgetLimit,
+  getEvalForkBudgetLimit,
+  MAX_EVAL_TOTAL_FORKS,
+  memoizeDepFingerprintEpoch,
+} from "@nudojs/core/internal";
 
 /**
  * `nudo.cache` 的对象形态（CI 级信任面）：
@@ -74,9 +80,12 @@ export type NudoConfig = {
   };
   /** check 门禁（design-cli-semantics §3） */
   check?: {
-    /** L2 预设：adoption → entryThrows=warning，strict → error（显式 entryThrows 优先） */
-    profile?: "adoption" | "strict";
-    /** L2 入口 may-throw：error | warning | off（默认 error） */
+    /**
+     * L2 预设：adoption → entryThrows=warning；near-strict → 未约束入口
+     * 降 warning、有显式契约入口保持 error；strict → error（显式 entryThrows 优先）
+     */
+    profile?: "adoption" | "near-strict" | "strict";
+    /** L2 入口 may-throw：error | warning | off（默认 error；near-strict 仅由 profile 派生） */
     entryThrows?: "error" | "warning" | "off";
     /** L2 --ignore-throws 类型名列表 */
     ignoreThrows?: string[];
@@ -105,9 +114,15 @@ export type AnalysisConfig = {
   maxForks: number;
 };
 
+/**
+ * 生效的 L2 entry may-throw 策略（P4）：显式档 + profile 派生的
+ * `near-strict`（未约束入口 warning / 有显式契约入口 error）。
+ */
+export type EntryThrowsPolicy = "error" | "warning" | "off" | "near-strict";
+
 export type CheckConfig = {
   /** L2 入口 may-throw 执法档；默认 error */
-  entryThrows: "error" | "warning" | "off";
+  entryThrows: EntryThrowsPolicy;
   /** L2 ignoreThrows 类型名；默认空 */
   ignoreThrows: string[];
 };
@@ -190,10 +205,19 @@ export function checkConfig(config: NudoConfig | null | undefined): CheckConfig 
     // 「L2 entryThrows resolution order」第 3/4 步：config 值 → config 预设）。
     // 先算出最终生效档位，告警文案再按**生效值**拼——文案写死 "error" 会与
     // 生效值矛盾（#467：adoption 预设下报 error、门禁实际 warning）。
-    if (rawProfile === "adoption" || rawProfile === "strict") {
+    if (
+      rawProfile === "adoption" ||
+      rawProfile === "near-strict" ||
+      rawProfile === "strict"
+    ) {
       // profile 预设（design-cli-semantics §1.4）：CLI 与 LSP 必须同口径，
       // 否则 IDE 把 CLI 已降级的 L2 显示为 error
-      entryThrows = rawProfile === "adoption" ? "warning" : "error";
+      entryThrows =
+        rawProfile === "adoption"
+          ? "warning"
+          : rawProfile === "near-strict"
+            ? "near-strict"
+            : "error";
     }
     // 非法 entryThrows 始终告警——不得因 profile 合法而被吞掉。
     // **进程内去重**（Bug 639）：同族 `profile` typo 走 `warnedGateConfig`
@@ -353,6 +377,9 @@ export function diskCacheRoot(
   config: NudoConfig | null | undefined,
   projectDir: string | undefined,
 ): string | undefined {
+  // `nudo check --isolated` child: caches are off regardless of project
+  // config/env (read-only process; must not read or trust shared disk entries).
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return undefined;
   const raw = config?.cache;
   if (raw !== undefined) {
     if (raw === false) return undefined;
@@ -673,9 +700,10 @@ function sanitizeProjectEnv(nudo: NudoConfig, pkgPath: string): NudoConfig {
 export function findProjectConfig(
   startDir: string,
 ): { config: NudoConfig; projectDir: string } | null {
-  let dir = resolve(startDir);
-  const root = resolve("/");
-  const memoKey = resolve(startDir);
+  const normalizedStart = resolvePathAbs(startDir);
+  let dir = normalizedStart;
+  const root = resolvePathAbs("/");
+  const memoKey = normalizedStart;
   const memoEntry: ProjectConfigMemoEntry = { chain: [], result: null };
   const memoize = (result: { config: NudoConfig; projectDir: string } | null) => {
     memoEntry.result = result;
@@ -688,7 +716,10 @@ export function findProjectConfig(
   };
 
   const hit = projectConfigMemo.get(memoKey);
-  if (hit && projectConfigMemoHit(hit)) {
+  if (
+    hit &&
+    memoizeDepFingerprintEpoch(hit, () => projectConfigMemoHit(hit))
+  ) {
     // memo 命中**也必须**重写进程级单槽（fork 预算 / 会话 LRU 上限）：
     // 这两个是按项目目录解析的配置，却写进进程级单例；只在 miss 路径写
     // ⇒ 「哪个项目最后被首次查找」决定全局值 ⇒ 同一项目同一配置在不同
@@ -703,7 +734,9 @@ export function findProjectConfig(
   // 假值 `nudo` 键（false/null/0/""）也停步（#936），「无 nudo 键」才继续
   // 向上（文档承诺的 monorepo 继承）。
   while (dir !== root) {
-    const pkgPath = resolve(dir, "package.json");
+    const pkgPath = resolvePathAbs(
+      dir.endsWith("/") || dir.endsWith("\\") ? `${dir}package.json` : `${dir}/package.json`,
+    );
     let statFp: string | undefined;
     try {
       statFp = pkgStatFp(pkgPath);

@@ -14,7 +14,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { hostSurfaceHas, hostSurfaceOfReceiver } from "./host-surface.ts";
-import { abs, bool, boolLit, litValue, strLit, unknown } from "../../abs.ts";
+import { abs, bool, boolLit, litValue, strLit, unknown, noteInPlaceWrite } from "../../abs.ts";
 import { lit } from "../../term.ts";
 
 import { pTrue } from "../../pred.ts";
@@ -28,12 +28,15 @@ import { protoBrandForSpec, protoBrandSpecOf } from "../../builtins/ctor.ts";
 import { errorTypeAbs, recordMayThrow } from "../may-throw.ts";
 import { evalSumMembers, evalSumMembersInPlace } from "./sum-parts.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../builtins/shared.ts";
-import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey } from "../member-diag.ts";
+import { OBJECT_PROTO_NAMES, arrayProtoMemberForKey, recordMemberDiag } from "../member-diag.ts";
+import { DIAG } from "../../diagnostics/diag-codes.ts";
 import { $call } from "../call.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 // 族 57 · 第 6 条 ②：符号键的**槽寻址键**（well-known → "@@X"；用户符号 →
 // "@@sym#<身份 id>"）——普通对象面的符号槽寻址单一事实源（片 W7 建）。
 import { symbolSlotKeyOf } from "./containers/symbol-slot.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../state/heap-side-tables.ts";
 // 宿主函数的用户槽写目标（稳定门面；delete 与 $set 写臂 / 读回落同一张槽面）：
 // 与下方 guarded-entry 同属既有成环面，引用全在函数体内延迟解引用。
 import { hostFnWriteTarget } from "./containers/host-fn-write.ts";
@@ -44,9 +47,9 @@ import { hostFnWriteTarget } from "./containers/host-fn-write.ts";
 import { guardedPrologueEntry } from "./containers/guarded-prologue.ts";
 import { invalidateLenTerm } from "./containers/tuple-view.ts";
 import { arrayLengthIsNonConfigurable } from "./array-length.ts";
-import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, isFnProtoAbs, carryClassSpec, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
-import { classNameOfValue, markClassValue } from "../../class-mark.ts";
-import { NudoThrow, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "../../state/runtime-state.ts";
+import { getEvalClass, lookupClassValue, BUILTIN_ERROR_SUPER, fnProtoOf, fnPrototypeSlotOf, isFnProtoAbs, markKnownEmptyInstanceCtor, classSpecOfAbs, type EvalClassSpec } from "../../state/class-registry.ts";
+import { classNameOfValue } from "../../class-mark.ts";
+import { NudoThrow, NudoSilentWrite, noBody, throwStrictWrite, clearStaleTermPred, asAbsVal, $lit, litTruth, proxyTargetInnerObj } from "../../state/runtime-state.ts";
 import { $objAccessor, lookupObjAccessor, accessorTable } from "../../accessors.ts";
 // Bug 230：Proxy [[Delete]] 规范不变量的单一实现（S9 落在 builtins/object/
 // descriptor.ts）——delete 运算符路径（$delRes）接线；Reflect.deleteProperty
@@ -319,6 +322,12 @@ export const $in: (key: Abs, o: Abs) => Abs = guardedPrologueEntry(
  */
 let replacedProtoSteps = 0;
 
+/** 内部数值槽（生成器 yield 元素域承载槽）不是普通自有属性：`"0" in g`
+ * 按原生缺键语义处理；协议槽（next/return/throw/@@iterator）仍照常命中。 */
+function isInternalIndexSlot(key: string, slot: Slot | undefined): boolean {
+  return slot?.internal === true && canonicalArrayIndex(key) !== undefined;
+}
+
 /**
  * `X.prototype` brand 的**自有**成员（物理挂在原型对象上的面：类方法 /
  * 访问器 / constructor / defineProperty 装上的数据槽）。`in` 的自有面判定
@@ -441,7 +450,8 @@ function inInner(key: Abs, o: Abs): Abs {
           : undefined
         : o.shape;
     if (!objShape) return bool();
-    const slot = getSlot(objShape.slots, keyStr);
+    const rawSlot = getSlot(objShape.slots, keyStr);
+    const slot = rawSlot && !isInternalIndexSlot(keyStr, rawSlot) ? rawSlot : undefined;
     if (slot) {
       if (slot.optional) return bool(); // optional 槽可能缺席
       // Bug 295：symbol 键槽（Slot.symbolKey）只对**真 symbol 键**可见——
@@ -580,8 +590,21 @@ export function brandHasProtoMember(
  */
 const replacedProtoTable = new WeakMap<object, Abs | null>();
 
+registerHeapSideCodec({
+  name: "replaced-proto",
+  capture(target) {
+    const hit = replacedProtoTable.get(target as object);
+    return hit !== undefined ? hit : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) replacedProtoTable.delete(target as object);
+    else replacedProtoTable.set(target as object, state as Abs | null);
+  },
+});
+
 /** 记 brand 接收者运行期换成的原型（null = 原型被置空） */
 export function setReplacedProto(o: Abs, proto: Abs | null): void {
+  noteHeapWrite(o);
   replacedProtoTable.set(o as object, proto);
 }
 
@@ -804,6 +827,20 @@ export function chainProtoSlotOf(
   startProto?: Abs,
 ): Abs | undefined {
   if (key === "constructor" || key === "__proto__") return undefined;
+  // 条件写合并后的原型记录可能是 union（`if (c) F.prototype = P`）：逐成员
+  // 沿链取槽并 join；某成员缺席读为 undefined（原生缺席折叠同 $get）。
+  if (fromLevel === 0 && startProto !== undefined && startProto.shape.k === "sum") {
+    let result: Abs | undefined;
+    for (const m of startProto.shape.members) {
+      const hit = chainProtoSlotOf(startName, key, 0, startSpec, m);
+      if (hit === undefined) {
+        result = result === undefined ? $lit(undefined) : joinAbs(result, $lit(undefined));
+      } else {
+        result = result === undefined ? hit : joinAbs(result, hit);
+      }
+    }
+    return result;
+  }
   // BUG-188：第一层身份优先用**接收者记录的原型对象**（类规格品牌 /
   // 宿主 fn 的驻留 prototype）——同名不同绑定的类各有自己的原型，按名
   // 回表会读到别人的 `A.prototype.m` 写。记录缺失才落规格 / 名牌链。
@@ -1169,9 +1206,13 @@ function rhsPrototypeOf(
       isBuiltinProtoName(nm) && getEvalClass(nm) === undefined
         ? protoBrandAbs(nm)
         : fnProtoOf(rv);
-    if (sh.slots) {
-      const slot = getSlot(sh.slots, "prototype");
-      if (slot) return { proto: slot.value, ctorName: nm, canonical };
+    const slot = fnPrototypeSlotOf(rv);
+    if (slot) {
+      return {
+        proto: slot.optional ? joinAbs(slot.value, canonical) : slot.value,
+        ctorName: nm,
+        canonical,
+      };
     }
     // Bug 175：宿主 `.prototype` 是 undefined 的 fn 形状（箭头 / 方法 /
     // async / bind 产物 / Proxy）——不得合成 brand 原型（那是个**对象**，
@@ -1232,11 +1273,10 @@ function closedObjRhsPrototype(rightName: string, rightVal: Abs | undefined): Ab
     // bind 产物：可构造但**无** .prototype（原生 instanceof 定抛 TypeError）
     if (bindCtorFacetOf(rv) !== undefined) return undefined;
     const nm = sh.name ?? rightName;
-    if (sh.slots) {
-      const slot = getSlot(sh.slots, "prototype");
-      if (slot) return slot.value;
-    }
-    return isBuiltinProtoName(nm) ? protoBrandAbs(nm) : fnProtoOf(rv);
+    const base = isBuiltinProtoName(nm) ? protoBrandAbs(nm) : fnProtoOf(rv);
+    const slot = fnPrototypeSlotOf(rv);
+    if (slot) return slot.optional ? joinAbs(slot.value, base) : slot.value;
+    return base;
   }
   return undefined;
 }
@@ -1681,9 +1721,17 @@ function delReceiver(o: Abs): Abs {
   return typeof o === "function" ? (hostFnWriteTarget(o as Function) ?? o) : o;
 }
 
-/** `delete o[k]` 表达式值通道（入口同 $delResHost；宿主函数接收者先归一）。 */
-export const $delRes: (o: Abs, _key: Abs) => Abs = (o, key) => $delResHost(delReceiver(o), key);
-
+/** `delete o[k]` 表达式值通道（入口同 $delResHost；宿主函数接收者先归一）。
+ *  sloppy 源对不可变目标的 delete 原生返回 false（不抛）；写门抛出的
+ *  NudoSilentWrite 在此收口为 false，strict 源的 NudoThrow 仍上抛。 */
+export const $delRes: (o: Abs, _key: Abs) => Abs = (o, key) => {
+  try {
+    return $delResHost(delReceiver(o), key);
+  } catch (e) {
+    if (e instanceof NudoSilentWrite) return boolLit(false);
+    throw e;
+  }
+};
 function delResInner(o: Abs, _key: Abs): Abs {
   const st = extStateOf(o);
   const kvR = litValue(_key);
@@ -1781,8 +1829,17 @@ const $delHost: (o: Abs, key: Abs) => Abs = guardedPrologueEntry(
   delInner,
 );
 
-/** `delete o[k]` 写回通道（入口同 $delHost；宿主函数接收者先归一）。 */
-export const $del: (o: Abs, key: Abs) => Abs = (o, key) => $delHost(delReceiver(o), key);
+/** `delete o[k]` 写回通道（入口同 $delHost；宿主函数接收者先归一）。
+ *  sloppy 源的不可变删除是静默 no-op（写回原接收者）；strict 仍抛。 */
+export const $del: (o: Abs, key: Abs) => Abs = (o, key) => {
+  const receiver = delReceiver(o);
+  try {
+    return $delHost(receiver, key);
+  } catch (e) {
+    if (e instanceof NudoSilentWrite) return receiver;
+    throw e;
+  }
+};
 
 function delInner(o: Abs, key: Abs): Abs {
   // ToPropertyKey：null/undefined/boolean → "null"/"undefined"/"true"
@@ -1792,6 +1849,17 @@ function delInner(o: Abs, key: Abs): Abs {
   // ——此前 propertyKeyOf(symbol) 恒 undefined ⇒ obj 臂整段跳过 ⇒ 符号槽
   // **删不掉**（原生 `delete o[Symbol.iterator]` 把槽删掉）。
   const keyStr = propertyKeyOf(key) ?? symbolSlotKeyOf(key);
+  if (
+    ((o.shape.k === "arr" || o.shape.k === "tuple") && o.shape.readonly === true) ||
+    (o.shape.k === "obj" && keyStr !== undefined && getSlot(o.shape.slots, keyStr)?.readonly === true)
+  ) {
+    recordMemberDiag({
+      kind: "property",
+      name: keyStr ?? "key",
+      receiver: "readonly",
+      code: DIAG.readonlyWrite,
+    });
+  }
   // Bug 124：deleteProperty 陷阱优先于一切靶判定——陷阱在场时删除责任
   // 在陷阱（引擎不动靶）；falsy 字面量结果 strict 定抛（与 $delRes 同口径）；
   // absent → 靶语义（下方 brand 递归删靶槽）
@@ -1826,16 +1894,13 @@ function delInner(o: Abs, key: Abs): Abs {
     if (keyStr !== undefined && o.shape.name.endsWith(".prototype")) {
       deleteProtoMethod(o.shape.name.slice(0, -".prototype".length), keyStr);
     }
-    const inner = $del(o.shape.shape, key);
-    if (inner === o.shape.shape) return o;
-    const next = abs({ k: "brand", name: o.shape.name, shape: inner }, undefined, undefined, o.conf);
-    const clsName = classNameOfValue(o as object);
-    if (clsName) markClassValue(next as object, clsName);
-    // BUG-052：用户类实例的类规格随副本过户——写门按值身份判定（见
-    // member.ts 的 setBrandInstanceMember），副本丢了规格会让 `size` 重新
-    // 撞上内建访问器表
-    carryClassSpec(o, next);
-    return next;
+    const prevInner = o.shape.shape;
+    const inner = $del(prevInner, key);
+    if (inner === prevInner) return o;
+    noteHeapWrite(o);
+    noteInPlaceWrite(o);
+    o.shape.shape = inner;
+    return o;
   }
   if (o.shape.k === "obj" && keyStr !== undefined) {
     if (getPropFlags(o)?.get(keyStr)?.configurable === false) throwStrictWrite();
@@ -1843,6 +1908,7 @@ function delInner(o: Abs, key: Abs): Abs {
     if (!getSlot(o.shape.slots, keyStr) && !lookupObjAccessor(o, keyStr)) return o; // 无此槽且无访问器：no-op
     // 就地删槽（引用语义：别名同步）；identity 不变故侧表免迁移，
     // 对象字面量自有访问器随键删除（原生 own accessor 是自有属性）
+    noteHeapWrite(o);
     delete o.shape.slots[keyStr];
     const am = accessorTable.get(o);
     if (am) {
@@ -1863,6 +1929,7 @@ function delInner(o: Abs, key: Abs): Abs {
     if (getPropFlags(o)?.get(keyStr)?.configurable === false) throwStrictWrite();
     if (o.shape.slots === undefined || !getSlot(o.shape.slots, keyStr)) return o;
     // 就地删槽（引用语义：别名同步；const 绑定的函数表达式不重绑）
+    noteHeapWrite(o);
     delete o.shape.slots[keyStr];
     clearStaleTermPred(o);
     return o;
@@ -1870,6 +1937,7 @@ function delInner(o: Abs, key: Abs): Abs {
   if (o.shape.k === "tuple") {
     const idx = canonicalArrayIndex(keyStr);
     if (idx === undefined || idx >= o.shape.elements.length) return o; // 越界 delete 不影响数组
+    noteHeapWrite(o);
     o.shape.elements[idx] = $lit(undefined);
     if (!o.shape.holes) o.shape.holes = [];
     if (!o.shape.holes.includes(idx)) o.shape.holes.push(idx);
@@ -1877,9 +1945,11 @@ function delInner(o: Abs, key: Abs): Abs {
     return o;
   }
   if (o.shape.k === "arr") {
+    noteHeapWrite(o);
     o.shape = {
       k: "arr",
       element: joinAbs(o.shape.element, $lit(undefined)),
+      ...(o.shape.readonly === true ? { readonly: true as const } : {}),
     };
     o.conf = "partial";
     // 删除留下 hole（读回 undefined）且 length 面证据可能失配 ⇒ 旧长度项

@@ -31,6 +31,7 @@
 import type { Abs } from "../../abs.ts";
 import { abs, strLit, numLit, litValue, boolLit, bool, unknown } from "../../abs.ts";
 import { getSlot, setSlot } from "../../objects.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import {
   makeMapAbs,
   makeSetAbs,
@@ -417,6 +418,7 @@ export function evalBuiltinInstanceMethod(
       recordMayThrow({ kind: "RangeError", cause: "ArrayBuffer resize newLength may exceed maxByteLength" });
     }
     if (slots) {
+      noteHeapWrite(recv);
       setSlot(slots, "byteLength", { value: newLen !== undefined ? numLit(newLen) : numPrim("path") });
     }
     return undefAbs();
@@ -523,24 +525,44 @@ export function evalBuiltinInstanceMethod(
         return undefined;
     }
   }
-  // Bug 12/22：WeakMap/WeakSet 实例方法——弱持有条目表不建模（key 身份
-  // 不在分析域，makeWeakCollectionAbs 空 brand）：set/add 键过 CanBeHeldWeakly
-  // （enforceCanBeHeldWeakly 与 FCR 同口径：prim/nullish 字面量与缺省 →
-  // 确定 TypeError；symbol/对象形态合法弱键——注册 Symbol.for 原生抛、
-  // 未注册不抛，Abs 无注册标记不可分，保守按合法；抽象 → may）；返回面
-  // set/add → receiver（原生恒返 this，链式精确），get/has/delete 原生对
-  // 非弱键不抛直返 undefined/false——确定非弱键可精确折，其余键条目表
-  // 不建模：get → unknown、has/delete → 抽象 boolean。
-  if (brandName === "WeakMap" || brandName === "WeakSet") {
-    if (method === "set" || method === "add") {
-      enforceCanBeHeldWeakly(args[0], `${brandName}.prototype.${method} key`);
+  // Bug 12/22：WeakMap/WeakSet 实例方法。
+  // WeakMap：条目表按 Abs 引用身份建模（Bug 15 曾因「key 身份不在分析
+  // 域」留空；set/get/has/delete 走 collections mapTables，类型校验仍按
+  // CanBeHeldWeakly：set 定抛/may，get/has/delete 非弱键不校验直返
+  // undefined/false）。对象/符号身份命中可精确，抽象键仍走 shadow 保守上界。
+  // WeakSet 仍保守：set/add 键过 CanBeHeldWeakly（enforceCanBeHeldWeakly
+  // 与 FCR 同口径：prim/nullish 字面量与缺省 → 确定 TypeError；symbol/对象
+  // 形态合法弱键——注册 Symbol.for 原生抛、未注册不抛，Abs 无注册标记不
+  // 可分，保守按合法；抽象 → may）；返回面 set/add → receiver（原生恒返
+  // this，链式精确），get/has/delete 原生对非弱键不抛直返 undefined/false
+  // ——确定非弱键可精确折，其余键条目表不建模：get → unknown、has/delete
+  // → 抽象 boolean。
+  if (brandName === "WeakMap") {
+    switch (method) {
+      case "set":
+        enforceCanBeHeldWeakly(args[0], "WeakMap.prototype.set key");
+        return mapSetEntry(recv, args[0] ?? unknown, args[1] ?? unknown);
+      case "get":
+        if (classifyCanBeHeldWeakly(args[0]).k === "def") return undefAbs();
+        return mapGetEntry(recv, args[0]);
+      case "has":
+        if (classifyCanBeHeldWeakly(args[0]).k === "def") return boolLit(false);
+        return mapHasEntry(recv, args[0]);
+      case "delete":
+        if (classifyCanBeHeldWeakly(args[0]).k === "def") return boolLit(false);
+        return mapDeleteEntry(recv, args[0]);
+      default:
+        return undefined;
+    }
+  }
+  if (brandName === "WeakSet") {
+    if (method === "add") {
+      enforceCanBeHeldWeakly(args[0], "WeakSet.prototype.add key");
       return recv;
     }
-    if (method === "get" || method === "has" || method === "delete") {
-      if (classifyCanBeHeldWeakly(args[0]).k === "def") {
-        return method === "get" ? undefAbs() : boolLit(false);
-      }
-      return method === "get" ? unknown : boolPrim();
+    if (method === "has" || method === "delete") {
+      if (classifyCanBeHeldWeakly(args[0]).k === "def") return boolLit(false);
+      return boolPrim();
     }
     return undefined;
   }

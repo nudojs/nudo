@@ -160,20 +160,41 @@ export class ContractSession {
 }
 
 const sessionAls = new AsyncLocalStorage<ContractSession>();
+/** Synchronous analysis entries avoid creating an AsyncContextFrame per file. */
+let activeSyncSession: ContractSession | undefined;
 
 /** Current analysis contract session (undefined outside scoped analysis). */
 export function currentContractSession(): ContractSession | undefined {
-  return sessionAls.getStore();
+  return activeSyncSession ?? sessionAls.getStore();
 }
 
-/** Run `body` with a brand-new contract session (nested analysis isolation). */
+/** Run `body` with a brand-new contract session (nested analysis isolation; async-safe). */
 export function runWithContractSession<R>(body: () => R): R {
   return sessionAls.run(new ContractSession(), body);
 }
 
+/**
+ * Synchronous fast path for entries that are fully synchronous (checkSource,
+ * analyzeFileUncached). Uses a plain stack instead of AsyncLocalStorage.
+ */
+export function runWithContractSessionSync<R>(body: () => R): R {
+  const prev = activeSyncSession;
+  activeSyncSession = new ContractSession();
+  try {
+    return body();
+  } finally {
+    activeSyncSession = prev;
+  }
+}
+
 /** Reuse the active session, or open a fresh one for a standalone entry point. */
 export function withContractSession<R>(body: () => R): R {
-  return sessionAls.getStore() !== undefined ? body() : runWithContractSession(body);
+  return currentContractSession() !== undefined ? body() : runWithContractSession(body);
+}
+
+/** Synchronous standalone scope helper (same reuse rule as withContractSession). */
+export function withContractSessionSync<R>(body: () => R): R {
+  return currentContractSession() !== undefined ? body() : runWithContractSessionSync(body);
 }
 
 /** Register file fingerprints for later resolves matching source/options in this analysis. */
@@ -196,7 +217,7 @@ export function resolveEffectiveContract(
   opts: EffectiveContractOpts = {},
   fpOverride?: ContractFileFingerprints,
 ): EffectiveContract | undefined {
-  const session = sessionAls.getStore();
+  const session = currentContractSession();
   if (session === undefined) return effectiveContract(source, fnName, opts);
   return session.resolve(source, fnName, opts, fpOverride).eff;
 }
@@ -208,7 +229,7 @@ export function resolveEffectiveContractWithDiags(
   opts: EffectiveContractOpts = {},
   fpOverride?: ContractFileFingerprints,
 ): ContractResolution {
-  const session = sessionAls.getStore();
+  const session = currentContractSession();
   if (session !== undefined) return session.resolve(source, fnName, opts, fpOverride);
   const { value, diags } = captureContractDiags(() =>
     effectiveContract(source, fnName, opts),

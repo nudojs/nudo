@@ -340,7 +340,7 @@ describe("重复的 nudo 成员 ⇒ 写入必须对生效配置有效", () => {
 
 
 
-const BASELINE = { check: { profile: "adoption" } };
+const BASELINE = { check: { profile: "near-strict" } };
 
 let dir: string | undefined;
 afterEach(() => {
@@ -371,7 +371,7 @@ function init(): { code: number; out: string[]; err: string[] } {
     const d = makePkg(`{\n  "name": "p14",\n  "version": "1.0.0",\n  "nudo": null,\n  "nudo": null\n}\n`);
     const r = init();
     expect(r.code, r.err.join("\n")).toBe(0);
-    expect(r.out.join("\n")).toContain("wrote adoption baseline");
+    expect(r.out.join("\n")).toContain("wrote near-strict baseline");
     const written = readFileSync(join(d, "package.json"), "utf-8");
     // 旧行为：两个 "nudo" 成员并存，JSON.parse 取后者（null）⇒ 写入无效
     expect((written.match(/"nudo"/g) ?? []).length).toBe(1);
@@ -611,13 +611,13 @@ const io = { out: () => {}, err: () => {} };
     const dir = pkgDir('{ "name": "x", "nudo": null }\n');
     expect(runInit(dir, io)).toBe(0);
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
   }
   {
     const dir = pkgDir('{ "name": "x", "nudo": 42 }\n');
     expect(runInit(dir, io)).toBe(0);
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
   }
   {
     const before = '{ "name": "x", "nudo": { "check": { "profile": "strict" } } }\n';
@@ -651,13 +651,15 @@ it("nudo.check.profile 值非法（adoptoin）⇒ 告警点名非法值并写 ad
     const out: string[] = [];
     expect(runInit(dir, { out: (l) => out.push(l), err: (l) => errs.push(l) })).toBe(0);
     const stderr = errs.join("\n");
-    expect(stderr).toContain('nudo.check.profile: unknown value "adoptoin" (expected: adoption | strict)');
-    expect(stderr).toContain("writing the adoption baseline");
-    expect(out.join("\n")).toContain("wrote adoption baseline");
+    expect(stderr).toContain(
+      'nudo.check.profile: unknown value "adoptoin" (expected: adoption | near-strict | strict)',
+    );
+    expect(stderr).toContain("writing the near-strict baseline");
+    expect(out.join("\n")).toContain("wrote near-strict baseline");
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
       nudo: { check: Record<string, unknown> };
     };
-    expect(parsed.nudo.check).toEqual({ profile: "adoption" });
+    expect(parsed.nudo.check).toEqual({ profile: "near-strict" });
 
     // init 之后门禁按 adoption 通过（同一目录、同一 src.ts，唯一变量 = init 是否跑过）
     const check = runCliTsx(["check", join(dir, "src.ts")]);
@@ -681,7 +683,7 @@ it("nudo.check.profile 值非法（adoptoin）⇒ 告警点名非法值并写 ad
       nudo: { check: Record<string, unknown> };
     };
     // 非法值被移除，写入的 adoption 基线生效（加载器不再回落到它）
-    expect(parsed.nudo.check).toEqual({ profile: "adoption" });
+    expect(parsed.nudo.check).toEqual({ profile: "near-strict" });
   }
   {
     const before = '{ "name": "null-val", "nudo": { "check": { "profile": null } } }\n';
@@ -691,11 +693,11 @@ it("nudo.check.profile 值非法（adoptoin）⇒ 告警点名非法值并写 ad
     // null 面与 nudo check 同口径：`invalidGateConfig` 把 null 当「未设置」不告警，
     // 但加载器同样没有有效配置 ⇒ init 仍写基线（不静默空转）
     expect(errs.join("\n")).not.toContain("unknown value");
-    expect(errs.join("\n")).toContain("writing the adoption baseline");
+    expect(errs.join("\n")).toContain("writing the near-strict baseline");
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8")) as {
       nudo: { check: Record<string, unknown> };
     };
-    expect(parsed.nudo.check).toEqual({ profile: "adoption" });
+    expect(parsed.nudo.check).toEqual({ profile: "near-strict" });
   }
   {
     const before = '{ "name": "ok", "nudo": { "check": { "profile": "adoption" } } }\n';
@@ -791,7 +793,7 @@ function monoRepo(): { root: string; sub: string } {
     writeFileSync(join(dir, "package.json"), '{ "name": "solo" }\n', "utf-8");
     expect(runInit(dir, { out: () => {}, err: () => {} })).toBe(0);
     const parsed = JSON.parse(readFileSync(join(dir, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
   }
 });
 
@@ -860,7 +862,7 @@ function monoRepo(extra?: { pnpmWorkspace?: boolean }): { root: string; target: 
       string,
       unknown
     >;
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
   }
   {
     const { root, target } = monoRepo({ pnpmWorkspace: true });
@@ -889,7 +891,7 @@ function monoRepo(extra?: { pnpmWorkspace?: boolean }): { root: string; target: 
     writeFileSync(join(root, "package.json"), '{ "name": "solo" }\n', "utf-8");
     expect(runInit(join(root, "src"), { out: () => {}, err: () => {} })).toBe(0);
     const parsed = JSON.parse(readFileSync(join(root, "package.json"), "utf-8"));
-    expect(parsed.nudo).toEqual({ check: { profile: "adoption" } });
+    expect(parsed.nudo).toEqual({ check: { profile: "near-strict" } });
   }
 });
 
@@ -1033,7 +1035,7 @@ const io = { out: () => {}, err: () => {} };
     expect(runInit(dir, io)).toBe(0);
     const written = readFileSync(join(dir, "package.json"), "utf-8");
     expect(written).toBe(
-      '{\n    "name": "s1",\n    "version": "1.0.0",\n    "nudo": {\n        "check": {\n            "profile": "adoption"\n        }\n    }\n}',
+      '{\n    "name": "s1",\n    "version": "1.0.0",\n    "nudo": {\n        "check": {\n            "profile": "near-strict"\n        }\n    }\n}',
     );
     // 非目标键的字节逐字不变（把新插入的成员切掉 ⇒ 与原文件相同）
     expect(written.replace(/,\n {4}"nudo": \{[\s\S]*?\n {4}\}\n\}$/, "\n}")).toBe(before);
@@ -1057,7 +1059,7 @@ const io = { out: () => {}, err: () => {} };
     const dir = pkgDir('{"name":"up"}');
     expect(runInit(dir, io)).toBe(0);
     const written = readFileSync(join(dir, "package.json"), "utf-8");
-    expect(written).toBe('{"name":"up","nudo":{"check":{"profile":"adoption"}}}');
+    expect(written).toBe('{"name":"up","nudo":{"check":{"profile":"near-strict"}}}');
   }
   {
     const before = '{\n  "name": "x",\n  "nudo": null,\n  "version": "1.0.0"\n}\n';
@@ -1065,7 +1067,7 @@ const io = { out: () => {}, err: () => {} };
     expect(runInit(dir, io)).toBe(0);
     const written = readFileSync(join(dir, "package.json"), "utf-8");
     expect(written).toBe(
-      '{\n  "name": "x",\n  "nudo": {\n    "check": {\n      "profile": "adoption"\n    }\n  },\n  "version": "1.0.0"\n}\n',
+      '{\n  "name": "x",\n  "nudo": {\n    "check": {\n      "profile": "near-strict"\n    }\n  },\n  "version": "1.0.0"\n}\n',
     );
   }
 });

@@ -33,10 +33,11 @@ import { parseSource as parse } from "../parse-source.ts";
 export function defaultExportLocalName(
   source: string,
   file?: ReturnType<typeof parse>,
+  filename?: string,
 ): string | undefined {
   let f: ReturnType<typeof parse>;
   try {
-    f = file ?? parse(source);
+    f = file ?? parse(source, filename ? { filename } : undefined);
   } catch {
     return undefined;
   }

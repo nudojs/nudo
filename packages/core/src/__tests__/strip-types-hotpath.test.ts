@@ -33,6 +33,40 @@ describe("默认 Route A strip 的引用收集与 enum 状态边界", () => {
     expect(body.filter((n) => n.type === "ImportDeclaration")).toHaveLength(1);
   });
 
+  it("默认 Route A 快路径不得漏判：混合 TS 语法仍完整剥除", () => {
+    const src = [
+      `import { type T, v } from "./m";`,
+      `export class C<T> implements I {`,
+      `  private readonly x!: T;`,
+      `  m?(): void {}`,
+      `  constructor(this: C<T>, public y: T) {}`,
+      `}`,
+      `export { type T };`,
+    ].join("\n");
+    const ast = parseSource(src, { keepTs: true });
+    stripTypes(ast, src, { exportAssignment: "cjs", markMergedEnum: true });
+    const body = ast.program.body as unknown as any[];
+    const imp = body.find((n) => n.type === "ImportDeclaration");
+    expect(imp.specifiers).toHaveLength(1);
+    expect(imp.specifiers[0].local.name).toBe("v");
+    expect(
+      body.filter((n) => n.type === "ExportNamedDeclaration" && !n.declaration),
+    ).toHaveLength(0);
+    const cls = body.find((n) => n.type === "ExportNamedDeclaration")!.declaration;
+    expect(cls.implements).toBeUndefined();
+    expect(cls.typeParameters).toBeUndefined();
+    const members = cls.body.body;
+    const prop = members.find((m: any) => m.type === "ClassProperty" && m.key.name === "x");
+    expect(prop.accessibility).toBeUndefined();
+    expect(prop.readonly).toBeUndefined();
+    expect(prop.definite).toBeUndefined();
+    const method = members.find((m: any) => m.type === "ClassMethod" && m.key.name === "m");
+    expect(method.optional).toBeUndefined();
+    const ctor = members.find((m: any) => m.type === "ClassMethod" && m.kind === "constructor");
+    expect(ctor.params.map((p: any) => p.name)).toEqual(["y"]);
+    expect(members.some((m: any) => m.type === "ClassProperty" && m.key.name === "y")).toBe(true);
+  });
+
   it("export enum 声明合并的第二块去包装（导出名只声明一次）", () => {
     const src = `export enum M { A = 1 }\nexport enum M { B = 2 }`;
     const ast = parseSource(src, { keepTs: true });

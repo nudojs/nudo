@@ -21,7 +21,7 @@ import { pathToFileURL } from "node:url";
 import { sanitizeErrorMessage } from "./sanitize.ts";
 import { sidecarPathOf } from "@nudojs/core";
 import {
-  isNudoTargetPath,
+  isNudoTargetPathWithToolchain,
   isSidecarPath,
   shouldAnalyzeFile,
   findProjectConfig,
@@ -37,6 +37,7 @@ import {
   evictModuleGraphCacheEntries,
   forgetValidatedFile,
   getCachedOrAnalyze,
+  collectPullDiagnostics,
   handleNudoDepFileChanged,
   makeBufferAwareLoadModule,
   registerNudoImportDeps,
@@ -71,6 +72,8 @@ import {
   type AgentToolResult,
 } from "./agent-tools.ts";
 import { NUDO_EXECUTE_COMMANDS, NUDO_AGENT_TOOL_NAMES } from "./public-api.ts";
+import { collectWorkspaceDiagnostics, createWorkspaceDiagnosticsCache } from "./workspace-diagnostics.ts";
+import { diagnosticReportResultId } from "./diagnostic-result-id.ts";
 import { SEMANTIC_TOKEN_TYPES as TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS as TOKEN_MODIFIERS } from "./semantic-tokens.ts";
 import {
   watchedFilesListeners,
@@ -196,6 +199,8 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
    * 诊断，无上次则标单条 Analysis error（与 push 的 validateText catch 同口径）。
    */
   const lastPullItems = new Map<string, ReturnType<typeof toLspDiagnostic>[]>();
+  /** Workspace pull cache + result ids; cleared when inputs may have changed. */
+  const workspaceDiagnosticsCache = createWorkspaceDiagnosticsCache();
 
   function getActiveCasesForUri(uri: string): Map<string, number> {
     const existing = activeCases.get(uri);
@@ -390,7 +395,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       },
       diagnosticProvider: {
         interFileDependencies: false,
-        workspaceDiagnostics: false,
+        workspaceDiagnostics: true,
       },
     },
     };
@@ -447,9 +452,10 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     // 根集合变了 ⇒ 授权边界与脱敏根都变了：新纳入的已打开文档重检一次
     // （新纳入 → 出诊断；新排除 → 清诊断），并让客户端重拉 pull 诊断。
     nudoFileCache.clear();
+    workspaceDiagnosticsCache.clear();
     for (const doc of documents.all()) {
       const fp = uriToFilePath(doc.uri);
-      if (!fp || !isNudoTargetPath(fp)) continue;
+      if (!fp || !isNudoTargetPathWithToolchain(fp)) continue;
       void validateText(fp, doc.uri, doc.getText(), doc.version, validationDeps());
     }
     refreshPullDiagnostics();
@@ -539,6 +545,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     // 回声（同一 version + 同一内容）不再重复跑一遍校验（Bug 776）。
     validatedFingerprints.set(event.document.uri, documentFingerprint(event.document));
     const openPath = uriToFilePath(event.document.uri);
+    if (isNudoDepPath(openPath)) workspaceDiagnosticsCache.clear();
     // A4：打开侧车（含新建 buffer）→ 立即尝试重检已登记 parent
     if (isNudoDepPath(openPath)) {
       void handleNudoDepFileChanged(openPath, validationDeps())
@@ -562,6 +569,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     validatedFingerprints.set(uri, documentFingerprint(change.document));
     const filePath = uriToFilePath(uri);
     nudoFileCache.delete(uri);
+    if (isNudoDepPath(filePath)) workspaceDiagnosticsCache.clear();
     const existing = debounceTimers.get(uri);
     if (existing) clearTimeout(existing);
 
@@ -598,6 +606,9 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     debounceTimers.delete(event.document.uri);
     nudoFileCache.delete(event.document.uri);
     lastPullItems.delete(event.document.uri);
+    if (isNudoDepPath(uriToFilePath(event.document.uri))) {
+      workspaceDiagnosticsCache.clear();
+    }
     const key = cacheKey(event.document.uri);
     analysisCache.delete(key);
     activeCases.delete(event.document.uri);
@@ -677,9 +688,10 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
    * 导航面 / IDE 面的**门禁谓词（真源）**（Bug 751）。
    *
    * 判据（两层）：
-   * 1. **路径层** `isNudoTargetPath`：`.js` / `.mjs` / `.ts` 可作推断目标，
-   *    并**明确排除**侧车契约文件（`*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts`）
-   *    与 draft 产物（`*.nudo.draft.*`）。
+   * 1. **路径层** `isNudoTargetPathWithToolchain`：`.js` / `.mjs` / `.ts`（及项目
+   *    已配置 Babel 或 Vite/esbuild/SWC 工具链时的 `.jsx` / `.tsx`）可作推断目标，并**明确排除**侧车
+   *    契约文件（`*.nudo.js` / `*.nudo.mjs` / `*.nudo.ts`）与 draft 产物
+   *    （`*.nudo.draft.*`）。
    * 2. **analysis.mode 层** `shouldAnalyzeFile`：`directives` = 今日行为；
    *    `exports` / `all` 由 package.json#nudo.analysis 打开无指令分析。
    *
@@ -689,16 +701,16 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
    *   ⇒ **消费方不得另写一份谓词**。
    * ⚠ 本谓词要求文档**已打开**（`documents.get(uri)`）⇒ 只适用于「按文档
    *   发请求」的面；`workspace/symbol` 扫的是**文件路径集合**（可能未打开）
-   *   ⇒ 那条路径用**路径层** `isNudoTargetPath`（本谓词的第一层，同样排除
-   *   侧车），不得用本谓词（否则未打开的文件会被整片误杀）。
-   * ⚠ 侧车排除在此**显式**写一遍（纵深防御）：即便 `isNudoTargetPath` 的
-   *   后缀表将来漂移，导航面也不会把侧车契约文件放进来。
+   *   ⇒ 那条路径用**路径层** `isNudoTargetPathWithToolchain`（本谓词的第一层，
+   *   同样排除侧车），不得用本谓词（否则未打开的文件会被整片误杀）。
+   * ⚠ 侧车排除在此**显式**写一遍（纵深防御）：即便 `isNudoTargetPathWithToolchain`
+   *   的后缀表将来漂移，导航面也不会把侧车契约文件放进来。
    */
   function isNudoFile(uri: string): boolean {
     // 路径目标 + analysis.mode（design-cli-semantics §7）：directives=今日行为；
     // exports/all 由 package.json#nudo.analysis 打开无指令分析
     const filePath = uriToFilePath(uri);
-    if (!isNudoTargetPath(filePath)) return false;
+    if (!isNudoTargetPathWithToolchain(filePath)) return false;
     // 侧车契约文件（*.nudo.js 等）不是推断目标：导航面一律不认（Bug 751）
     if (isSidecarPath(filePath)) return false;
     const cached = nudoFileCache.get(uri);
@@ -735,9 +747,10 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     }
     // gate 结果失效：重检打开文档（新纳入 → 出诊断；新排除 → 清诊断）
     nudoFileCache.clear();
+    workspaceDiagnosticsCache.clear();
     for (const doc of documents.all()) {
       const fp = uriToFilePath(doc.uri);
-      if (!fp || !isNudoTargetPath(fp)) continue;
+      if (!fp || !isNudoTargetPathWithToolchain(fp)) continue;
       void validateText(fp, doc.uri, doc.getText(), doc.version, validationDeps());
     }
     refreshPullDiagnostics();
@@ -750,6 +763,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     nudoFileCache,
     validationDeps,
     refreshPullDiagnostics,
+    invalidateWorkspaceDiagnostics: () => workspaceDiagnosticsCache.clear(),
     onDidChangeWatchedFiles: (handler) => {
       connection.onDidChangeWatchedFiles((event) => handler(event));
     },
@@ -803,7 +817,7 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
     listDocuments: () => documents.all(),
     isNudoFile,
     // 门禁谓词的**路径层**（同一真源）：codeLens（contract 档）用
-    isNudoTargetPath,
+    isNudoTargetPathWithToolchain,
     getActiveCases: getActiveCasesForUri,
     activeLoadModule,
     inlayParamsEnabled,
@@ -1047,8 +1061,18 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
   }
 
   connection.languages.diagnostics.on(async (params) => {
-    const document = documents.get(params.textDocument.uri);
-    if (!document) return { kind: "full", items: [] };
+    const uri = params.textDocument.uri;
+    const previousResultId = params.previousResultId;
+    const report = (
+      version: number | null,
+      items: ReturnType<typeof toLspDiagnostic>[],
+    ) => {
+      const resultId = diagnosticReportResultId(uri, version, items);
+      if (previousResultId === resultId) return { kind: "unchanged" as const, resultId };
+      return { kind: "full" as const, items, resultId };
+    };
+    const document = documents.get(uri);
+    if (!document) return report(null, []);
     // 与 push 同门禁：零注解 + 磁盘同名侧车（autoBind）也应出诊断
     const filePath = uriToFilePath(document.uri);
     const sidecarPath = sidecarPathOf(filePath);
@@ -1056,68 +1080,31 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       contractConfig(findProjectConfig(dirname(filePath))?.config).autoBind &&
       !sidecarPath.replace(/\\/g, "/").includes("/node_modules/") &&
       existsSync(sidecarPath);
-    if (!isNudoFile(params.textDocument.uri) && !hasSidecar) {
-      return { kind: "full", items: [] };
+    if (!isNudoFile(uri) && !hasSidecar) {
+      return report(document.version, []);
     }
 
     try {
-      const text = document.getText();
-      const level = diagnosticsLevelForFile(filePath);
-      const items: ReturnType<typeof toLspDiagnostic>[] = [];
-      const seen = new Set<string>();
-      // 先建/命中 analysisCache 条目（与 push validateText 同源），check 通道
-      // 才能走条目内 checkDiags 缓存——pull 不再每次全量 checkSource
-      const result = getCachedOrAnalyze(
+      const items = await collectPullDiagnostics({
         filePath,
-        text,
-        document.version,
-        getActiveCasesForUri(document.uri),
-        validationDeps().loadModule,
-      );
-      // Abs check 通道（与 push checkToLspDiagnostics 同源）
-      try {
-        const checkDiags = getCachedCheckDiags(
-          filePath,
-          text,
-          validationDeps().loadModule,
-          workspaceRoots,
-        );
-        // P2：与 push（validateText）同一档过滤 helper，避免 pull/push 诊断面不一致
-        for (const d of filterCheckLspByLevel(checkDiags, level)) {
-          seen.add(`${d.code ?? ""}\0${d.message}`);
-          items.push(d);
-        }
-      } catch {
-        /* check 通道失败不影响 evaluator 面 */
-      }
-      // path env 通道（Bug 781 / Bug 992）：push 侧（validateText）会把
-      // `@nudo:env` 指向的 path env 加载失败/缺失作为 `nudo:env-unresolved`
-      // 告警发出去；pull 侧此前**完全没有**这一通道 ⇒ 同一文件 push 有、
-      // pull 没有 ⇒ 两个诊断面互相打脸（IDE 与 CI 结论不一致）。
-      // 这里与 push 同源同档过滤（filterCheckLspByLevel + 同一 level）。
-      for (const d of filterCheckLspByLevel(
-        await envUnresolvedDiags(filePath, text),
-        level,
-      )) {
-        seen.add(`${d.code ?? ""}\0${d.message}`);
-        items.push(d);
-      }
-      const filtered = filterDiagnosticsByLevel(result.diagnostics, level);
-      for (const d of filtered) {
-        const ld = toLspDiagnostic(d, document.uri);
-        // 指令文法诊断双通道（check 显式 extract / analyzer drain）去重
-        if (seen.has(`${ld.code ?? ""}\0${ld.message}`)) continue;
-        items.push(ld);
-      }
-      lastPullItems.set(params.textDocument.uri, items);
-      return { kind: "full", items, version: document.version };
+        uri: document.uri,
+        text: document.getText(),
+        version: document.version,
+        activeCases: getActiveCasesForUri(document.uri),
+        loadModule: validationDeps().loadModule,
+        workspaceRoots,
+      });
+      lastPullItems.set(uri, items);
+      const computed = report(document.version, items);
+      if (computed.kind === "unchanged") return computed;
+      return { ...computed, version: document.version };
     } catch (err) {
       // 不得 items:[] 把瞬时失败当「文件干净」——保留上次已发布面，或标 Analysis error
       connection.console.error(
-        `nudo pull diagnostics failed for ${params.textDocument.uri}: ${(err as Error).message}`,
+        `nudo pull diagnostics failed for ${uri}: ${(err as Error).message}`,
       );
-      const last = lastPullItems.get(params.textDocument.uri);
-      const filePath = uriToFilePath(params.textDocument.uri);
+      const last = lastPullItems.get(uri);
+      const filePath = uriToFilePath(uri);
       const level = diagnosticsLevelForFile(filePath);
       const errDiag = parseFailureDiagnostic(
         filePath,
@@ -1133,7 +1120,35 @@ export function createNudoServer(connection: Connection): NudoServerHandle {
       // BUG-021/S5-003：stale 回放（上次成功 items / 错误兜底）
       // 不得标当前 version——宿主据此无法分辨新旧。留空表示
       // 「新鲜度未知」；成功路径才带 document.version。
-      return { kind: "full", items, version: undefined };
+      const computed = report(document.version, items);
+      if (computed.kind === "unchanged") return computed;
+      return { ...computed, version: undefined };
+    }
+  });
+
+  connection.languages.diagnostics.onWorkspace(async (params) => {
+    if (workspaceRoots.length === 0) return { items: [] };
+    try {
+      const openByPath = new Map<string, ReturnType<typeof documents.get>>();
+      for (const doc of documents.all()) openByPath.set(uriToFilePath(doc.uri), doc);
+      const items = await collectWorkspaceDiagnostics({
+        roots: workspaceRoots,
+        openDocument: (filePath) => {
+          const doc = openByPath.get(filePath);
+          if (!doc) return undefined;
+          return { text: doc.getText(), version: doc.version };
+        },
+        loadModule: validationDeps().loadModule,
+        workspaceRoots,
+        previousResultIds: params?.previousResultIds ?? [],
+        cache: workspaceDiagnosticsCache,
+      });
+      return { items };
+    } catch (err) {
+      connection.console.error(
+        `nudo workspace diagnostics failed: ${(err as Error).message}`,
+      );
+      return { items: [] };
     }
   });
 

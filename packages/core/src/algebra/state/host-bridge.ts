@@ -26,6 +26,7 @@ import {
   takeThrowExits,
 } from "./exit-stacks.ts";
 import { $lit, undef } from "./lit-abs.ts";
+import { markHeapShared } from "./heap-birth.ts";
 
 /**
  * apply 型 impl 的占位 body（AbsFnImpl.body 必需；$call 走 apply 不经 body）。
@@ -110,6 +111,9 @@ export function asAbsVal(v: unknown): Abs {
       }
     );
     hostFnAbsCache.set(v as object, a);
+    // 稳定门面跨 fork 身份不变：即使首次物化发生在 arm 内，也必须被 heap
+    // transaction 基线化/回滚/合并（不能被当作 arm-private 跳过）。
+    markHeapShared(a);
     return a;
   }
   return $lit(v);
@@ -239,6 +243,29 @@ export function callAtFunctionBoundary<T>(body: () => T): T {
     );
   }
   return boundaryBody(body);
+}
+
+/**
+ * 把「语义函数体」包成函数调用边界（`callAtFunctionBoundary`）：类方法/静态
+ * 方法/访问器/构造器与对象字面量访问器都是裸 JS 闭包，若不经边界直接调用，
+ * 体内的 `$loopReturn`（`if (c) return x;` 早退）会冒泡到调用方函数边界：
+ * - 调用方在表达式里继续执行（`new C().m(k) + "z"`）时，早退信号越过方法
+ *   边界直接结束调用方函数（wrong-exact：丢掉 `"z"`）；
+ * - 泛化面直接 `$invoke` 时 NudoReturn 未被吸收，签名退 unknown opaque；
+ * - 单臂早退还会把返回值推进调用方的 loop-exits 侧信道（跨帧污染）。
+ * 包裹按原函数身份弱缓存：同一函数重复注册（join/迁移/重用 spec）不叠加
+ * 边界。`fn` 的首参按引擎约定传 this 接收者，其余实参原样转发。
+ */
+const boundaryWrappedFns = new WeakMap<object, object>();
+export function wrapFunctionBoundary<A extends unknown[], R>(
+  fn: (...args: A) => R,
+): (...args: A) => R {
+  const cached = boundaryWrappedFns.get(fn as unknown as object);
+  if (cached !== undefined) return cached as unknown as (...args: A) => R;
+  const wrapped = (...args: A): R => callAtFunctionBoundary(() => fn(...args));
+  boundaryWrappedFns.set(fn as unknown as object, wrapped as unknown as object);
+  boundaryWrappedFns.set(wrapped as unknown as object, wrapped as unknown as object);
+  return wrapped;
 }
 
 function boundaryBody<T>(body: () => T): T {

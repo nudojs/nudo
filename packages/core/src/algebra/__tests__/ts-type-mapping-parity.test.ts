@@ -258,7 +258,7 @@ const CELLS: readonly Cell[] = [
   {
     cat: "对象",
     text: "{ [Symbol.iterator](): Iterator<string> }",
-    expect: '{ "@@iterator": () => { next: () => ?, "@@iterator": () => …cycle } } #exact',
+    expect: '{ "@@iterator": () => { next: () => ?, "@@iterator"?: () => …cycle } } #exact',
   },
   { cat: "对象", text: "{ [Symbol.asyncIterator](): number }", expect: '{ "@@asyncIterator": () => number } #exact' },
   { cat: "对象", text: "{ [key: string]: unknown }", expect: "{ [k: string]: unknown } #exact" },
@@ -507,20 +507,21 @@ const CELLS: readonly Cell[] = [
   { cat: "内建泛型", text: "Record<'a', { get x(): number }>", expect: "{ a: { x: number } } #exact" },
   { cat: "内建泛型", text: "Map<string, number>[]" },
   // 迭代协议泛型：迭代协议结构（元素域随实参走）。`Iterable<T>` / `AsyncIterable<T>`
-  // 的迭代器方法槽带宿主实现，展示串里不列出（域里仍有该槽）。
+  // 的迭代器方法槽带宿主实现，展示串里不列出（域里仍有该槽）。纯 `Iterator` /
+  // `AsyncIterator` 不声明 `[Symbol.iterator]` ⇒ 槽为可选（可迭代性只到 may）。
   { cat: "内建泛型", text: "Iterable<number>" },
-  { cat: "内建泛型", text: "Iterator<number>", expect: '{ next: () => ?, "@@iterator": () => …cycle } #partial' },
+  { cat: "内建泛型", text: "Iterator<number>", expect: '{ next: () => ?, "@@iterator"?: () => …cycle } #partial' },
   { cat: "内建泛型", text: "IterableIterator<string>", expect: '{ next: () => ?, "@@iterator": () => …cycle } #partial' },
   { cat: "内建泛型", text: "AsyncIterable<number>" },
-  { cat: "内建泛型", text: "AsyncIterator<number>", expect: '{ next: () => ?, "@@iterator": () => …cycle } #partial' },
+  { cat: "内建泛型", text: "AsyncIterator<number>", expect: '{ next: () => ?, "@@iterator"?: () => …cycle } #partial' },
   { cat: "内建泛型", text: "ReadonlyIterable<number>" },
-  { cat: "内建泛型", text: "AsyncIterableIterator<number>", expect: '{ next: () => ?, "@@iterator": () => …cycle } #partial' },
+  { cat: "内建泛型", text: "AsyncIterableIterator<number>", expect: '{ next: () => ?, "@@iterator"?: () => …cycle, "@@asyncIterator": () => …cycle } #partial' },
   { cat: "内建泛型", text: "ReadonlySet" },
   { cat: "内建泛型", text: "Iterable" },
-  { cat: "内建泛型", text: "Iterator", expect: '{ next: () => ?, "@@iterator": () => …cycle } #partial' },
+  { cat: "内建泛型", text: "Iterator", expect: '{ next: () => ?, "@@iterator"?: () => …cycle } #partial' },
   { cat: "内建泛型", text: "AsyncIterable" },
   { cat: "内建泛型", text: "Iterable<Map<string, number>>" },
-  { cat: "内建泛型", text: "Iterator<string, number, undefined>", expect: '{ next: () => ?, "@@iterator": () => …cycle } #partial' },
+  { cat: "内建泛型", text: "Iterator<string, number, undefined>", expect: '{ next: () => ?, "@@iterator"?: () => …cycle } #partial' },
   { cat: "内建泛型", text: "Map", expect: "{ [k: any]: any } #exact" },
   { cat: "内建泛型", text: "Set", expect: "{ } #exact" },
   // ---- 内建类型名

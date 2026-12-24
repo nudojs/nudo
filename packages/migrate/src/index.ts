@@ -16,6 +16,12 @@ export {
   MIGRATE_VERIFY_VERSION,
   type ApplyOptions,
   type MigrateAction,
+  type MigrateContractDraftResult,
+  type MigrateContractDraftStatus,
+  type MigrateContractFromDtsStep,
+  type MigrateContractPublishPlan,
+  type MigrateContractStep,
+  type MigrateContractWorkflow,
   type MigrateApplyMode,
   type MigrateApplyOptionsRecord,
   type MigrateApplyResult,
@@ -59,6 +65,11 @@ export {
   planMigration,
   type LoadPlanResult,
 } from "./plan.ts";
+export {
+  buildContractWorkflow,
+  draftMigrationContracts,
+  shellArg,
+} from "./contracts.ts";
 export { rewriteSource, type RewriteInput, type RewriteResult } from "./rewrite.ts";
 export { runProductGate, type ProductGateInput, type ProductGateResult } from "./product-gate.ts";
 export { scanMigrationTargets, type ScanResult } from "./scan.ts";

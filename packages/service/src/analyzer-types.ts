@@ -2,8 +2,10 @@
  * analyzer 共享类型（自 analyzer.ts god-file 机械拆出）。
  * 只含类型，无运行时逻辑——供 module-load / diagnose / cache / orchestrate 共用。
  */
-import type { Node } from "@babel/types";
-import type { Abs, FormalParam } from "@nudojs/core";
+import type { File as BabelFile, Node } from "@babel/types";
+import type { Abs, FormalParam, EvalAbsAssignRecord, EvalCallRecord } from "@nudojs/core";
+import type { FileDirective, FunctionWithDirectives } from "@nudojs/parser";
+import type { AbsMockSeeds } from "./mock-abs.ts";
 
 export type SourceLocation = {
   start: { line: number; column: number };
@@ -151,10 +153,35 @@ export type CaseHint = {
   ok: boolean;
 };
 
+/**
+ * CLI check single-file handoff: the injection assembly already parsed the AST
+ * and extracted directives/mock seeds. Passing them here avoids a second
+ * parse/directive scan/module-graph composition in the analyzer. Purely an
+ * execution optimization; the semantic inputs are the same source + config.
+ */
+export type PreparedCheckAnalysis = {
+  parsedFile?: BabelFile;
+  functions?: FunctionWithDirectives[];
+  fileDirectives?: FileDirective[];
+  seeds?: AbsMockSeeds;
+  envNames?: readonly string[];
+  /** Host already ran the same project/file env preload (CLI check). */
+  envPreloaded?: boolean;
+};
+
+/** Root evaluation captured in diagnostics-only mode for checkSource reuse. */
+export type RootEvalCapture = {
+  run: Record<string, unknown>;
+  calls: EvalCallRecord[];
+  assignRecords: EvalAbsAssignRecord[];
+};
+
 export type AnalysisResult = {
   functions: FunctionAnalysis[];
   diagnostics: Diagnostic[];
   bindings: Map<string, BindingInfo>;
+  /** Internal CLI check handoff (diagnosticsOnly): root eval already executed. */
+  rootEval?: RootEvalCapture;
   /**
    * Node identity is from the analysis-time parse. A later re-parse of the
    * same source returns a *different* File (new Nodes) if the AST LRU evicted

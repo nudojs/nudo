@@ -33,6 +33,8 @@ export type ExportProjectionArtifact = {
   format: Exclude<ArtifactDialect, "dts">;
   /** 投影包生成的完整 ESM 模块源码（首行自带生成横幅） */
   code: string;
+  /** 与运行时模块成对的 TypeScript 声明文本（`.d.ts` 首行同样自带横幅） */
+  declaration: string;
 };
 
 /** 待落盘的产物。 */
@@ -82,6 +84,16 @@ type ArtifactPlan = {
   suffix: string;
   /** 落盘内容（未加模块标记） */
   content: string;
+};
+
+/** 运行时校验器投影的待落盘计划（JS 与其 `.d.ts` 成对落盘）。 */
+type ProjectionPlan = {
+  format: Exclude<ArtifactDialect, "dts">;
+  base: string;
+  /** JS 产物后缀（含扩展名），`.d.ts` 兄弟按同一 stem 派生 */
+  suffix: string;
+  code: string;
+  declaration: string;
 };
 
 /** 本工具产物的标记行（模块标识 + 「这份文件是 nudo 生成的」）。 */
@@ -297,11 +309,14 @@ function uniqueName(base: string, suffix: string, tag: string): string {
   return `${base}.${shortHash(tag)}${suffix}`;
 }
 
-/** 产物计划：dts 文本块 → 命名口径统一的待落盘项。 */
-function planArtifacts(artifacts: ExportArtifacts): ArtifactPlan[] {
-  const plan: ArtifactPlan[] = [];
+/** 产物计划：dts 文本块 → 待落盘项；投影 → JS + `.d.ts` 成对项。 */
+function planArtifacts(artifacts: ExportArtifacts): {
+  dts: ArtifactPlan[];
+  projection?: ProjectionPlan;
+} {
+  const dts: ArtifactPlan[] = [];
   if (artifacts.dtsChunks.length > 0) {
-    plan.push({
+    dts.push({
       kind: "dts",
       base: artifacts.stem,
       // Bug 32：按源扩展名选 TS 认得的声明后缀（.d.mts / .d.cts / .d.ts）。
@@ -309,16 +324,18 @@ function planArtifacts(artifacts: ExportArtifacts): ArtifactPlan[] {
       content: artifacts.dtsChunks.join("\n") + "\n",
     });
   }
-  if (artifacts.projection !== undefined) {
-    plan.push({
-      kind: artifacts.projection.format,
+  if (artifacts.projection === undefined) return { dts };
+  return {
+    dts,
+    projection: {
+      format: artifacts.projection.format,
       base: artifacts.stem,
       // 生成物是端用户源码模块（ESM .js）：<stem>.nudo.<format>.js
       suffix: `.nudo.${artifacts.projection.format}.js`,
-      content: artifacts.projection.code,
-    });
-  }
-  return plan;
+      code: artifacts.projection.code,
+      declaration: artifacts.projection.declaration,
+    },
+  };
 }
 
 /** 目标路径决策：规范名优先；被别的模块占用 ⇒ 换唯一名；外来文件 ⇒ 拒绝。 */
@@ -373,11 +390,74 @@ function resolveTarget(
  * **导出签名**判（签名一致 ⇒ 同一模块 ⇒ 可覆盖更新）。
  */
 function isSameModule(art: ArtifactPlan, existingText: string, tag: string): boolean {
+  return isSameModuleContent(art.kind, existingText, art.content, tag);
+}
+
+/** 「是不是同一个模块」的内容级判定（JS / d.ts / dts 共用）。 */
+function isSameModuleContent(
+  kind: ArtifactDialect,
+  existingText: string,
+  content: string,
+  tag: string,
+): boolean {
   const existingTag = moduleTagIn(existingText);
   if (existingTag !== undefined) return existingTag === tag;
-  return (
-    signatureOf(art.kind, existingText).join(",") === signatureOf(art.kind, art.content).join(",")
-  );
+  return signatureOf(kind, existingText).join(",") === signatureOf(kind, content).join(",");
+}
+
+type TargetState = "ok" | "occupied" | "refuse";
+
+/** 目标文件检查：可写入（缺失 / 内容一致 / 同模块）⇒ ok；别的模块 ⇒ occupied；外来文件 ⇒ refuse。 */
+function inspectTarget(
+  path: string,
+  kind: ArtifactDialect,
+  content: string,
+  tag: string,
+): TargetState {
+  if (!existsSync(path)) return "ok";
+  let existing: string;
+  try {
+    existing = readFileSync(path, "utf-8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EISDIR") return "ok";
+    return "refuse";
+  }
+  if (existing === content) return "ok";
+  if (!isGeneratedByNudo(existing)) return "refuse";
+  return isSameModuleContent(kind, existing, content, tag) ? "ok" : "occupied";
+}
+
+/**
+ * 投影 JS + `.d.ts` 成对选名：同一候选槽位一起检查，任一被别的模块占用就换
+ * 下一个唯一名（`<stem>.<hash>...` / `.<hash>.<n>...`），保证 JS 与声明始终
+ * 同 stem；外来文件仍按原口径拒绝覆盖。
+ */
+function resolveProjectionTargets(
+  outDir: string,
+  plan: ProjectionPlan,
+  tag: string,
+  codeContent: string,
+  declContent: string,
+): { js: string; dts: string } | { refuse: string } {
+  const hash = shortHash(tag);
+  for (let index = 0; ; index++) {
+    const name =
+      index === 0
+        ? `${plan.base}${plan.suffix}`
+        : index === 1
+          ? `${plan.base}.${hash}${plan.suffix}`
+          : `${plan.base}.${hash}.${index}${plan.suffix}`;
+    const jsPath = join(outDir, name);
+    const dtsPath = jsPath.slice(0, -3) + ".d.ts";
+    const jsState = inspectTarget(jsPath, plan.format, codeContent, tag);
+    if (jsState === "refuse") return { refuse: jsPath };
+    if (jsState === "occupied") continue;
+    const dtsState = inspectTarget(dtsPath, plan.format, declContent, tag);
+    if (dtsState === "refuse") return { refuse: dtsPath };
+    if (dtsState === "occupied") continue;
+    return { js: jsPath, dts: dtsPath };
+  }
 }
 
 /** 读文件（读不到 ⇒ undefined）。 */
@@ -432,7 +512,30 @@ export function writeExportArtifacts(
     return { ok: false, written: [] };
   }
   const written: string[] = [];
-  for (const art of plan) {
+  const failRefuse = (target: string): ExportWriteResult => {
+    reportPathErrors([
+      {
+        path: target,
+        code: DIAG.pathIo,
+        message: `export --out target exists and was not generated by nudo export: ${displayPathOf(target)}`,
+        suggestion: refuseSuggestion(target),
+      },
+    ]);
+    replayWritten(written);
+    return { ok: false, written };
+  };
+  const writeTarget = (target: string, content: string): boolean => {
+    try {
+      writeFileSync(target, content, "utf-8");
+      written.push(target);
+      return true;
+    } catch {
+      reportPathErrors([ioError("write", target, WRITE_SUGGESTION)]);
+      replayWritten(written);
+      return false;
+    }
+  };
+  for (const art of plan.dts) {
     const tag = moduleTagOf(art, artifacts.moduleKey, artifacts.stem);
     // BUG-232 / Bug 43：dts 产物里的相对说明符改指向**产物旁边的兄弟声明**，
     // 而不是源目录里的源文件（发布布局 TS2307 / 源树在场 TS7016）。
@@ -442,26 +545,23 @@ export function writeExportArtifacts(
         : art.content;
     const content = `${MODULE_MARKER} ${tag}\n${body}`;
     const target = resolveTarget(outDir, art, tag, content);
-    if ("refuse" in target) {
-      reportPathErrors([
-        {
-          path: target.refuse,
-          code: DIAG.pathIo,
-          message: `export --out target exists and was not generated by nudo export: ${displayPathOf(target.refuse)}`,
-          suggestion: refuseSuggestion(target.refuse),
-        },
-      ]);
-      replayWritten(written);
-      return { ok: false, written };
-    }
-    try {
-      writeFileSync(target.path, content, "utf-8");
-      written.push(target.path);
-    } catch {
-      reportPathErrors([ioError("write", target.path, WRITE_SUGGESTION)]);
-      replayWritten(written);
-      return { ok: false, written };
-    }
+    if ("refuse" in target) return failRefuse(target.refuse);
+    if (!writeTarget(target.path, content)) return { ok: false, written };
+  }
+  if (plan.projection !== undefined) {
+    const proj = plan.projection;
+    const tag = moduleTagOf(
+      { kind: proj.format, content: proj.code },
+      artifacts.moduleKey,
+      artifacts.stem,
+    );
+    const codeContent = `${MODULE_MARKER} ${tag}\n${proj.code}`;
+    const declContent = `${MODULE_MARKER} ${tag}\n${proj.declaration}`;
+    const target = resolveProjectionTargets(outDir, proj, tag, codeContent, declContent);
+    if ("refuse" in target) return failRefuse(target.refuse);
+    // JS 在前、`.d.ts` 在后（落盘清单稳定；失败时已写项如实回放）。
+    if (!writeTarget(target.js, codeContent)) return { ok: false, written };
+    if (!writeTarget(target.dts, declContent)) return { ok: false, written };
   }
   return { ok: true, written };
 }

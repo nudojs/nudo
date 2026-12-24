@@ -107,12 +107,16 @@ function packSrcOf(names: readonly string[], opts: TranspileOptions): string {
   const memo = internalTmpName("__packCopyMemo", opts);
   // 键是用户的绑定名：`__proto__` 必须走计算键（带引号的 "__proto__": <Abs> 在
   // 宿主对象字面量里是原型 setter ⇒ 该绑定从 pack 表丢键，解包读回 Object.prototype）
-  return `((${memo}) => $obj({ ${names.map((n) => `${quotedObjectKey(n)}: $copy(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
+  // Phase 2：惰性 COW 快照（浅视图 + 写时物化），不再每个边界深拷贝整图。
+  return `((${memo}) => $obj({ ${names.map((n) => `${quotedObjectKey(n)}: $snap(${n}, ${memo})`).join(", ")} }))(new WeakMap())`;
 }
 
-/** 循环 unpack 源：从 pack 槽逐名读回（不复制——pack 已是本轮私有副本）。 */
-function unpackSrcOf(names: readonly string[]): string {
-  return `(__lp) => { ${names.map((n) => `${n} = $get(__lp, ${JSON.stringify(n)});`).join(" ")} }`;
+/** 循环 unpack 源：从 pack 槽逐名读回。pack 值是快照/join 结果，写回活绑定
+ * 前用共享 memo 深拷贝一次（保持别名身份，并避免活绑定后续就地写污染
+ * exitJoin/leaf 快照）。 */
+function unpackSrcOf(names: readonly string[], opts: TranspileOptions): string {
+  const memo = internalTmpName("__unpackCopyMemo", opts);
+  return `(__lp) => { const ${memo} = new WeakMap(); ${names.map((n) => `${n} = $copy($get(__lp, ${JSON.stringify(n)}), ${memo});`).join(" ")} }`;
 }
 
 /**
@@ -214,14 +218,50 @@ function loopHeaderAliasNames(stmt: Statement): Set<string> {
   return out;
 }
 
+/** `for (let/const …; …)` 头声明名：循环作用域新绑定（var 归函数级）。 */
+function forHeaderDeclNames(stmt: ForStatement): Set<string> | undefined {
+  const init = stmt.init;
+  if (!init || init.type !== "VariableDeclaration" || init.kind === "var") return undefined;
+  const out = new Set<string>();
+  for (const d of init.declarations) collectPatternNames(d.id, out);
+  return out.size > 0 ? out : undefined;
+}
+
+/** 把循环头声明名推进声明链（test/update thunk 也处于循环头作用域内）。 */
+function withHeaderDeclScope(
+  opts: TranspileOptions,
+  headerNames: ReadonlySet<string> | undefined,
+): TranspileOptions {
+  if (headerNames === undefined || headerNames.size === 0 || opts.forkDeclScope === undefined) {
+    return opts;
+  }
+  return {
+    ...opts,
+    forkDeclScope: { names: headerNames, parent: opts.forkDeclScope },
+  };
+}
+
 function loopBodyOptsOf(
   body: Statement,
   opts: TranspileOptions,
   parentConsts: ReadonlySet<string> | undefined,
   bodyLocalDecls: Set<string>,
   headerAliasNames?: ReadonlySet<string> | readonly string[],
+  headerDeclNames?: ReadonlySet<string>,
 ): TranspileOptions {
   collectLoopBodyTopLevelDeclNames(body, bodyLocalDecls);
+  // 循环体是块作用域（体语句被摊平进回调）：体顶层声明与循环头 let/const
+  // 绑定（var 是函数级绑定，已由函数边界声明链覆盖，不得重复入本层）都
+  // 遮蔽外层同名绑定；声明链在此推进，fork 遮蔽判定按最近 owner 精确解析。
+  let loopDeclScope = opts.forkDeclScope;
+  if (
+    loopDeclScope !== undefined &&
+    (bodyLocalDecls.size > 0 || (headerDeclNames !== undefined && headerDeclNames.size > 0))
+  ) {
+    const names = new Set<string>(bodyLocalDecls);
+    if (headerDeclNames !== undefined) for (const n of headerDeclNames) names.add(n);
+    loopDeclScope = { names, parent: loopDeclScope };
+  }
   const bodyAliasGroups = filterAliasGroups(opts.aliasGroups, bodyLocalDecls);
   // NaN 守卫别名：循环头声明/写名遮蔽；体内任意写名也剔除（循环体每轮
   // 重进 ⇒ 被写的别名在后续轮次不再是原守卫值）。
@@ -233,6 +273,7 @@ function loopBodyOptsOf(
     : undefined;
   return {
     ...opts,
+    forkDeclScope: loopDeclScope,
     nanAliases: loopAliases,
     // 体语句被**摊平**进回调 ⇒ 体是本层作用域：本层函数声明才是「自有被调」
     // （其余同名函数表项都是继承的 —— 继承被调写到本层同名绑定时不可隔离）。
@@ -281,6 +322,7 @@ function forBodyPrep(
     constScope,
     bodyLocalDecls,
     loopHeaderAliasNames(stmt),
+    forHeaderDeclNames(stmt),
   );
   const bodyStmts =
     stmt.body.type === "BlockStatement"
@@ -400,8 +442,11 @@ function emitForStatementInner(
       opts.constNames ? copyConstScope(opts.constNames, fallbackShadow) : opts.constNames,
       headConsts,
     );
-    const fallbackOpts: TranspileOptions =
-      fallbackConsts === opts.constNames ? opts : { ...opts, constNames: fallbackConsts };
+    const fallbackScopeOpts = withHeaderDeclScope(
+      fallbackConsts === opts.constNames ? opts : { ...opts, constNames: fallbackConsts },
+      forHeaderDeclNames(stmt),
+    );
+    const fallbackOpts: TranspileOptions = fallbackScopeOpts;
     const forever = isConstantTrueTest(stmt.test);
     const testSrc = stmt.test ? emitTranspileExpression(stmt.test, fallbackOpts) : "$lit(true)";
     // 步进表达式只取副作用（写真实绑定）；状态线程是合成计数器。
@@ -448,7 +493,7 @@ function emitForStatementInner(
     const loopGuards = loopBodyGuardsOf(stmt.test, bodyLocalDecls, bodyWrites, undefined, undefinedIsIntrinsicOf(opts));
     const bodyNarrowed = narrowLoopBody(bodyStmts, loopGuards, depth + 1, names);
     const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
-    const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
+    const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
     const optsSrc = (() => {
       const extra = [
         opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
@@ -503,8 +548,10 @@ function emitForStatementInner(
         : opts.constNames,
     headConsts,
   );
-  const loopHeadOpts: TranspileOptions =
-    loopParentConsts === opts.constNames ? opts : { ...opts, constNames: loopParentConsts };
+  const loopHeadOpts = withHeaderDeclScope(
+    loopParentConsts === opts.constNames ? opts : { ...opts, constNames: loopParentConsts },
+    forHeaderDeclNames(stmt),
+  );
   const testSrc = stmt.test ? emitTranspileExpression(stmt.test, loopHeadOpts) : "$lit(true)";
   // for 步进：**只取副作用**，状态线程恒为循环变量自身（与 fallback 路径
   // 同口径——fallback 用合成计数器 `__n`，主路径用 `initName`）。
@@ -553,7 +600,7 @@ function emitForStatementInner(
   );
   const bodyNarrowed = narrowLoopBody(bodyStmts, loopGuards, depth + 1, names);
   const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
-  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
+  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
   // Bug 228：循环变量（状态线程形参 initName）在体里是**形参槽**——体对它的
   // 写在 continue 抛出信号时随信号丢失（$for 拿不到「体退出瞬间的值」）。
   // 原生：for (let i…) 每轮绑定独立，continue 前的 `i = 5` 写进本轮绑定
@@ -758,6 +805,10 @@ function emitForInStatementInner(
   // 循环体是**块作用域**（体 thunk 内）——体顶层词法声明在体内遮蔽外层
   // 绑定 ⇒ 别名组按体顶层声明过滤（体内 fork 不得把外层别名伙伴拉进绑定
   // 集）。pack/unpack 发射在**外层**作用域 ⇒ 用未过滤的组。
+  const headerDeclNames = new Set<string>();
+  if (stmt.left.type === "VariableDeclaration" && stmt.left.kind !== "var") {
+    for (const d of stmt.left.declarations) collectPatternNames(d.id, headerDeclNames);
+  }
   const bodyLocalDecls = new Set<string>();
   const bodyOpts = loopBodyOptsOf(
     stmt.body,
@@ -765,6 +816,7 @@ function emitForInStatementInner(
     loopConstNames,
     bodyLocalDecls,
     loopHeaderAliasNames(stmt),
+    headerDeclNames.size > 0 ? headerDeclNames : undefined,
   );
   const bodyStmts =
     stmt.body.type === "BlockStatement"
@@ -835,7 +887,7 @@ function emitForInStatementInner(
       ? tailOpts
         ? `, { ${tailOpts} }`
         : ""
-      : `, { pack: () => ${packSrcOf(names, opts)}, unpack: ${unpackSrcOf(names)}${tailOpts ? `, ${tailOpts}` : ""} }`;
+      : `, { pack: () => ${packSrcOf(names, opts)}, unpack: ${unpackSrcOf(names, opts)}${tailOpts ? `, ${tailOpts}` : ""} }`;
   return [
     ...recvPre,
     // Bug 201：`for await` 的挂起门——原生每轮一个 await；引擎既有建模
@@ -921,7 +973,7 @@ function emitWhileStatementInner(
     ].join("\n");
   }
   const packSrc = packSrcOf(names, opts);
-  const unpackSrc = unpackSrcOf(names);
+  const unpackSrc = unpackSrcOf(names, opts);
   return [
     `${pad}// while → $whileSeq (instrumented bindings: ${names.join(", ")})`,
     `${pad}$whileSeq(() => ${test}, () => {`,
@@ -975,7 +1027,7 @@ function emitDoWhileStatementInner(
   const loopGuards = loopBodyGuardsOf(stmt.test, bodyLocalDecls, bodyWrites, undefined, undefinedIsIntrinsicOf(opts));
   const innerBody = narrowLoopBody(bodyStmts, loopGuards, depth, names);
   const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
-  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names);
+  const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
   // 恒真测试（`do … while (true)`）与 while / for 同口径：首轮恒真，后续轮次
   // 也恒真 ⇒ 体里的抽象出口不该把体拖到具体硬上限（同 vacuousTest 契约）。
   const dwForever = isConstantTrueTest(stmt.test);

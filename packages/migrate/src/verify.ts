@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkConfig, findProjectConfig, isNudoTargetPath } from "@nudojs/service";
+import { checkConfig, findProjectConfig, isNudoTargetPathWithToolchain } from "@nudojs/service";
 import { DEFAULT_EXCLUDED_DIR_NAMES } from "./scan.ts";
 import {
   MIGRATE_DIAG,
@@ -40,7 +40,6 @@ import {
   displayPath,
   errorDiagnostic,
   isDeclarationPath,
-  isJsxPath,
   isSidecarPath,
   normalizeRealPathSafe,
   resolveFromCwd,
@@ -1108,7 +1107,7 @@ export function runVerificationTargets(
         `L2 entry may-throw diagnostics appeared after stripping annotations: ${l2.current} under strict config${deltaText}.`,
         {
           suggestion:
-            "config was not changed. Preview with `nudo check --profile adoption`, or write the adoption baseline with `nudo init` (L2 entry may-throw becomes warning; L1 stays error), or add contracts/cases.",
+            "config was not changed. Preview with `nudo check --profile near-strict` (unconstrained entries warn; contracted entries stay error) or `--profile adoption` (all L2 entry may-throw becomes warning), or write the near-strict baseline with `nudo init`; L1 stays error. Or add contracts/cases.",
         },
       ),
     );
@@ -1191,8 +1190,8 @@ function collectVerifyDirectory(
       continue;
     }
     if (!isRegular) continue;
-    if (isSidecarPath(full) || isDeclarationPath(full) || isJsxPath(full)) continue;
-    if (!isNudoTargetPath(full)) continue;
+    if (isSidecarPath(full) || isDeclarationPath(full)) continue;
+    if (!isNudoTargetPathWithToolchain(full)) continue;
     const abs = resolve(full);
     if (!out.has(abs)) {
       out.set(abs, abs);
@@ -1223,7 +1222,7 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
               : `Cannot access ${shown}: ${st.error}`,
         suggestion:
           st.code === MIGRATE_DIAG.pathNotTarget
-            ? "pass a .js/.mjs/.cjs/.ts/.mts/.cts file or a directory containing them"
+            ? "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file backed by a supported project toolchain (Babel / Vite / esbuild / tsup / SWC), or a directory containing them"
             : "check the path and filesystem permissions, then retry.",
       });
       continue;
@@ -1246,18 +1245,20 @@ function resolveVerifyTargets(paths: readonly string[], cwd: string): ResolveVer
             code: MIGRATE_DIAG.pathEmptyDir,
             path: shown,
             message: `No analysis targets found under ${shown}`,
-            suggestion: "pass a directory containing .js/.mjs/.cjs/.ts/.mts/.cts analysis targets.",
+            suggestion:
+              "pass a directory containing .js/.mjs/.cjs/.ts/.mts/.cts (or toolchain-backed .tsx/.jsx) analysis targets.",
           });
         }
       }
       continue;
     }
-    if (isSidecarPath(resolved) || isDeclarationPath(resolved) || isJsxPath(resolved) || !isNudoTargetPath(resolved)) {
+    if (isSidecarPath(resolved) || isDeclarationPath(resolved) || !isNudoTargetPathWithToolchain(resolved)) {
       pathErrors.push({
         code: MIGRATE_DIAG.pathNotTarget,
         path: shown,
-        message: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, not sidecar/decl/JSX): ${shown}`,
-        suggestion: "pass a .js/.mjs/.cjs/.ts/.mts/.cts file or a directory containing them.",
+        message: `Not an analysis target (need .js/.mjs/.cjs/.ts/.mts/.cts, or .tsx/.jsx with a supported project toolchain; not sidecar/decl): ${shown}`,
+        suggestion:
+          "pass a .js/.mjs/.cjs/.ts/.mts/.cts file, or a .tsx/.jsx file with a supported project toolchain, or a directory containing them.",
       });
       continue;
     }

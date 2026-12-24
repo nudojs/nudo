@@ -7,7 +7,14 @@
  *   - analyzer-orchestrate-uncached.ts  analyzeFileUncached / UncachedInner
  */
 import { dirname } from "node:path";
-import { DIAG, getEvalFallbackStats, runWithCollectorScope } from "@nudojs/core/internal";
+import {
+  DIAG,
+  beginDepFingerprintEpoch,
+  endDepFingerprintEpoch,
+  getEvalFallbackStats,
+  runWithCollectorScope,
+  runWithCollectorScopeSync,
+} from "@nudojs/core/internal";
 import { collectEvalGateFailures } from "./check-issues.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
 import { noteEnvPathDeps } from "./env-path-deps.ts";
@@ -20,12 +27,14 @@ import {
   yieldAnalysisMacrotask,
 } from "./analysis-memory-budget.ts";
 import { analysisFileCacheKey, cloneAnalysisResult } from "./analyzer-cache.ts";
+import type { ComposedEvalModules } from "./eval-run.ts";
 import type {
   AlsoSynthesizeCases,
   AnalysisResult,
   AnalyzeLoadModule,
   Diagnostic,
   DirectiveCaseMode,
+  PreparedCheckAnalysis,
 } from "./analyzer-types.ts";
 import type { CallRecord } from "./evaluator/call-record.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
@@ -68,6 +77,20 @@ async function preloadAnalysisEnvs(filePath: string, source: string): Promise<vo
 }
 
 /**
+ * 分析窗口内的依赖指纹复用：同一轮 `analysisFileCacheKey` / `computeFnDepSegment` /
+ * 调用点扫描共享同一 (入口, loader, 稳定源码) 指纹，避免一次分析重复跑 BFS。
+ * 同步窗口内有效；嵌套调用由 core 的 epoch 栈恢复外层。
+ */
+function withDepFingerprintEpoch<T>(run: () => T): T {
+  beginDepFingerprintEpoch();
+  try {
+    return run();
+  } finally {
+    endDepFingerprintEpoch();
+  }
+}
+
+/**
  * 根分析边界标记：异步入口自己做过边界检查后，同步窗口内嵌套调用的同步入口
  * （analyzeFile / analyzeFileWithEvalFailures）不再重复检查。只在本同步窗口内
  * 为真——置位与复位之间没有 await，不会被交错的其它分析看到。
@@ -102,6 +125,12 @@ export async function analyzeFileAsync(
   caseMode: DirectiveCaseMode = "all",
   /** --both-paths：带 @nudo:case 的函数同轮也走合成路径（nudo test 教学对比面） */
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  /**
+   * Optional precomposed eval graph from the caller (e.g. CLI check builds the
+   * injection graph first). Only consumed when it matches the same inputs and
+   * no @nudo:mock seeds need to be merged into the graph.
+   */
+  precomposed?: ComposedEvalModules,
 ): Promise<AnalysisResult> {
   // collector 作用域须在 await preloadPathEnvs 之前打开：预载触发的诊断/collector
   // 落进本次分析的 store，不与 await 窗口交错的其它分析串台（幂等：嵌套复用）。
@@ -123,7 +152,68 @@ export async function analyzeFileAsync(
         loadModule,
         caseMode,
         alsoSynthesizeCases,
+        precomposed,
       ),
+    );
+  });
+}
+
+/**
+ * Diagnostics-only analysis entry for `nudo check`: same env preload,
+ * collector scope, dep-fingerprint epoch and internal-fallback accounting as
+ * {@link analyzeFileAsync}, but skips the per-function case/entry synthesis
+ * (which checkSource performs itself) and bypasses the shared in-memory
+ * analysis cache. CLI disk cache + checkSource handle file/function reuse.
+ */
+export async function analyzeFileCheckDiagnosticsAsync(
+  filePath: string,
+  source: string,
+  externalCallRecords?: CallRecord[],
+  loadModule?: AnalyzeLoadModule,
+  precomposed?: ComposedEvalModules,
+  prepared?: PreparedCheckAnalysis,
+): Promise<AnalysisResult> {
+  return runWithCollectorScope(async () => {
+    if (isAnalysisMemoryBudgetArmed()) await yieldAnalysisMacrotask();
+    enforceSharedWriteBoundary();
+    releaseAnalysisCachesUnderMemoryPressure();
+    if (prepared?.envPreloaded === true) {
+      // The CLI check host already awaited the same project/file preload; keep
+      // the watch reverse-edge registration without re-parsing env directives.
+      noteEnvPathDeps(filePath, source);
+    } else {
+      await preloadAnalysisEnvs(filePath, source);
+    }
+    return asNestedRootAnalysis(() =>
+      withDepFingerprintEpoch(() => {
+        const internalBefore = getEvalFallbackStats().internal;
+        let result = analyzeFileUncached(
+          filePath,
+          source,
+          undefined,
+          externalCallRecords,
+          loadModule,
+          "none",
+          undefined,
+          precomposed,
+          true,
+          prepared,
+        );
+        const internalFallbacks = Math.max(
+          0,
+          getEvalFallbackStats().internal - internalBefore,
+        );
+        if (internalFallbacks > 0) {
+          result = {
+            ...result,
+            diagnostics: [
+              ...result.diagnostics,
+              internalEvalFailureDiagnostic(filePath, internalFallbacks),
+            ],
+          };
+        }
+        return result;
+      }),
     );
   });
 }
@@ -188,12 +278,15 @@ export function analyzeFile(
   caseMode: DirectiveCaseMode = "all",
   /** --both-paths：带 @nudo:case 的函数同轮也走合成路径（nudo test 教学对比面） */
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  /** Optional precomposed eval graph shared by the caller (see analyzeFileAsync). */
+  precomposed?: ComposedEvalModules,
 ): AnalysisResult {
   // collector 作用域（幂等）：分析的 collector 安装点在此内层——同步入口同样
   // 先开作用域；嵌套（checkSource / analyzeFileAsync 外层）零开销复用。
-  return runWithCollectorScope(() => {
-    // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
-    enforceSharedWriteBoundary();
+  return runWithCollectorScopeSync(() =>
+    withDepFingerprintEpoch(() => {
+      // 共享写边界必须先于任何会话缓存读（analysis-file / eval / abs-module / harvest）
+      enforceSharedWriteBoundary();
     // 内存预算边界（由异步入口带进来的嵌套调用已在预载前检查过）
     if (!nestedRootAnalysis) releaseAnalysisCachesUnderMemoryPressure();
     const projectConfig = findProjectConfig(dirname(filePath));
@@ -238,6 +331,7 @@ export function analyzeFile(
       loadModule,
       caseMode,
       alsoSynthesizeCases,
+      precomposed,
     );
     // 引擎内部回落 = 该模块求值失败 ⇒ 闸门无法裁决（CLI 面 exit 1）。
     // 不追加 ⇒ 不经过 CLI 包装层的消费方（LSP / agent / 插件）零诊断
@@ -259,7 +353,8 @@ export function analyzeFile(
       analysisCacheSet(k.filePath, k.source, k.auxKey, result);
     }
     return cloneAnalysisResult(result);
-  });
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -317,19 +412,23 @@ export function analyzeFileWithEvalFailures(
   alsoSynthesizeCases?: AlsoSynthesizeCases,
 ): { analysis: AnalysisResult; evalFailures: FileEvalFailure[] } {
   if (!nestedRootAnalysis) releaseAnalysisCachesUnderMemoryPressure();
-  const { value: analysis, evalFailures } = collectEvalGateFailures(() =>
-    analyzeFileUncached(
-      filePath,
-      source,
-      activeCases,
-      externalCallRecords,
-      loadModule,
-      caseMode,
-      alsoSynthesizeCases,
+  const { value: analysis, evalFailures } = withDepFingerprintEpoch(() =>
+    collectEvalGateFailures(() =>
+      analyzeFileUncached(
+        filePath,
+        source,
+        activeCases,
+        externalCallRecords,
+        loadModule,
+        caseMode,
+        alsoSynthesizeCases,
+      ),
     ),
   );
   return {
-    analysis,
+    // fn 分析缓存与本轮结果共享 FunctionAnalysis 对象（省一份大文件峰值
+    // 深拷贝）；观测面不经 analyzeFile 的克隆返回 ⇒ 此处克隆隔离调用方改写。
+    analysis: cloneAnalysisResult(analysis),
     evalFailures: evalFailures.map((f) => ({
       file: filePath,
       reason: f.reason,

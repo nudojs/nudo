@@ -10,6 +10,7 @@
 import { createEnvironment, noteEvalFallback, namespaceAbsOf, type Abs, type AbsModuleExports } from "@nudojs/core";
 import { createScopedSlot, registerCollectorScopeParticipant } from "@nudojs/core/internal";
 import { loadEnvs } from "./evaluator/evaluator-api.ts";
+import { inheritModuleDependencyResolver } from "./module-dependency-resolver.ts";
 
 /** @nudo:env → Abs 全局表（env 模块 Abs 原生） */
 export function collectEnvGlobals(envNames: string[]): Record<string, Abs> {
@@ -236,5 +237,7 @@ export function mergeHarvestUnderEnv(
     // defaultSrc 带上（env 侧 default 优先），此处只补标记。
     if (envExports.interopDefault) out[mod].interopDefault = true;
   }
+  inheritModuleDependencyResolver(envModules, out);
+  inheritModuleDependencyResolver(harvestModules, out);
   return out;
 }

@@ -31,23 +31,28 @@ import type { Pred } from "../pred.ts";
 import { predToString } from "../pred.ts";
 import type { Term } from "../term.ts";
 import { litKeyString, termEquals, termToString } from "../term.ts";
-import { parseSource } from "../parse-source.ts";
+import { parseSource, parseSourceLenient } from "../parse-source.ts";
 import { hashSource } from "../key/hash-source.ts";
+import { getSourceRecord } from "../key/source-record.ts";
 import { identBoundaryRegex } from "../format/code-text.ts";
 import { contractKeyTextOf } from "../format/codegen-escape.ts";
 import { WELL_KNOWN_SYMBOLS, memberKeyNameOf } from "../scan/member-keys.ts";
-import { buildSemanticIndex } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex } from "../scan/semantic-index.ts";
+import { filenameFactVariant } from "../scan/file-facts.ts";
 import { isNodeModulesPath, resolveDepPath, resolveSidecarBase, sidecarPathOf } from "./sidecar-path.ts";
 // 诊断 side-channel 共享原语（与 refine 通道同一实现，leaf 无环）
 import { createScopedDiagChannel } from "../diagnostics/diag-channel.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   createScopedSlot,
+  isSyncCollectorScopeActive,
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
 import {
   type NudoConstraint,
   type NudoField,
+  type NudoFnConstraint,
+  type NudoKlassConstraint,
   isNudoConstraint,
   asNestedConstraint,
   fnConstraintToEntryReqs,
@@ -56,8 +61,18 @@ import {
   andC,
   isIntFlag,
   collectBinders,
-  collectUnboundRefs,
+  analyzeConstraintBinders,
+  klassInstanceBrandConstraint,
+  klassMemberConstraintOf,
+  klassThisBinders,
+  brand,
+  any as anyC,
 } from "../constraint.ts";
+import {
+  classMethodIsStatic,
+  classMethodNameOf,
+} from "../generalize/class-members.ts";
+import { fastSidecarExportNames } from "./sidecar-fast.ts";
 import {
   execNudoModule,
   NudoSidecarError,
@@ -125,8 +140,8 @@ export function takeContractDiagsSince(since: number): ContractDiag[] {
   return out;
 }
 
-/** Internal capture hook for contract/session.ts: observes emitted diags without stealing/reordering. */
-const contractDiagCapture = new AsyncLocalStorage<ContractDiag[] | undefined>();
+/** Synchronous capture stack (contract resolution is synchronous; no ALS frame per resolve). */
+let contractDiagCaptureStack: ContractDiag[][] | undefined;
 /** Diags drained from the channel; cached session entries can replay them if a later hit needs them. */
 const consumedContractDiags = new WeakSet<ContractDiag>();
 
@@ -134,8 +149,14 @@ export function captureContractDiags<T>(
   body: () => T,
 ): { value: T; diags: ContractDiag[] } {
   const diags: ContractDiag[] = [];
-  const value = contractDiagCapture.run(diags, body);
-  return { value, diags };
+  const stack = (contractDiagCaptureStack ??= []);
+  stack.push(diags);
+  try {
+    const value = body();
+    return { value, diags };
+  } finally {
+    stack.pop();
+  }
 }
 
 /** @internal contract/session.ts: was this cached diagnostic already drained? */
@@ -150,7 +171,7 @@ export function replayContractDiag(d: ContractDiag): void {
 }
 
 function collectDiag(d: ContractDiag): void {
-  contractDiagCapture.getStore()?.push(d);
+  contractDiagCaptureStack?.[contractDiagCaptureStack.length - 1]?.push(d);
   consumedContractDiags.delete(d);
   contractDiagChannel.emit(d);
 }
@@ -175,6 +196,73 @@ import { extractNudoImportRecords } from "../directive-scan.ts";
 // effectiveContract
 // ---------------------------------------------------------------------------
 
+/** 依赖包契约解析结果（host 受限运行时求值，core 只消费绑定）。 */
+export type PackageContractLookup =
+  | { kind: "none" }
+  | {
+      kind: "found";
+      /** manifest 声明的契约文件路径（诊断锚 + 源码链接） */
+      path: string;
+      /** 受限运行时求值得到的契约模块导出表（名字 → builder/约束） */
+      exports: Record<string, unknown>;
+      /** 包版本 + 契约闭包内容指纹（进 generalize memo 键） */
+      fingerprint: string;
+      generated?: boolean;
+    }
+  | {
+      kind: "error";
+      code?: string;
+      message: string;
+      path?: string;
+      fingerprint?: string;
+    };
+
+/**
+ * 依赖包契约解析器（host 提供，通常挂在 loadModule 函数的
+ * `packageContract` 属性上，随 guard 包装透传）。只对 node_modules 依赖路径
+ * 生效；源码侧车仍走既有可信本地路径。
+ */
+export type PackageContractResolver = {
+  (fromFile: string, fnName: string): PackageContractLookup;
+  fingerprint?(fromFile: string): string | undefined;
+  fingerprintForSpec?(spec: string, fromFile: string): string | undefined;
+  contentsForSpec?(
+    spec: string,
+    fromFile: string,
+  ): Array<{ path: string; content: string }> | undefined;
+};
+
+type LoaderWithPackageContract = {
+  packageContract?: PackageContractResolver;
+};
+
+/** 从 opts.loadModule 上读取 host 注入的包契约解析器（guard 包装需透传属性）。 */
+export function packageContractResolverOf(
+  opts: EffectiveContractOpts,
+): PackageContractResolver | undefined {
+  if (opts.packageContract !== undefined) return opts.packageContract;
+  const load = opts.loadModule as (LoaderWithPackageContract & ((...a: never[]) => unknown)) | undefined;
+  return load?.packageContract;
+}
+
+/**
+ * 依赖包契约内容指纹：仅 node_modules 依赖路径参与。resolver.fingerprint 缺省
+ * 时回退固定哨兵（仍触发契约解析，但调用方需知无法细粒度失效）。
+ */
+export function packageContractFingerprintOf(
+  opts: EffectiveContractOpts,
+): string | undefined {
+  const fromFile = opts.fromFile;
+  if (!fromFile || !isNodeModulesPath(fromFile)) return undefined;
+  const resolver = packageContractResolverOf(opts);
+  if (!resolver) return undefined;
+  try {
+    return resolver.fingerprint?.(fromFile) ?? "present";
+  } catch {
+    return "error";
+  }
+}
+
 export type EffectiveContractOpts = RefineResolveOpts & {
   /** false（或谓词返回 false）→ 不 ambient 加载侧车；默认 true */
   autoBind?: boolean | ((sidecarPath: string) => boolean);
@@ -183,6 +271,8 @@ export type EffectiveContractOpts = RefineResolveOpts & {
    * 树内侧车；树外 → 不加载。undefined = 不限（测试/脚本；node_modules 仍拦）。
    */
   projectDir?: string;
+  /** 显式覆盖依赖包契约解析器（缺省读取 loadModule.packageContract）。 */
+  packageContract?: PackageContractResolver;
 };
 
 /**
@@ -240,22 +330,51 @@ export type EffectiveContract = {
    */
   binders?: Record<string, NudoConstraint>;
   /**
+   * 侧车 `overloads(fn(...), fn(...))` 的声明序 arm（canonical params/returns
+   * 仍是并集外延面；overloads 只供派发 / dts 重载签名投影）。
+   */
+  overloads?: NudoFnConstraint[];
+  /**
    * 侧车逃生标记（`{ skip: true }` / `{ opaque: true }` 独立导出，或
    * `fn(..., { skip: true })` 第三参）：本条目不执法形参 / 返回义务，宿主在
    * 转译期直接 stub 该声明；`returns`（若有）是声明的返回位。
    */
   escape?: SidecarEscapeMarker;
+  /**
+   * P2 依赖包契约：形参按契约声明顺序位置映射到被调实现形参（包公共 API
+   * 参数名可与实现 minified 名不同）。本地侧车保持按名匹配 + mismatch 诊断。
+   */
+  positionalParams?: boolean;
+  /**
+   * P2.4 export-root deprecation marker (`fn(...).deprecated(reason?)`).
+   * Descriptive metadata only: does not alter check obligations; propagated to
+   * `.d.ts` `@deprecated` JSDoc and contract surfaces.
+   */
+  deprecation?: { readonly reason?: string };
+  /**
+   * P2.13: class value contract (`klass(name, instance, ctor?, statics?)`).
+   * When present, `params` are the constructor parameters and `returns` is
+   * intentionally absent (a class constructor is not a normal return-value
+   * contract; `new` results are `brand(name, instance)` from `ctorSig`).
+   */
+  klass?: NudoKlassConstraint;
 };
 
 /**
  * 侧车逃生标记：`skip` 只跳过函数体（保留调用与形参义务），`opaque` 把整条
  * 声明替换为声明值（纯替换，不求值原语句）。`returns` 可选——缺省时 skip
- * 发布 any、opaque 发布 unknown。
+ * 发布 any、opaque 发布 unknown。`deprecation`（P2.7）来自独立标记的
+ * `deprecated: true | reason`；`effectiveContract` 将其提升为
+ * `EffectiveContract.deprecation`，escape 本体保持无重复字段。
  */
 export type SidecarEscapeMarker = {
   kind: "skip" | "opaque";
   returns?: NudoConstraint;
+  /** P2.7 export-root deprecation metadata (`deprecated: true | reason`). */
+  deprecation?: { readonly reason?: string };
 };
+
+const ESCAPE_DEPRECATION_REASON_MAX_CHARS = 512;
 
 /** 路径是否落在 projectDir 内（含根本身）；分隔符归一后前缀比较 */
 function isUnderProjectRoot(sidecarPath: string, projectDir: string): boolean {
@@ -291,7 +410,7 @@ export function sidecarAutoBindAllowed(
 function markerExportLineOf(src: string, name: string): number | undefined {
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(src, { errorRecovery: true });
+    ast = parseSourceLenient(src);
   } catch {
     return undefined;
   }
@@ -340,8 +459,10 @@ type SidecarBinding =
   | {
       ok: true;
       sidecarPath: string;
-      /** fn() 形态约束（Phase 1 唯一消费形态；非 fn 形态已收集诊断） */
-      constraint?: NudoConstraint & { fn: NonNullable<NudoConstraint["fn"]> };
+      /** fn()/klass() contract constraint (all other forms fail closed with diagnostics). */
+      constraint?: NudoConstraint;
+      /** Class-instance This / other class-scope binders extracted from a klass() contract. */
+      binders?: Record<string, NudoConstraint>;
       /** 独立标记导出 / fn opts 携带的逃生标记 */
       escape?: SidecarEscapeMarker;
       generated: boolean;
@@ -350,11 +471,14 @@ type SidecarBinding =
       /** 绑定声明行（1-based；契约原文链接 `#L<n>` 跳转目标；
        *  未登记 → 缺席，链接只到文件） */
       sidecarLine?: number;
+      /** P2 依赖包契约：参数按声明顺序映射（见 EffectiveContract.positionalParams） */
+      positionalParams?: boolean;
     }
   | { ok: false };
 
 /** 本地声明名是否以 default 形态导出（C4.4：`export { x as default }` / `export default function x`） */
 function isDefaultExportLocal(source: string, localName: string): boolean {
+  if (!source.includes("default")) return false;
   // JS 标识符含 `$`：`\b` 把 `$` 当非词，`export { $fn as default }` 会漏。
   // 边界统一走 identBoundaryRegex（`Store.get` 的 `.` 由 escapeRegExp 处理）。
   const name = identBoundaryRegex(localName);
@@ -366,23 +490,48 @@ function isDefaultExportLocal(source: string, localName: string): boolean {
     `export\\s+default\\s+(?:async\\s+)?function\\s+${name}`,
     "m",
   );
+  const reDefaultClass = new RegExp(
+    `export\\s+default\\s+(?:abstract\\s+)?class\\s+${name}`,
+    "m",
+  );
   const reDefaultId = new RegExp(
     `export\\s+default\\s+${name}`,
     "m",
   );
-  return reList.test(source) || reDefaultFn.test(source) || reDefaultId.test(source);
+  return reList.test(source) || reDefaultFn.test(source) || reDefaultClass.test(source) || reDefaultId.test(source);
 }
 
 /**
  * 侧车源码可能绑定的导出名（解析导出名，不执行）。
  * 解析失败 → undefined（调用方回落到尝试 exec，让加载诊断照常浮出）。
  */
+const sidecarExportNamesMemo = new Map<string, Set<string> | undefined>();
+const MAX_SIDECAR_EXPORT_NAMES_MEMO = 256;
+
 function sidecarExportNames(sidecarSrc: string): Set<string> | undefined {
-  try {
-    return localNamedExports(sidecarSrc);
-  } catch {
-    return undefined;
+  if (sidecarExportNamesMemo.has(sidecarSrc)) {
+    const hit = sidecarExportNamesMemo.get(sidecarSrc);
+    sidecarExportNamesMemo.delete(sidecarSrc);
+    sidecarExportNamesMemo.set(sidecarSrc, hit);
+    return hit;
   }
+  let names: Set<string> | undefined;
+  const fastNames = fastSidecarExportNames(sidecarSrc);
+  if (fastNames !== undefined) {
+    names = new Set(fastNames);
+  } else {
+    try {
+      names = localNamedExports(sidecarSrc);
+    } catch {
+      names = undefined;
+    }
+  }
+  if (sidecarExportNamesMemo.size >= MAX_SIDECAR_EXPORT_NAMES_MEMO) {
+    const oldest = sidecarExportNamesMemo.keys().next().value;
+    if (oldest !== undefined) sidecarExportNamesMemo.delete(oldest);
+  }
+  sidecarExportNamesMemo.set(sidecarSrc, names);
+  return names;
 }
 
 /**
@@ -395,13 +544,14 @@ function sidecarMayBind(
   sidecarNames: Set<string> | undefined,
   fnName: string,
   source: string,
+  sourceFilename?: string,
 ): boolean {
   if (!sidecarNames) return true; // 未知导出面：保守尝试
   if (sidecarNames.size === 0) return true; // 解析空表：可能是坏源，让 exec 报
   if (sidecarNames.has(fnName)) return true;
   // DESIGN-003：`export { _c as class }` 的函数身份是本地名 _c，侧车身份是
   // 导出名 class（绑定名可能是别名 _nudo_1）——本地名查询按导出名桥接
-  const aliasExport = exportedNameOfLocal(source, fnName);
+  const aliasExport = exportedNameOfLocal(source, fnName, sourceFilename);
   if (aliasExport !== undefined && sidecarNames.has(aliasExport)) return true;
   if (sidecarNames.has("default") && isDefaultExportLocal(source, fnName)) return true;
   if (fnName.includes(".")) {
@@ -410,6 +560,9 @@ function sidecarMayBind(
       if (sidecarNames.has(`${cls}_${method}`)) return true;
       if (sidecarNames.has(cls)) return true;
       if (sidecarNames.has(method)) return true;
+      if (sidecarNames.has("default") && (cls === "default" || isDefaultExportLocal(source, cls))) {
+        return true;
+      }
     }
   }
   return false;
@@ -439,20 +592,33 @@ function noteSidecarLoadFailure(sidecarPath: string, reason: string): boolean {
  * 轮内文件不变 ⇒ 同一轮的探测结果恒等；作用域外（一次性脚本 / 直接 API
  * 调用）没有失效时机 ⇒ 不记忆。
  */
-const sidecarBaseMemo = new AsyncLocalStorage<
-  WeakMap<
-    (spec: string, fromFile: string) => string | undefined,
-    Map<string, { src: string; base: string }>
-  >
->();
-registerCollectorScopeParticipant((body) => sidecarBaseMemo.run(new WeakMap(), body));
+type SidecarBaseMemo = WeakMap<
+  (spec: string, fromFile: string) => string | undefined,
+  Map<string, { src: string; base: string }>
+>;
+const sidecarBaseMemo = new AsyncLocalStorage<SidecarBaseMemo>();
+const sidecarBaseMemoSyncStack: SidecarBaseMemo[] = [];
+registerCollectorScopeParticipant((body) => {
+  const fresh: SidecarBaseMemo = new WeakMap();
+  if (isSyncCollectorScopeActive()) {
+    sidecarBaseMemoSyncStack.push(fresh);
+    try {
+      return body();
+    } finally {
+      sidecarBaseMemoSyncStack.pop();
+    }
+  }
+  return sidecarBaseMemo.run(fresh, body);
+});
 
 function sidecarBaseOf(
   fromFile: string,
   source: string,
   loadModule: (spec: string, fromFile: string) => string | undefined,
 ): string {
-  const byLoader = sidecarBaseMemo.getStore();
+  const byLoader =
+    sidecarBaseMemoSyncStack[sidecarBaseMemoSyncStack.length - 1] ??
+    sidecarBaseMemo.getStore();
   if (!byLoader) return resolveSidecarBase(fromFile, source, loadModule);
   let byFile = byLoader.get(loadModule);
   if (!byFile) {
@@ -521,11 +687,11 @@ function claimSidecarCycle(message: string): boolean {
  * - `@nudo:import` 从**同一个侧车**引用的名字（模板/契约库导出不是孤儿）
  * 含 "*" ⇒ 整个侧车导出面被 namespace import 认领（无孤儿可言）。
  */
-function sourceClaimedSidecarNames(source: string): Set<string> {
+function sourceClaimedSidecarNames(source: string, filename?: string): Set<string> {
   const claimed = new Set<string>();
-  for (const name of localNamedExports(source)) {
+  for (const name of localNamedExports(source, filename)) {
     claimed.add(name);
-    const aliasExport = exportedNameOfLocal(source, name);
+    const aliasExport = exportedNameOfLocal(source, name, filename);
     if (aliasExport !== undefined) claimed.add(aliasExport);
     if (isDefaultExportLocal(source, name)) claimed.add("default");
     if (name.includes(".")) {
@@ -603,6 +769,10 @@ type SourceMemberFact = { readonly owner: string; readonly kind: SourceMemberKin
 type SourceContractFacts = {
   readonly exports: Set<string>;
   readonly entries: Set<string>;
+  /** 进入口表且是对象字面量 getter 的裸成员名（袋绑定只对它放开）。 */
+  readonly entryObjectGetters: Set<string>;
+  /** 导出对象字面量的 owner 名（区分 `api.x` 袋 / 扁平裸键 `x`）。 */
+  readonly objectOwners: Set<string>;
   readonly aliasOfEntry: Map<string, string>;
   readonly membersByOwner: Map<string, Map<string, SourceMemberKind>>;
   readonly memberByName: Map<string, SourceMemberFact>;
@@ -648,8 +818,13 @@ function contractIdentifierName(v: unknown): string | undefined {
   return undefined;
 }
 
-function objectMemberKindsOf(node: ContractAstNode): Map<string, SourceMemberKind> {
-  const out = new Map<string, SourceMemberKind>();
+function objectMemberKindsOf(node: ContractAstNode): {
+  members: Map<string, SourceMemberKind>;
+  setterOnly: Set<string>;
+} {
+  const members = new Map<string, SourceMemberKind>();
+  const getters = new Set<string>();
+  const setters = new Set<string>();
   const props = Array.isArray(node.properties) ? node.properties : [];
   for (const raw of props) {
     const prop = contractAstNodeOf(raw);
@@ -657,20 +832,31 @@ function objectMemberKindsOf(node: ContractAstNode): Map<string, SourceMemberKin
     if (prop.type === "SpreadElement" || prop.type === "SpreadProperty") continue;
     const key = memberKeyNameOf(prop);
     if (key === undefined) continue;
-    let kind: SourceMemberKind;
-    if (prop.kind === "get") kind = "get";
-    else if (prop.kind === "set") kind = "set";
-    else if (prop.type === "ObjectMethod") kind = "method";
-    else {
-      const value = contractAstNodeOf(prop.value);
-      kind =
-        value?.type === "ArrowFunctionExpression" || value?.type === "FunctionExpression"
-          ? "method"
-          : "value";
+    if (prop.kind === "get") {
+      members.set(key, "get");
+      getters.add(key);
+      setters.delete(key);
+    } else if (prop.kind === "set") {
+      setters.add(key);
+      // get / set 成对时读值为 getter（与语义索引 / 类访问器同口径）
+      if (members.get(key) !== "get") members.set(key, "set");
+    } else {
+      let kind: SourceMemberKind;
+      if (prop.type === "ObjectMethod") kind = "method";
+      else {
+        const value = contractAstNodeOf(prop.value);
+        kind =
+          value?.type === "ArrowFunctionExpression" || value?.type === "FunctionExpression"
+            ? "method"
+            : "value";
+      }
+      members.set(key, kind);
+      getters.delete(key);
+      setters.delete(key);
     }
-    out.set(key, kind);
   }
-  return out;
+  const setterOnly = new Set([...setters].filter((k) => !getters.has(k)));
+  return { members, setterOnly };
 }
 
 function classMemberKindsOf(node: ContractAstNode): {
@@ -715,14 +901,49 @@ function classMemberKindsOf(node: ContractAstNode): {
   return { members, setterOnly };
 }
 
-function sourceContractFactsOf(source: string): SourceContractFacts {
+const SOURCE_CONTRACT_FACTS_FACT_PREFIX = "contract:sourceFacts:v1";
+
+function sourceContractFactsBytes(facts: SourceContractFacts): number {
+  let bytes = 256;
+  for (const s of [
+    facts.exports,
+    facts.entries,
+    facts.entryObjectGetters,
+    facts.objectOwners,
+  ]) {
+    for (const n of s) bytes += n.length * 2 + 24;
+  }
+  for (const [k, v] of facts.aliasOfEntry) bytes += (k.length + v.length) * 2 + 32;
+  for (const [owner, members] of facts.membersByOwner) {
+    bytes += owner.length * 2 + 32;
+    for (const m of members.keys()) bytes += m.length * 2 + 24;
+  }
+  for (const key of facts.memberByName.keys()) bytes += key.length * 2 + 32;
+  for (const [owner, members] of facts.setterOnlyByOwner) {
+    bytes += owner.length * 2 + 32;
+    for (const m of members) bytes += m.length * 2 + 24;
+  }
+  return bytes;
+}
+
+function sourceContractFactsOf(source: string, filename?: string): SourceContractFacts {
+  return getSourceRecord(source).getFact(
+    `${SOURCE_CONTRACT_FACTS_FACT_PREFIX}:${filenameFactVariant(filename)}`,
+    () => computeSourceContractFacts(source, filename),
+    { sizeBytes: sourceContractFactsBytes },
+  );
+}
+
+function computeSourceContractFacts(source: string, filename?: string): SourceContractFacts {
   let exportsSet: Set<string>;
   try {
-    exportsSet = localNamedExports(source);
+    exportsSet = localNamedExports(source, filename);
   } catch {
     exportsSet = new Set();
   }
   const entries = new Set<string>();
+  const entryObjectGetters = new Set<string>();
+  const objectOwners = new Set<string>();
   const aliasOfEntry = new Map<string, string>();
   const membersByOwner = new Map<string, Map<string, SourceMemberKind>>();
   const memberByName = new Map<string, SourceMemberFact>();
@@ -731,7 +952,9 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
     owner: string,
     members: Map<string, SourceMemberKind>,
     setterOnly?: Set<string>,
+    isObject = false,
   ): void => {
+    if (isObject) objectOwners.add(owner);
     const existing = membersByOwner.get(owner);
     if (existing === undefined) membersByOwner.set(owner, members);
     else if (existing !== members) {
@@ -746,25 +969,43 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
 
   let ast: ReturnType<typeof parseSource> | undefined;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     ast = undefined;
   }
   if (ast) {
     try {
-      const idx = buildSemanticIndex(ast);
+      const idx = buildEntryExportIndex(ast);
       for (const name of idx.entries) entries.add(name);
+      for (const e of idx.entryInfos) {
+        if (
+          e.form !== "object-member" &&
+          e.form !== "object-member-indirect" &&
+          e.form !== "object-member-collision"
+        ) {
+          continue;
+        }
+        const node = e.node as { type?: string; kind?: string };
+        if (node.type === "ObjectMethod" && node.kind === "get") entryObjectGetters.add(e.name);
+      }
       for (const spec of idx.exportSpecifiers) {
         if (spec.local !== spec.exportedName) aliasOfEntry.set(spec.local, spec.exportedName);
       }
       const body = ((ast as unknown as { program?: { body?: unknown[] } }).program?.body ??
         []) as unknown[];
-      const localObjectMembers = new Map<string, Map<string, SourceMemberKind>>();
+      const localObjectMembers = new Map<
+        string,
+        { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
+      >();
       const localClassMembers = new Map<
         string,
         { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
       >();
-      let defaultObjectMembers: Map<string, SourceMemberKind> | undefined;
+      let defaultObjectMembers:
+        | { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
+        | undefined;
       let defaultClassMembers:
         | { members: Map<string, SourceMemberKind>; setterOnly: Set<string> }
         | undefined;
@@ -821,7 +1062,7 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
               const id = contractIdentifierName(d?.id);
               if (id === undefined) continue;
               const obj = localObjectMembers.get(id);
-              if (obj !== undefined) registerOwner(id, obj);
+              if (obj !== undefined) registerOwner(id, obj.members, obj.setterOnly, true);
               const cls = localClassMembers.get(id);
               if (cls !== undefined) registerOwner(id, cls.members, cls.setterOnly);
             }
@@ -839,8 +1080,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
             const obj = localObjectMembers.get(localName);
             const cls = localClassMembers.get(localName);
             if (obj !== undefined) {
-              registerOwner(exportedName, obj);
-              if (localName !== exportedName) registerOwner(localName, obj);
+              registerOwner(exportedName, obj.members, obj.setterOnly, true);
+              if (localName !== exportedName) registerOwner(localName, obj.members, obj.setterOnly, true);
             }
             if (cls !== undefined) {
               registerOwner(exportedName, cls.members, cls.setterOnly);
@@ -851,7 +1092,9 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
         }
         if (stmt.type === "ExportDefaultDeclaration") {
           const decl = contractAstNodeOf(stmt.declaration);
-          if (defaultObjectMembers !== undefined) registerOwner("default", defaultObjectMembers);
+          if (defaultObjectMembers !== undefined) {
+            registerOwner("default", defaultObjectMembers.members, defaultObjectMembers.setterOnly, true);
+          }
           if (defaultClassMembers !== undefined) {
             registerOwner("default", defaultClassMembers.members, defaultClassMembers.setterOnly);
           }
@@ -859,8 +1102,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
           if (id !== undefined) {
             const obj = localObjectMembers.get(id);
             if (obj !== undefined) {
-              registerOwner("default", obj);
-              registerOwner(id, obj);
+              registerOwner("default", obj.members, obj.setterOnly, true);
+              registerOwner(id, obj.members, obj.setterOnly, true);
             }
             const cls = localClassMembers.get(id);
             if (cls !== undefined) {
@@ -891,7 +1134,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
             contractIdentifierName(left.object) === "module" &&
             contractIdentifierName(left.property) === "exports"
           ) {
-            registerOwner("default", objectMemberKindsOf(right));
+            const om = objectMemberKindsOf(right);
+            registerOwner("default", om.members, om.setterOnly, true);
           }
         }
       }
@@ -907,6 +1151,8 @@ function sourceContractFactsOf(source: string): SourceContractFacts {
   return {
     exports: exportsSet,
     entries,
+    entryObjectGetters,
+    objectOwners,
     aliasOfEntry,
     membersByOwner,
     memberByName,
@@ -968,6 +1214,17 @@ function nestedBagMemberBindsEntry(
 ): boolean {
   if (path.length === 0) return false;
   const member = path.join(".");
+  // 对象字面量 getter 入口是裸成员键（`double`）：`api = { double: fn(…) }`
+  // 袋成员绑定它（对象方法袋仍不绑，保持既有能力边界）。
+  if (path.length === 1) {
+    const leaf = path[0]!;
+    if (
+      facts.entryObjectGetters.has(leaf) &&
+      facts.membersByOwner.get(owner)?.get(leaf) === "get"
+    ) {
+      return true;
+    }
+  }
   const candidates = new Set<string>([`${owner}.${member}`]);
   const ownerMembers = facts.membersByOwner.get(owner);
   if (ownerMembers !== undefined) {
@@ -1034,41 +1291,19 @@ function nestedConstraintContains(value: unknown, depth: number): boolean {
 }
 
 /**
- * 源码里**只有 setter** 的类访问器（类名 → 成员名集合）：类体里带 `set`、没有同键
- * `get` 的成员。只看模块顶层类（侧车键按类名定位）。
+ * 源码里**只有 setter** 的访问器（类 / 对象 owner → 成员名集合）：带 `set`、
+ * 没有同键 `get` 的成员（见 {@link sourceContractFactsOf} 的
+ * `setterOnlyByOwner`）。
  */
-function setterOnlyAccessorsOf(source: string): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const [cls, node] of buildSemanticIndex(parseSource(source)).moduleClasses) {
-    const getters = new Set<string>();
-    const setters = new Set<string>();
-    for (const m of (node as { body?: { body?: unknown[] } }).body?.body ?? []) {
-      const mem = m as { type?: string; kind?: string } | null;
-      if (
-        !mem ||
-        (mem.type !== "ClassMethod" && mem.type !== "MethodDefinition" && mem.type !== "ClassPrivateMethod")
-      ) {
-        continue;
-      }
-      const key = memberKeyNameOf(mem);
-      if (key === undefined) continue;
-      if (mem.kind === "get") getters.add(key);
-      else if (mem.kind === "set") setters.add(key);
-    }
-    const only = [...setters].filter((k) => !getters.has(k));
-    if (only.length > 0) out.set(cls, new Set(only));
-  }
-  return out;
-}
-
 const sidecarSetterScanSlot = createScopedSlot<Set<string>>(() => new Set());
 registerCollectorScopeParticipant((body) => sidecarSetterScanSlot.runScoped(body));
 
 /**
- * 侧车契约指向 **只有 setter** 的访问器（不得静默）：类 getter 是函数入口、setter
- * 不是（与 getter 共用属性名，拆不出第二个侧车键）⇒ 这类契约绑不到任何入口、
- * 永不执法。两种侧车写法都点名：扁平键 `Class_member`、类名袋
- * `Class = { member: fn(…) }`。info 级（不是门禁失败）：普查面没有这个入口是
+ * 侧车契约指向 **只有 setter** 的访问器（不得静默）：类 / 对象 getter 是函数
+ * 入口、setter 不是（与 getter 共用属性名，拆不出第二个侧车键）⇒ 这类契约
+ * 绑不到任何入口、永不执法。侧车写法都点名：类扁平键 `Class_member` / 类名袋
+ * `Class = { member: fn(…) }`、对象扁平裸键 `member` / 对象袋
+ * `api = { member: fn(…) }`。warning 级（不是门禁失败）：普查面没有这个入口是
  * 明确的能力边界。每个侧车每次分析只扫一遍（与孤儿导出扫描同口径）。
  */
 function reportSetterOnlyAccessorContracts(
@@ -1078,22 +1313,29 @@ function reportSetterOnlyAccessorContracts(
   spec: string,
   source: string,
   loadModule: EffectiveContractOpts["loadModule"],
+  sourceFilename?: string,
 ): void {
-  const setterOnly = setterOnlyAccessorsOf(source);
-  if (setterOnly.size === 0 || !scNames || scNames.size === 0) return;
+  if (!scNames || scNames.size === 0) return;
+  // Setter-only accessors require a `set` token in source syntax. Avoid the
+  // full semantic-index projection for simple functions/modules that cannot
+  // contain an accessor; comments/strings containing the word still take the
+  // full path (conservative).
+  if (!/\bset\b/.test(source)) return;
+  const facts = sourceContractFactsOf(source, sourceFilename);
+  if (facts.setterOnlyByOwner.size === 0) return;
   const scanned = sidecarSetterScanSlot.get();
   if (scanned.has(sidecarPath)) return;
   scanned.add(sidecarPath);
-  const report = (cls: string, member: string): void => {
+  const report = (owner: string, member: string): void => {
     collectDiag({
       code: DIAG.contractSetterOnly,
-      message: `sidecar '${spec}' constrains '${cls}.${member}', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced`,
+      message: `sidecar '${spec}' constrains '${owner}.${member}', a setter-only accessor — setters are not entries (a getter is), so this contract is not enforced`,
       file: sidecarPath,
     });
   };
-  // 类名袋成员要读到袋本身 ⇒ 复用绑定通道的 exec 缓存（失败由绑定通道报）
+  // 袋成员要读到袋本身 ⇒ 复用绑定通道的 exec 缓存（失败由绑定通道报）
   let exports: Record<string, unknown> | undefined;
-  const bagOf = (cls: string): Record<string, unknown> | undefined => {
+  const bagOf = (owner: string): Record<string, unknown> | undefined => {
     exports ??= (() => {
       try {
         return execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
@@ -1101,22 +1343,27 @@ function reportSetterOnlyAccessorContracts(
         return undefined;
       }
     })();
-    if (!exports || !Object.hasOwn(exports, cls)) return undefined;
-    const bag = exports[cls];
+    if (!exports || !Object.hasOwn(exports, owner)) return undefined;
+    const bag = exports[owner];
     return typeof bag === "object" && bag !== null && !isNudoConstraint(bag)
       ? (bag as Record<string, unknown>)
       : undefined;
   };
-  for (const [cls, members] of setterOnly) {
+  for (const [owner, members] of facts.setterOnlyByOwner) {
+    const isObject = facts.objectOwners.has(owner);
     for (const member of members) {
-      if (scNames.has(`${cls}_${member}`)) {
-        report(cls, member);
+      if (isObject && scNames.has(member)) {
+        report(owner, member);
         continue;
       }
-      if (!scNames.has(cls)) continue;
-      const bag = bagOf(cls);
+      if (scNames.has(`${owner}_${member}`)) {
+        report(owner, member);
+        continue;
+      }
+      if (!scNames.has(owner)) continue;
+      const bag = bagOf(owner);
       const v = bag !== undefined && Object.hasOwn(bag, member) ? bag[member] : undefined;
-      if (isNudoConstraint(v) && v.fn) report(cls, member);
+      if (isNudoConstraint(v) && v.fn) report(owner, member);
     }
   }
 }
@@ -1153,7 +1400,7 @@ function reportOrphanSidecarExports(
   if (scanned.has(sidecarPath)) return;
   const scNames = sidecarExportNames(sidecarSrc);
   if (!scNames || scNames.size === 0) return;
-  const srcClaimed = sourceClaimedSidecarNames(source);
+  const srcClaimed = sourceClaimedSidecarNames(source, fromFile);
   const importClaimed = importClaimedSidecarNames(source, fromFile, sidecarPath);
   if (importClaimed.has("*") || srcClaimed.has("*")) return;
   let exps = exports;
@@ -1165,8 +1412,14 @@ function reportOrphanSidecarExports(
     }
   }
   scanned.add(sidecarPath);
-  const facts = sourceContractFactsOf(source);
+  const facts = sourceContractFactsOf(source, fromFile);
   const srcExports = [...facts.exports];
+  const setterOnlyOwnerOf = (member: string): string | undefined => {
+    for (const [owner, members] of facts.setterOnlyByOwner) {
+      if (members.has(member)) return owner;
+    }
+    return undefined;
+  };
   const topNames = Object.keys(exps);
   for (const name of topNames) {
     // `@nudo:import` 从同一侧车引用的名字是显式消费的契约/模板，不是孤儿。
@@ -1194,6 +1447,8 @@ function reportOrphanSidecarExports(
       // 的正常条目，不是「袋」——不报。
       if (!v.fn) continue;
       if (sidecarKeyBindsAnyEntry(source, facts, name)) continue;
+      // setter-only 访问器上的契约由专用 warning 通道点名（绑定不到入口、不执法）。
+      if (setterOnlyOwnerOf(name) !== undefined) continue;
       if (srcClaimed.has(name)) {
         const memberFact = facts.memberByName.get(name);
         if (memberFact !== undefined && (memberFact.kind === "get" || memberFact.kind === "set")) {
@@ -1248,11 +1503,10 @@ function reportOrphanSidecarExports(
         const fullKey = [name, ...leaf.path].join(".");
         if (importClaimed.has(member) || importClaimed.has(fullKey)) continue;
         if (nestedBagMemberBindsEntry(facts, name, leaf.path)) continue;
-        // 类 setter-only 访问器由专用 warning 通道报（能力边界，不挡门禁）。
+        // 类 / 对象 setter-only 访问器由专用 warning 通道报（能力边界，不挡门禁）。
         if (facts.setterOnlyByOwner.get(name)?.has(member)) continue;
-        // 对象字面量方法进入口表的是裸方法名（`add`），而对象袋绑定只查
-        // `Class.method` / `Class_method` ⇒ 对象袋成员契约永远不会被绑定。
-        // 不得静默：点明改用扁平导出。
+        // 对象字面量方法进入口表的是裸方法名（`add`），而对象袋绑定只对
+        // getter 放开（对象方法袋保持既有能力边界）⇒ 不得静默：点明改用扁平导出。
         if (leaf.path.length === 1 && facts.entries.has(member)) {
           collectDiag({
             code: DIAG.contractLoad,
@@ -1345,10 +1599,12 @@ function bagMethodOf(bag: object, method: string): unknown {
  * 普通函数 / 默认导出 / 标量条目的同名袋不是类形态 ⇒ 契约会被静默丢弃，
  * 必须照旧报 `not a Nudo constraint`。
  */
-function sourceEntryIsClass(source: string, fnName: string): boolean {
+function sourceEntryIsClass(source: string, fnName: string, filename?: string): boolean {
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
   } catch {
     return false;
   }
@@ -1409,7 +1665,36 @@ function sourceEntryIsClass(source: string, fnName: string): boolean {
   return false;
 }
 
-const SIDECAR_ESCAPE_KEYS = new Set(["skip", "opaque", "returns"]);
+/**
+ * 类实例方法侧车契约的隐式 `This` 接收者 binder：`ref("This")` 构造期按
+ * `bind("This", brand(className, any()))` 解析（实例方法专属，静态方法/普通
+ * 函数不自动绑定）。只补未绑定且无显式 bind("This") 的情形；其它未绑定 ref
+ * 仍 fail-closed。`ref("This").at("field")` 需要契约树里显式绑定具体 receiver
+ * shape，隐式 brand(any()) 无字段可投影，仍显式报缺字段而非放过。
+ */
+function classInstanceThisBinderFor(
+  source: string,
+  fnName: string,
+  filename?: string,
+): Map<string, NudoConstraint> | undefined {
+  if (!fnName.includes(".")) return undefined;
+  const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
+  if (explicitStatic) return undefined;
+  let ast: ReturnType<typeof parseSource>;
+  try {
+    ast = parseSourceLenient(source, {
+      ...(filename ? { filename } : {}),
+    });
+  } catch {
+    return undefined;
+  }
+  if (classMethodIsStatic(ast, clsName, methodName) !== false) return undefined;
+  return new Map([
+    ["This", brand(clsName, anyC())],
+  ]);
+}
+
+const SIDECAR_ESCAPE_KEYS = new Set(["skip", "opaque", "returns", "deprecated"]);
 
 /**
  * 独立标记导出 `{ skip: true }` / `{ opaque: true, returns: T }` 的形态判定。
@@ -1441,7 +1726,7 @@ function sidecarEscapeMarkerOf(
   if (unknown.length > 0) {
     return {
       ok: false,
-      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns`,
+      reason: `unknown key(s) ${unknown.map((k) => JSON.stringify(k)).join(", ")}; allowed keys are skip, opaque, returns, deprecated`,
     };
   }
   let returns: NudoConstraint | undefined;
@@ -1455,11 +1740,33 @@ function sidecarEscapeMarkerOf(
       };
     }
   }
+  let deprecation: { readonly reason?: string } | undefined;
+  if (Object.hasOwn(rec, "deprecated")) {
+    const raw = rec.deprecated;
+    if (raw === true) {
+      deprecation = {};
+    } else if (typeof raw === "string") {
+      const trimmed = raw.trim();
+      if (trimmed.length > ESCAPE_DEPRECATION_REASON_MAX_CHARS) {
+        return {
+          ok: false,
+          reason: `deprecated reason exceeds ${ESCAPE_DEPRECATION_REASON_MAX_CHARS} characters`,
+        };
+      }
+      deprecation = trimmed.length > 0 ? { reason: trimmed } : {};
+    } else {
+      return {
+        ok: false,
+        reason: `deprecated must be true or a string reason, got ${describeMarkerValue(raw)}`,
+      };
+    }
+  }
   return {
     ok: true,
     marker: {
       kind: hasSkip ? "skip" : "opaque",
       ...(returns !== undefined ? { returns } : {}),
+      ...(deprecation !== undefined ? { deprecation } : {}),
     },
   };
 }
@@ -1491,6 +1798,7 @@ function reportSidecarExecFailure(
   sidecarPath: string,
   spec: string,
   error: unknown,
+  sourceFilename?: string,
 ): void {
   const reason = error instanceof Error ? error.message : String(error);
   const code = error instanceof NudoSidecarError ? error.code : DIAG.contractLoad;
@@ -1501,10 +1809,10 @@ function reportSidecarExecFailure(
   // 影响面 = 侧车导出名 ∩ 源本地导出名（静态近似；exec 失败时无法枚举真实绑定）。
   let affected = 1;
   if (scNames && scNames.size > 0) {
-    const srcExports = localNamedExports(source);
+    const srcExports = localNamedExports(source, sourceFilename);
     let n = 0;
     for (const name of srcExports) {
-      if (sidecarMayBind(scNames, name, source)) n++;
+      if (sidecarMayBind(scNames, name, source, sourceFilename)) n++;
     }
     if (n > 0) affected = n;
   }
@@ -1527,7 +1835,7 @@ function reportSidecarExecFailure(
 export function auditSidecarContractBindings(source: string, opts: EffectiveContractOpts = {}): void {
   const { loadModule, fromFile, autoBind, projectDir } = opts;
   if (!loadModule || !fromFile) return;
-  if (localNamedExports(source).size === 0) return;
+  if (localNamedExports(source, fromFile).size === 0) return;
   const sidecarPath = sidecarPathOf(sidecarBaseOf(fromFile, source, loadModule));
   if (!sidecarAutoBindAllowed(sidecarPath, autoBind, projectDir)) return;
   if (sidecarOrphanScanSlot.get().has(sidecarPath)) return;
@@ -1553,9 +1861,10 @@ export function auditSidecarContractBindings(source: string, opts: EffectiveCont
   try {
     exps = execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
   } catch (e) {
-    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e);
+    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e, fromFile);
     return;
   }
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule, fromFile);
   reportOrphanSidecarExports(sidecarSrc, sidecarPath, spec, source, fromFile, loadModule, exps);
 }
 
@@ -1566,7 +1875,7 @@ function loadSidecarBinding(
 ): SidecarBinding {
   const { loadModule, fromFile, autoBind, projectDir } = opts;
   if (!loadModule || !fromFile) return { ok: false };
-  if (!localNamedExports(source).has(fnName)) return { ok: false };
+  if (!localNamedExports(source, fromFile).has(fnName)) return { ok: false };
   // 侧车按**宿主 loader 真正命中的文件**派生，不按说明符拼出的路径：TS 工程里
   // `import { f } from "./lib.js"` 的依赖路径是 `lib.js`（盘上没有），宿主改写回
   // `lib.ts` 才命中 ⇒ 侧车在 `lib.nudo.ts`，按虚拟路径派生只会去找 `lib.nudo.js`
@@ -1598,8 +1907,8 @@ function loadSidecarBinding(
   // 先按导出名静态过滤；exec 失败也按 (路径, 原因) 去重，措辞不点名函数。
   const scNames = sidecarExportNames(sidecarSrc);
   // 只有 setter 的访问器上的侧车契约绑不到入口（不执法）⇒ info 点名（每个侧车一次）
-  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule);
-  if (!sidecarMayBind(scNames, fnName, source)) {
+  reportSetterOnlyAccessorContracts(sidecarSrc, scNames, sidecarPath, spec, source, loadModule, fromFile);
+  if (!sidecarMayBind(scNames, fnName, source, fromFile)) {
     // 侧车里没有这个名字的绑定 ⇒ 顺手扫一遍孤儿导出（Bug 339：名字打错的
     // 契约在这里被静默丢弃，签名退化成 any 且修复提示指向错误方向）。
     reportOrphanSidecarExports(sidecarSrc, sidecarPath, spec, source, fromFile, loadModule, undefined);
@@ -1609,7 +1918,7 @@ function loadSidecarBinding(
   try {
     exports = execNudoModule(sidecarSrc, { loadModule, fromFile: sidecarPath });
   } catch (e) {
-    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e);
+    reportSidecarExecFailure(source, scNames, sidecarPath, spec, e, fromFile);
     return { ok: false };
   }
   // 孤儿导出扫描（Bug 339）：本侧车可能还带着**没人认领**的 fn() 契约
@@ -1637,8 +1946,8 @@ function loadSidecarBinding(
     binding !== undefined &&
     !isNudoConstraint(binding) &&
     isNestedConstraintBag(binding) &&
-    (sourceEntryIsClass(source, fnName) ||
-      sourceContractFactsOf(source).membersByOwner.has(fnName))
+    (sourceEntryIsClass(source, fnName, fromFile) ||
+      sourceContractFactsOf(source, fromFile).membersByOwner.has(fnName))
   ) {
     binding = undefined;
   }
@@ -1648,6 +1957,7 @@ function loadSidecarBinding(
   // Class_method 形态下侧车导出名 ≠ 源码函数名，点名源码函数名会让用户
   // 去侧车里找一个根本不存在的导出）。
   let bindingLabel: string | undefined;
+  let extraBinders: Record<string, NudoConstraint> | undefined;
   if (binding !== undefined) {
     bindingKey = fnName;
     bindingLabel = fnName;
@@ -1656,24 +1966,83 @@ function loadSidecarBinding(
   // _c，侧车契约身份是导出名 class——本地名查询按导出名桥接（旧侧车按本地
   // 名发射的形态仍走上方同名直查，两代侧车都可绑定）
   if (binding === undefined) {
-    const aliasExport = exportedNameOfLocal(source, fnName);
+    const aliasExport = exportedNameOfLocal(source, fnName, fromFile);
     if (aliasExport !== undefined && Object.hasOwn(exports, aliasExport)) {
       binding = exports[aliasExport];
       bindingKey = aliasExport;
       bindingLabel = aliasExport;
     }
   }
-  if (binding === undefined && exports.default !== undefined && isDefaultExportLocal(source, fnName)) {
-    binding = exports.default;
-    bindingKey = "default";
-    bindingLabel = "default";
+  if (binding === undefined && exports.default !== undefined) {
+    if (isDefaultExportLocal(source, fnName)) {
+      binding = exports.default;
+      bindingKey = "default";
+      bindingLabel = "default";
+    } else if (
+      isNudoConstraint(exports.default) &&
+      exports.default.klass !== undefined &&
+      exports.default.klass.name === fnName
+    ) {
+      binding = exports.default;
+      bindingKey = "default";
+      bindingLabel = "default";
+    }
+  }
+  // 对象字面量 getter 入口是裸成员键（`double`）：除扁平同名键 `export const
+  // double = fn(…)` 外，也接受宿主对象袋 `export const api = { double: fn(…) }`
+  // （与类 getter 的类名袋同口径；对象方法袋仍不绑定）。
+  if (binding === undefined && !fnName.includes(".")) {
+    const facts = sourceContractFactsOf(source, fromFile);
+    if (facts.entryObjectGetters.has(fnName)) {
+      for (const [owner, members] of facts.membersByOwner) {
+        if (members.get(fnName) !== "get") continue;
+        if (!Object.hasOwn(exports, owner)) continue;
+        const bag = exports[owner];
+        if (typeof bag !== "object" || bag === null || isNudoConstraint(bag)) continue;
+        const member = bagMethodOf(bag, fnName);
+        if (member !== undefined) {
+          binding = member;
+          bindingLabel = owner;
+          break;
+        }
+      }
+    }
   }
   if (binding === undefined && fnName.includes(".")) {
-    const [cls, method] = fnName.split(".", 2);
+    const parts = fnName.split(".");
+    const explicitStatic = parts.length === 3 && parts[1] === "static";
+    const cls = parts[0];
+    const method = explicitStatic ? parts[2] : parts[1];
     if (Object.hasOwn(exports, `${cls}_${method}`)) {
       binding = exports[`${cls}_${method}`];
       bindingKey = `${cls}_${method}`;
       bindingLabel = `${cls}_${method}`;
+    }
+    const classOwner =
+      cls !== undefined && Object.hasOwn(exports, cls)
+        ? exports[cls]
+        : cls !== undefined && exports.default !== undefined
+          ? exports.default
+          : undefined;
+    if (
+      binding === undefined &&
+      isNudoConstraint(classOwner) &&
+      classOwner.klass !== undefined &&
+      cls !== undefined &&
+      method !== undefined &&
+      (classOwner.klass.name === cls || cls === "default")
+    ) {
+      const member = klassMemberConstraintOf(classOwner.klass, method, {
+        static: explicitStatic,
+      });
+      if (member !== undefined) {
+        binding = member.constraint;
+        bindingKey = cls;
+        bindingLabel = cls;
+        if (member.owner === "instance") {
+          extraBinders = { This: klassInstanceBrandConstraint(classOwner.klass) };
+        }
+      }
     }
     const bag = cls !== undefined && Object.hasOwn(exports, cls) ? (exports[cls] as unknown) : undefined;
     if (binding === undefined) {
@@ -1719,7 +2088,7 @@ function loadSidecarBinding(
     if (!marker.ok) {
       collectDiag({
         code: DIAG.contractLoad,
-        message: `sidecar '${spec}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint>`,
+        message: `sidecar '${spec}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint> or deprecated: true | reason`,
         file: sidecarPath,
       });
       return { ok: false };
@@ -1741,11 +2110,11 @@ function loadSidecarBinding(
     });
     return { ok: false };
   }
-  if (!binding.fn) {
-    // Phase 1 侧车绑定只承诺 fn() 形态；标量/shape 单参形态后续 Phase 放开
+  if (!binding.fn && !binding.klass) {
+    // 侧车绑定只消费 fn() 与 klass() 两种形态
     collectDiag({
       code: DIAG.contractLoad,
-      message: `sidecar '${spec}' binding '${boundExport}' is not fn() form (Phase 1 consumes only fn({ … }, …) bindings)${srcFnSuffix}`,
+      message: `sidecar '${spec}' binding '${boundExport}' is not fn()/klass() form (consumes fn({ … }) / klass(name, instance, ctor?, statics?) bindings)${srcFnSuffix}`,
       file: sidecarPath,
     });
     return { ok: false };
@@ -1753,7 +2122,7 @@ function loadSidecarBinding(
   // generated 判定与绑定键解析同构：`Class.method` / `Class_method` / 嵌套对象；
   // DESIGN-003：别名导出的本地名查询按导出名桥接（生成段身份=导出名）
   const generatedNames = generatedExportNames(sidecarSrc);
-  const aliasExport = exportedNameOfLocal(source, fnName);
+  const aliasExport = exportedNameOfLocal(source, fnName, fromFile);
   const isGenerated =
     generatedNames.has(fnName) ||
     (aliasExport !== undefined ? generatedNames.has(aliasExport) : false) ||
@@ -1770,16 +2139,17 @@ function loadSidecarBinding(
     bindingKey !== undefined
       ? lookupSidecarParamTexts(sidecarPath, hashSource(sidecarSrc), bindingKey)
       : undefined;
-  const fnEscape = binding.fn.escape;
+  const fnEscape = binding.fn?.escape;
   return {
     ok: true,
     sidecarPath,
-    constraint: binding as NudoConstraint & { fn: NonNullable<NudoConstraint["fn"]> },
+    constraint: binding as NudoConstraint,
+    ...(extraBinders !== undefined ? { binders: extraBinders } : {}),
     ...(fnEscape !== undefined
       ? {
           escape: {
             kind: fnEscape,
-            ...(binding.fn.returns !== undefined ? { returns: binding.fn.returns } : {}),
+            ...(binding.fn?.returns !== undefined ? { returns: binding.fn.returns } : {}),
           },
         }
       : {}),
@@ -1899,7 +2269,16 @@ function finiteLitSetOf(
     }
     return acc;
   }
-  if (d.fields !== undefined || d.element !== undefined || d.fn !== undefined) return undefined;
+  if (
+    d.fields !== undefined ||
+    d.element !== undefined ||
+    d.fn !== undefined ||
+    d.tuple !== undefined ||
+    d.brand !== undefined ||
+    d.eff !== undefined ||
+    d.klass !== undefined
+  )
+    return undefined;
   // 恰好一条 eq(self, lit)：域 = {v}（eq 与其它界并存仍是单元素域）
   const eqs = eqLitsOf(c);
   if (eqs.length !== 1) return undefined;
@@ -1966,6 +2345,11 @@ function crossBoundConflict(a: NudoConstraint, b: NudoConstraint): boolean {
  * 判定规则（常数界交叉 / eq 字面量冲突 / eq 与常数界互斥）。
  */
 function selfBoundConflict(c: NudoConstraint): boolean {
+  // Conflicts are encoded in top-level predicates (bounds / eq) or finite
+  // literal unions (which always overlap with themselves). Predicate-free
+  // primitive/structural constraints cannot self-conflict; avoid allocating
+  // bounds/eq arrays on the common `number()`/shape contract path.
+  if (c.preds.length === 0) return false;
   return crossBoundConflict(c, c);
 }
 
@@ -1975,7 +2359,17 @@ function selfBoundConflict(c: NudoConstraint): boolean {
  */
 function isNonScalarForm(c: NudoConstraint): boolean {
   const d = derefConstraint(c);
-  return d.fields !== undefined || d.element !== undefined || d.members !== undefined || d.fn !== undefined;
+  return (
+    d.fields !== undefined ||
+    d.index !== undefined ||
+    d.element !== undefined ||
+    d.members !== undefined ||
+    d.fn !== undefined ||
+    d.tuple !== undefined ||
+    d.brand !== undefined ||
+    d.eff !== undefined ||
+    d.klass !== undefined
+  );
 }
 
 /**
@@ -1998,35 +2392,65 @@ function mergeShapeFields(
 ): NudoConstraint | undefined {
   const a = derefConstraint(prev);
   const b = derefConstraint(next);
-  if (a.fields === undefined || b.fields === undefined) return undefined;
-  // shape 只认 fields（element / members / fn 是别的形态，不可混）
+  const aObj = a.fields !== undefined || a.index !== undefined;
+  const bObj = b.fields !== undefined || b.index !== undefined;
+  if (!aObj || !bObj) return undefined;
+  // shape/index 只认 object 形态（element / members / fn / tuple / brand / eff 是别的形态，不可混）
   if (a.element !== undefined || b.element !== undefined) return undefined;
   if (a.members !== undefined || b.members !== undefined) return undefined;
   if (a.fn !== undefined || b.fn !== undefined) return undefined;
-  // 带 preds 的不是纯 shape（合并不保语义）⇒ 不走这条路
+  if (a.tuple !== undefined || b.tuple !== undefined) return undefined;
+  if (a.brand !== undefined || b.brand !== undefined) return undefined;
+  if (a.eff !== undefined || b.eff !== undefined) return undefined;
+  // 带 preds 的不是纯 object（合并不保语义）⇒ 不走这条路
   if (a.preds.length > 0 || b.preds.length > 0) return undefined;
   const fields: Record<string, NudoField> = Object.create(null);
-  for (const key of Object.keys(a.fields)) {
-    const fa = a.fields[key]!;
-    const fb = b.fields[key];
+  for (const key of Object.keys(a.fields ?? {})) {
+    const fa = a.fields![key]!;
+    const fb = b.fields?.[key];
     if (fb === undefined) {
       fields[key] = fa;
       continue;
+    }
+    if ((fa.readonly === true) !== (fb.readonly === true)) {
+      onConflict();
+      return prev;
     }
     fields[key] = {
       constraint: conjoinOrConflict(fa.constraint, fb.constraint, onConflict),
       // 交集语义：只有**两侧都**可选才算可选（任一侧要求 ⇒ 必填）
       optional: fa.optional === true && fb.optional === true ? true : undefined,
+      ...(fa.readonly === true ? { readonly: true } : {}),
     };
   }
-  for (const key of Object.keys(b.fields)) {
-    if (a.fields[key] !== undefined) continue;
-    fields[key] = b.fields[key]!;
+  for (const key of Object.keys(b.fields ?? {})) {
+    if (a.fields?.[key] !== undefined) continue;
+    fields[key] = b.fields![key]!;
+  }
+  let index = a.index ?? b.index;
+  if (a.index !== undefined && b.index !== undefined) {
+    const ka = a.index.key;
+    const kb = b.index.key;
+    if (
+      ka.prim === undefined ||
+      kb.prim === undefined ||
+      ka.prim !== kb.prim ||
+      ka.preds.length > 0 ||
+      kb.preds.length > 0
+    ) {
+      onConflict();
+      return prev;
+    }
+    index = {
+      key: ka,
+      value: conjoinOrConflict(a.index.value, b.index.value, onConflict),
+    };
   }
   return {
     __nudoConstraint: true,
     preds: [],
-    fields,
+    ...(Object.keys(fields).length > 0 ? { fields } : {}),
+    ...(index !== undefined ? { index } : {}),
     ...(a.isOptional === true && b.isOptional === true ? { isOptional: true } : {}),
   };
 }
@@ -2044,8 +2468,12 @@ function mergeArrayElement(
   const b = derefConstraint(next);
   if (a.element === undefined || b.element === undefined) return undefined;
   if (a.fields !== undefined || b.fields !== undefined) return undefined;
+  if (a.index !== undefined || b.index !== undefined) return undefined;
   if (a.members !== undefined || b.members !== undefined) return undefined;
   if (a.fn !== undefined || b.fn !== undefined) return undefined;
+  if (a.tuple !== undefined || b.tuple !== undefined) return undefined;
+  if (a.brand !== undefined || b.brand !== undefined) return undefined;
+  if (a.eff !== undefined || b.eff !== undefined) return undefined;
   if (a.preds.length > 0 || b.preds.length > 0) return undefined;
   return {
     __nudoConstraint: true,
@@ -2053,6 +2481,31 @@ function mergeArrayElement(
     element: conjoinOrConflict(a.element, b.element, onConflict),
     ...(a.isOptional === true && b.isOptional === true ? { isOptional: true } : {}),
   };
+}
+
+/**
+ * tuple / brand / eff 同形合取：交给 andC 做语义级合并（layout / 名称 /
+ * 效应 kind 相同 ⇒ 逐位/内层合取；不同 ⇒ 判定为不可满足 conflict）。
+ * 返回 undefined = 不是同形新结构对。
+ */
+function mergeNewStructuralForms(
+  prev: NudoConstraint,
+  next: NudoConstraint,
+  onConflict: () => void,
+): NudoConstraint | undefined {
+  const a = derefConstraint(prev);
+  const b = derefConstraint(next);
+  const sameFamily =
+    (a.tuple !== undefined && b.tuple !== undefined) ||
+    (a.brand !== undefined && b.brand !== undefined) ||
+    (a.eff !== undefined && b.eff !== undefined);
+  if (!sameFamily) return undefined;
+  try {
+    return andC(prev, next);
+  } catch {
+    onConflict();
+    return prev;
+  }
 }
 
 /**
@@ -2081,8 +2534,11 @@ function conjoinOrConflict(
   onConflict: () => void,
   onUndecidable?: () => void,
 ): NudoConstraint {
-  // 结构型：字段级 / 元素级合并（Bug 1141）——义务不丢、不误报 conflict。
-  const merged = mergeShapeFields(prev, next, onConflict) ?? mergeArrayElement(prev, next, onConflict);
+  // 结构型：字段级 / 元素级 / 新结构同形合并（Bug 1141）——义务不丢、不误报 conflict。
+  const merged =
+    mergeShapeFields(prev, next, onConflict) ??
+    mergeArrayElement(prev, next, onConflict) ??
+    mergeNewStructuralForms(prev, next, onConflict);
   if (merged !== undefined) return merged;
   // 形态不支持：不是矛盾 ⇒ 不标 conflict（保 prev，义务继续执法）；
   // 但另一侧的义务**没被执法** ⇒ 显式报出（不得静默宽松，Bug 1141）。
@@ -2096,6 +2552,179 @@ function conjoinOrConflict(
     onConflict();
     return prev;
   }
+}
+
+/**
+ * 依赖包契约导出表 → 绑定（公开导出名/类方法/default；不含 local source alias 桥接）。
+ * 返回 undefined = 导出表里没有该名字。
+ */
+function packageExportBindingOf(
+  exports: Record<string, unknown>,
+  fnName: string,
+): {
+  binding: unknown;
+  label: string;
+  binders?: Record<string, NudoConstraint>;
+} | undefined {
+  if (Object.hasOwn(exports, fnName)) return { binding: exports[fnName], label: fnName };
+  if (fnName.includes(".")) {
+    const parts = fnName.split(".");
+    const explicitStatic = parts.length === 3 && parts[1] === "static";
+    const cls = parts[0];
+    const method = explicitStatic ? parts[2] : parts[1];
+    if (cls !== undefined && method !== undefined) {
+      if (Object.hasOwn(exports, `${cls}_${method}`)) {
+        return { binding: exports[`${cls}_${method}`], label: `${cls}_${method}` };
+      }
+      if (Object.hasOwn(exports, `${cls}.${method}`)) {
+        return { binding: exports[`${cls}.${method}`], label: `${cls}.${method}` };
+      }
+      const classOwner = Object.hasOwn(exports, cls)
+        ? exports[cls]
+        : exports.default;
+      if (
+        isNudoConstraint(classOwner) &&
+        classOwner.klass !== undefined &&
+        (classOwner.klass.name === cls || cls === "default")
+      ) {
+        const member = klassMemberConstraintOf(classOwner.klass, method, {
+          static: explicitStatic,
+        });
+        if (member !== undefined) {
+          return {
+            binding: member.constraint,
+            label: cls,
+            ...(member.owner === "instance"
+              ? {
+                  binders: {
+                    This: klassInstanceBrandConstraint(classOwner.klass),
+                  },
+                }
+              : {}),
+          };
+        }
+      }
+      const bag = Object.hasOwn(exports, cls) ? exports[cls] : undefined;
+      if (bag !== undefined && bag !== null && typeof bag === "object" && !isNudoConstraint(bag)) {
+        if (Object.hasOwn(bag, method)) {
+          return { binding: (bag as Record<string, unknown>)[method], label: cls };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 依赖包契约解析（P2）：manifest 校验/沙箱执行由 host resolver 完成；这里把
+ * 结果按既有侧车绑定语义消费（escape marker / fn() 形态 / 诊断通道同口径）。
+ */
+function loadPackageContractBinding(
+  source: string,
+  fnName: string,
+  opts: EffectiveContractOpts,
+): { handled: boolean; binding: SidecarBinding } {
+  const resolver = packageContractResolverOf(opts);
+  const fromFile = opts.fromFile;
+  if (!resolver || !fromFile || !isNodeModulesPath(fromFile)) {
+    return { handled: false, binding: { ok: false } };
+  }
+  let result: PackageContractLookup;
+  try {
+    result = resolver(fromFile, fnName);
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : String(e);
+    const path = fromFile;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({
+        code: DIAG.contractLoad,
+        message: `package contract resolution failed for '${fromFile}': ${reason}`,
+        file: path,
+      });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  if (result.kind === "none") return { handled: false, binding: { ok: false } };
+  if (result.kind === "error") {
+    const path = result.path ?? fromFile;
+    if (noteSidecarLoadFailure(path, result.message)) {
+      collectDiag({
+        code: result.code ?? DIAG.contractLoad,
+        message: result.message,
+        ...(result.path ? { file: result.path } : {}),
+      });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  const path = result.path;
+  let hit = packageExportBindingOf(result.exports, fnName);
+  if (hit === undefined && Object.hasOwn(result.exports, "default")) {
+    // `export default function mul` 的跨文件 fnName 是本地声明名（`mul`），包契约
+    // 的默认槽固定为 `default` ⇒ 按同一个 default 判据桥接。
+    const defaultValue = result.exports.default;
+    if (
+      fnName === "default" ||
+      isDefaultExportLocal(source, fnName) ||
+      (isNudoConstraint(defaultValue) &&
+        defaultValue.klass !== undefined &&
+        defaultValue.klass.name === fnName)
+    ) {
+      hit = { binding: defaultValue, label: "default" };
+    }
+  }
+  if (hit === undefined) {
+    const reason = `package contract '${path}' has no binding for '${fnName}'`;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  const boundExport = hit.label;
+  const srcFnSuffix = boundExport === fnName ? "" : ` (binding '${fnName}')`;
+  const marker = sidecarEscapeMarkerOf(hit.binding);
+  if (marker !== undefined) {
+    if (!marker.ok) {
+      const reason = `package contract '${path}' export '${boundExport}' has an invalid escape marker: ${marker.reason}${srcFnSuffix} — use { skip: true } / { opaque: true }, optionally with returns: <constraint> or deprecated: true | reason`;
+      if (noteSidecarLoadFailure(path, reason)) {
+        collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+      }
+      return { handled: true, binding: { ok: false } };
+    }
+    return {
+      handled: true,
+      binding: {
+        ok: true,
+        sidecarPath: path,
+        escape: marker.marker,
+        generated: result.generated === true,
+      },
+    };
+  }
+  if (!isNudoConstraint(hit.binding)) {
+    const reason = `package contract '${path}' export '${boundExport}' is not a Nudo constraint${srcFnSuffix}`;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  if (!hit.binding.fn && !hit.binding.klass) {
+    const reason = `package contract '${path}' binding '${boundExport}' is not fn()/klass() form (package contracts consume fn({ … }) / klass(name, instance, ctor?, statics?) bindings)${srcFnSuffix}`;
+    if (noteSidecarLoadFailure(path, reason)) {
+      collectDiag({ code: DIAG.contractLoad, message: reason, file: path });
+    }
+    return { handled: true, binding: { ok: false } };
+  }
+  return {
+    handled: true,
+    binding: {
+      ok: true,
+      sidecarPath: path,
+      constraint: hit.binding as NudoConstraint,
+      ...(hit.binders !== undefined ? { binders: hit.binders } : {}),
+      generated: result.generated === true,
+      positionalParams: true,
+    },
+  };
 }
 
 /**
@@ -2115,8 +2744,13 @@ export function effectiveContract(
   const sourceReturn = extractRefineReturnFromSource(source, fnName, opts);
   const sourceThrows = extractDeclaredThrows(source, fnName);
 
-  // 手写来源 ② ∪ 生成段：侧车同名自动绑定
-  const sidecar = loadSidecarBinding(source, fnName, opts);
+  // 手写来源 ② ∪ 生成段：侧车同名自动绑定；node_modules 依赖优先走 manifest
+  // 声明的包契约（受限运行时结果），本地侧车守卫不跨 node_modules。
+  let sidecar = loadSidecarBinding(source, fnName, opts);
+  if (!sidecar.ok) {
+    const pkg = loadPackageContractBinding(source, fnName, opts);
+    if (pkg.handled) sidecar = pkg.binding;
+  }
   for (const d of takeRefineDiagsSince(refineSince)) {
     // 同一物理侧车环只报一次（Bug 334）：ambient 加载通道已报过同链 ⇒ 跳过
     // （否则一个环 = 两条同码 error，门禁摘要虚增一倍）。
@@ -2131,12 +2765,20 @@ export function effectiveContract(
       ...(d.column !== undefined ? { column: d.column } : {}),
     });
   }
-  const sidecarFnRaw = sidecar.ok ? sidecar.constraint : undefined;
+  const sidecarConstraintRaw = sidecar.ok ? sidecar.constraint : undefined;
+  const sidecarKlassRaw = sidecarConstraintRaw?.klass
+    ? (sidecarConstraintRaw as NudoConstraint & { klass: NudoKlassConstraint })
+    : undefined;
+  const sidecarFnRaw = sidecarConstraintRaw?.fn
+    ? (sidecarConstraintRaw as NudoConstraint & { fn: NudoFnConstraint })
+    : undefined;
+  const sidecarExtraBinders =
+    sidecar.ok && sidecar.binders !== undefined ? sidecar.binders : undefined;
   const sidecarEscape = sidecar.ok ? sidecar.escape : undefined;
-  // 独立标记导出（无 fn 约束）：只携带逃生标记与（可选）声明返回位。
+  // 独立标记导出（无 fn/klass 约束）：只携带逃生标记与（可选）声明返回位。
   // fn(..., { skip }) 形态继续走正常契约路径（形参义务仍展示 / 执法），
   // escape 附加在最终 EffectiveContract 上。
-  if (sidecarEscape !== undefined && sidecarFnRaw === undefined) {
+  if (sidecarEscape !== undefined && sidecarConstraintRaw === undefined) {
     return {
       fnName,
       params: [],
@@ -2152,26 +2794,127 @@ export function effectiveContract(
           }
         : {}),
       source: "handwritten",
-      escape: sidecarEscape,
+      escape: {
+        kind: sidecarEscape.kind,
+        ...(sidecarEscape.returns !== undefined ? { returns: sidecarEscape.returns } : {}),
+      },
+      ...(sidecarEscape.deprecation !== undefined ? { deprecation: sidecarEscape.deprecation } : {}),
+      ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
     };
   }
-  // ABS-01 fail-closed：ref 找不到同树 bind ⇒ 加载期诊断，该侧车不参与执法
-  // （不得退化成 any() = 假绿）
-  const unboundRefs = sidecarFnRaw ? collectUnboundRefs(sidecarFnRaw) : [];
-  if (unboundRefs.length > 0) {
+  // P2.13: klass(name, instance, ctor?, statics?) class-value contract.
+  // `params` are constructor parameters; the constructed value is always
+  // `brand(name, instance)` (no normal `returns` slot).
+  if (sidecarKlassRaw?.klass !== undefined) {
+    const klass = sidecarKlassRaw.klass;
+    const extra = new Map<string, NudoConstraint>();
+    if (sidecarExtraBinders !== undefined) {
+      for (const [name, constraint] of Object.entries(sidecarExtraBinders)) {
+        extra.set(name, constraint);
+      }
+    }
+    for (const [name, constraint] of klassThisBinders(klass)) {
+      if (!extra.has(name)) extra.set(name, constraint);
+    }
+    const binderAnalysis = analyzeConstraintBinders(sidecarKlassRaw, extra);
+    if (binderAnalysis.unbound.length > 0 || binderAnalysis.issues.length > 0) {
+      const parts: string[] = [];
+      if (binderAnalysis.unbound.length > 0) {
+        parts.push(
+          `has ref(${binderAnalysis.unbound.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree`,
+        );
+      }
+      for (const issue of binderAnalysis.issues) parts.push(issue);
+      collectDiag({
+        code: DIAG.contractLoad,
+        message: `sidecar '${opts.fromFile ?? ""}' class contract for '${fnName}' ${parts.join("; ")}`,
+        ...(sidecar.ok ? { file: sidecar.sidecarPath } : {}),
+      });
+      return undefined;
+    }
+    const binders = new Map<string, NudoConstraint>(extra);
+    for (const [name, constraint] of binderAnalysis.binders) binders.set(name, constraint);
+    const throwsKinds = throwConstraintToKinds(klass.ctor.throws);
+    return {
+      fnName,
+      params: Object.entries(klass.ctor.params).map(([param, constraint]) => ({
+        param,
+        constraint,
+      })),
+      ...(throwsKinds !== undefined ? { throws: { kinds: throwsKinds } } : {}),
+      ...(sidecar.ok
+        ? {
+            sidecarPath: sidecar.sidecarPath,
+            ...(sidecar.sidecarLine !== undefined
+              ? { sidecarLine: sidecar.sidecarLine }
+              : {}),
+          }
+        : {}),
+      source: sidecar.ok && sidecar.generated ? "generated" : "handwritten",
+      klass,
+      ...(binders.size > 0 ? { binders: Object.fromEntries(binders) } : {}),
+      ...(sidecarKlassRaw.deprecation !== undefined
+        ? { deprecation: sidecarKlassRaw.deprecation }
+        : {}),
+      ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
+    };
+  }
+  // ABS-01/P1.2.3 fail-closed：未绑定 ref / 环 / 缺字段 / 重复 bind 冲突 /
+  // union 分支歧义 → 加载期诊断，该侧车不参与执法（不得退化成 any() = 假绿）
+  const baseExtraBinders = new Map<string, NudoConstraint>(
+    Object.entries(sidecarExtraBinders ?? {}),
+  );
+  let binderAnalysis = sidecarFnRaw
+    ? analyzeConstraintBinders(
+        sidecarFnRaw,
+        baseExtraBinders.size > 0 ? baseExtraBinders : undefined,
+      )
+    : { binders: new Map<string, NudoConstraint>(), unbound: [], issues: [] };
+  let classThisBinder: Map<string, NudoConstraint> | undefined;
+  if (sidecarFnRaw && binderAnalysis.unbound.includes("This")) {
+    const extra = classInstanceThisBinderFor(source, fnName, opts.fromFile);
+    if (extra && !baseExtraBinders.has("This")) {
+      classThisBinder = extra;
+      const merged = new Map(baseExtraBinders);
+      for (const [name, constraint] of extra) {
+        if (!merged.has(name)) merged.set(name, constraint);
+      }
+      binderAnalysis = analyzeConstraintBinders(sidecarFnRaw, merged);
+    }
+  }
+  const unboundRefs = binderAnalysis.unbound;
+  const binderIssues = binderAnalysis.issues;
+  if (unboundRefs.length > 0 || binderIssues.length > 0) {
+    const parts: string[] = [];
+    if (unboundRefs.length > 0) {
+      parts.push(
+        `has ref(${unboundRefs.map((n) => JSON.stringify(n)).join(", ")}) without a matching bind(...) in the same constraint tree`,
+      );
+    }
+    for (const issue of binderIssues) parts.push(issue);
     collectDiag({
       code: DIAG.contractLoad,
-      message: `sidecar '${opts.fromFile ?? ""}' constraint for '${fnName}' has ref(${unboundRefs
-        .map((n) => JSON.stringify(n))
-        .join(", ")}) without a matching bind(...) in the same constraint tree`,
+      message: `sidecar '${opts.fromFile ?? ""}' constraint for '${fnName}' ${parts.join("; ")}`,
     });
   }
-  const sidecarFn = unboundRefs.length > 0 ? undefined : sidecarFnRaw;
-  const sidecarBinders = sidecarFn ? collectBinders(sidecarFn) : new Map<string, NudoConstraint>();
+  const sidecarFn =
+    unboundRefs.length > 0 || binderIssues.length > 0 ? undefined : sidecarFnRaw;
+  const sidecarBinders = sidecarFn
+    ? new Map<string, NudoConstraint>([
+        ...Object.entries(sidecarExtraBinders ?? {}),
+        ...(classThisBinder ?? []),
+        ...collectBinders(sidecarFn),
+      ])
+    : new Map<string, NudoConstraint>();
   const bindersField =
     sidecarBinders.size > 0 ? { binders: Object.fromEntries(sidecarBinders) } : {};
   const sidecarParamTexts = sidecar.ok ? sidecar.paramTexts : undefined;
   const sidecarGenerated = sidecar.ok && sidecar.generated;
+  const sidecarOverloads =
+    sidecarFn?.fn.overloads !== undefined && sidecarFn.fn.overloads.length > 0
+      ? sidecarFn.fn.overloads
+      : undefined;
+  const overloadsField = sidecarOverloads !== undefined ? { overloads: sidecarOverloads } : {};
   const sidecarParams = sidecarFn ? fnConstraintToEntryReqs(sidecarFn) : [];
   const sidecarParamSet = new Set(sidecarParams.map((p) => p.param));
   /** 侧车形参表达式原文（param → 原文；缺席 = 派生形参，回落 pred 全展） */
@@ -2242,8 +2985,10 @@ export function effectiveContract(
             }
           : {}),
         source: "generated",
+        ...(sidecarFn.deprecation !== undefined ? { deprecation: sidecarFn.deprecation } : {}),
         ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
         ...bindersField,
+        ...overloadsField,
         ...(generatedSegment !== undefined ? { generated: generatedSegment } : {}),
       };
     }
@@ -2391,8 +3136,22 @@ export function effectiveContract(
         }
       : {}),
     source: "handwritten",
-    ...(sidecarEscape !== undefined ? { escape: sidecarEscape } : {}),
+    ...(sidecar.ok && sidecar.positionalParams ? { positionalParams: true } : {}),
+    ...(sidecarFn?.deprecation !== undefined
+      ? { deprecation: sidecarFn.deprecation }
+      : sidecarEscape?.deprecation !== undefined
+        ? { deprecation: sidecarEscape.deprecation }
+        : {}),
+    ...(sidecarEscape !== undefined
+      ? {
+          escape: {
+            kind: sidecarEscape.kind,
+            ...(sidecarEscape.returns !== undefined ? { returns: sidecarEscape.returns } : {}),
+          },
+        }
+      : {}),
     ...bindersField,
+    ...overloadsField,
     ...(conflictParams.length > 0 || conflictReturns
       ? {
           conflict: {
@@ -2430,6 +3189,7 @@ function enqueueSidecarDeps(
   seen: Set<string>,
   queue: Array<{ spec: string; from: string }>,
 ): void {
+  if (!src.includes(".nudo.")) return;
   let ast: ReturnType<typeof parseSource>;
   try {
     ast = parseSource(src);
@@ -2440,7 +3200,7 @@ function enqueueSidecarDeps(
     if (stmt.type !== "ImportDeclaration") continue;
     const spec = stmt.source.value;
     if (!(spec.startsWith(".") || spec.startsWith("/"))) continue;
-    if (!(spec.endsWith(".nudo.js") || spec.endsWith(".nudo.ts"))) continue;
+    if (!(spec.endsWith(".nudo.js") || spec.endsWith(".nudo.mjs") || spec.endsWith(".nudo.ts"))) continue;
     const depPath = resolveDepPath(path, spec);
     if (seen.has(depPath)) continue;
     seen.add(depPath);
@@ -2615,27 +3375,98 @@ function fmtConstraint(c: NudoConstraint, depth: number = LAZY_DISPLAY_DEPTH): s
     if (c.isOptional) out += ".optional()";
     return out;
   };
-  // fn({ p: … }, returns, { throws: … })
+  // tuple([e0, e1], { rest?, holes? })
+  if (c.tuple) {
+    const els = c.tuple.elements.map((e) => fmtConstraint(e, depth)).join(", ");
+    const opts: string[] = [];
+    if (c.tuple.rest !== undefined)
+      opts.push(`rest: ${fmtConstraint(c.tuple.rest, depth)}`);
+    if (c.tuple.holes !== undefined && c.tuple.holes.length > 0)
+      opts.push(`holes: [${c.tuple.holes.join(", ")}]`);
+    return withChain(
+      `tuple([${els}]${opts.length > 0 ? `, { ${opts.join(", ")} }` : ""})`,
+    );
+  }
+  // brand("Name", shape)
+  if (c.brand)
+    return withChain(
+      `brand(${JSON.stringify(c.brand.name)}, ${fmtConstraint(c.brand.shape, depth)})`,
+    );
+  // klass(name, instance, ctor?, statics?)
+  if (c.klass) {
+    const k = c.klass;
+    const parts = [JSON.stringify(k.name), fmtConstraint(k.instance, depth)];
+    const defaultCtor = Object.keys(k.ctor.params).length === 0;
+    if (!defaultCtor || k.ctor.throws !== undefined) {
+      const ctorArgs = [
+        `{ ${Object.entries(k.ctor.params)
+          .map(([pk, pv]) => `${contractKeyTextOf(pk)}: ${fmtConstraint(pv, depth)}`)
+          .join(", ")} }`,
+      ];
+      if (k.ctor.throws !== undefined) {
+        ctorArgs.push(`{ throws: ${fmtConstraint(k.ctor.throws, depth)} }`);
+      }
+      parts.push(`fn(${ctorArgs.join(", ")})`);
+    }
+    if (k.statics !== undefined && Object.keys(k.statics).length > 0) {
+      parts.push(
+        `{ ${Object.entries(k.statics)
+          .map(([sk, sv]) => `${contractKeyTextOf(sk)}: ${fmtConstraint(sv, depth)}`)
+          .join(", ")} }`,
+      );
+    }
+    if (k.extends !== undefined) {
+      while (parts.length < 3) parts.push("undefined");
+      if (parts.length < 4) parts.push("undefined");
+      parts.push(
+        `{ extends: ${fmtConstraint({ __nudoConstraint: true, preds: [], klass: k.extends }, depth)} }`,
+      );
+    }
+    return withChain(`klass(${parts.join(", ")})`);
+  }
+  // eff("promise"|"generator", inner)
+  if (c.eff)
+    return withChain(
+      `eff(${JSON.stringify(c.eff.kind)}, ${fmtConstraint(c.eff.inner, depth)})`,
+    );
+  // fn({ p: … }, returns, { throws: … }) / overloads(fn(…), fn(…))
   if (c.fn) {
-    const args = [
-      `{ ${Object.entries(c.fn.params)
-        .map(([k, v]) => `${contractKeyTextOf(k)}: ${fmtConstraint(v, depth)}`)
-        .join(", ")} }`,
-    ];
-    if (c.fn.returns !== undefined) args.push(fmtConstraint(c.fn.returns, depth));
-    if (c.fn.throws !== undefined) args.push(`{ throws: ${fmtConstraint(c.fn.throws, depth)} }`);
-    return withChain(`fn(${args.join(", ")})`);
+    const fmtFn = (fn: NudoFnConstraint): string => {
+      const args = [
+        `{ ${Object.entries(fn.params)
+          .map(([k, v]) => `${contractKeyTextOf(k)}: ${fmtConstraint(v, depth)}`)
+          .join(", ")} }`,
+      ];
+      if (fn.returns !== undefined) args.push(fmtConstraint(fn.returns, depth));
+      if (fn.throws !== undefined) args.push(`{ throws: ${fmtConstraint(fn.throws, depth)} }`);
+      return `fn(${args.join(", ")})`;
+    };
+    if (c.fn.overloads !== undefined && c.fn.overloads.length > 0) {
+      return withChain(`overloads(${c.fn.overloads.map(fmtFn).join(", ")})`);
+    }
+    return withChain(fmtFn(c.fn));
   }
   // union(m1, m2, …)
   if (c.members)
     return withChain(`union(${c.members.map((m) => fmtConstraint(m, depth)).join(", ")})`);
-  // shape({ x: …, y?: … })（isOptional 字段加 ?）
-  if (c.fields) {
-    const fs = Object.entries(c.fields).map(([k, f]) => {
-      const opt = f.optional || f.constraint.isOptional ? "?" : "";
-      return `${contractKeyTextOf(k)}${opt}: ${fmtConstraint(f.constraint, depth)}`;
-    });
-    return withChain(`shape({ ${fs.join(", ")} })`);
+  // record(key, value) / shape({ ... }) + record(…) / shape({ x: …, y?: … })
+  if (c.fields || c.index) {
+    let base: string;
+    if (c.fields) {
+      const fs = Object.entries(c.fields).map(([k, f]) => {
+        const opt = f.optional || f.constraint.isOptional ? "?" : "";
+        const ro = f.readonly === true ? ".readonly()" : "";
+        return `${contractKeyTextOf(k)}${opt}: ${fmtConstraint(f.constraint, depth)}${ro}`;
+      });
+      base = `shape({ ${fs.join(", ")} })`;
+    } else {
+      base = "";
+    }
+    if (c.index) {
+      const rec = `record(${fmtConstraint(c.index.key, depth)}, ${fmtConstraint(c.index.value, depth)})`;
+      base = base === "" ? rec : `and(${base}, ${rec})`;
+    }
+    return withChain(base);
   }
   // array(…)
   if (c.element) return withChain(`array(${fmtConstraint(c.element, depth)})`);
@@ -2665,6 +3496,12 @@ export function formatConstraint(c: NudoConstraint): string {
 
 /** EffectiveContract → 契约展示串（与 CLI contract 打印同口径，不含函数名） */
 export function formatEffectiveContractDisplay(eff: EffectiveContract): string {
+  if (eff.klass !== undefined) {
+    const params = eff.params
+      .map((p) => `${p.param}: ${p.display ?? formatConstraint(p.constraint)}`)
+      .join(", ");
+    return `new ${eff.klass.name}(${params})`;
+  }
   if (eff.escape !== undefined) {
     const params = eff.params
       .map((p) => `${p.param}: ${p.display ?? formatConstraint(p.constraint)}`)
@@ -2725,7 +3562,7 @@ export function contractTierOf(
   fromFile: string,
   opts: ContractTierOpts = {},
 ): ContractTierInfo | undefined {
-  if (!localNamedExports(source).has(fnName)) return undefined;
+  if (!localNamedExports(source, fromFile).has(fnName)) return undefined;
   const eff = effectiveContract(source, fnName, { fromFile, ...opts });
   const src: ContractSource = eff?.source ?? "implicit";
   if (eff && src !== "implicit") {
@@ -2757,7 +3594,7 @@ export function contractTierOf(
 function isTopLevelFunctionBinding(source: string, name: string): boolean {
   let ast: ReturnType<typeof parseSource>;
   try {
-    ast = parseSource(source, { errorRecovery: true });
+    ast = parseSourceLenient(source);
   } catch {
     return false; // 解析失败：不冒充 implicit 档（宁可不在档里）
   }

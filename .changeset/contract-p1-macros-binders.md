@@ -1,0 +1,6 @@
+---
+"@nudojs/core": minor
+---
+
+- Core: add structural contract macros `keySet`, `indexed`, `mapped`, `template`, and `when` as sidecar-injected builders that expand to ordinary constraints (no new IR or checker). `keySet` enumerates finite shape keys and index key primitives; `indexed` selects finite fields (adding `undefined` for optional fields) or an exact index key; `mapped` renames/drops fields and adjusts optional/readonly modifiers while mapping index value constraints; `template` expands finite literal unions up to `TEMPLATE_EXPANSION_CAP = 256`; `when` distributes over finite union targets using static subset/disjoint decisions and fails closed on partial overlap or any/unknown domains. Macro inputs reject refs/binders/lazy constraints and symbol/prototype keys where unsupported.
+- Core: harden `bind`/`ref`/`rel`: duplicate same-name binders with different normalized constraints fail closed, union branches must bind the same infer names, `ref(...).at(path)` now projects the bound field domain with optionality in absorption/instantiation, and ref cycles/missing fields are reported at load as `nudo:contract-load`. `shape()` rejects symbol keys instead of silently dropping them.

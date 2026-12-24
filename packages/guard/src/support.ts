@@ -11,12 +11,118 @@
  * encode); semantic precedence / widen / optional / nullish decisions already
  * happened in `resolveEntrySemantics`. Renderers must not fork or widen it.
  */
-import { isDeclaredAnyAbs } from "@nudojs/service/emit";
+import { isDeclaredAnyAbs, normalizeProjectionTupleHoles } from "@nudojs/service/emit";
 import type { Abs, LiteralValue, PrimName } from "@nudojs/core";
 import type { GuardDiagnostic, GuardDiagnosticCode } from "./types.ts";
 import type { EntrySemantics } from "./types.ts";
 
+export { normalizeProjectionTupleHoles };
+
 export const GUARD_MAX_DEPTH = 64;
+
+/**
+ * Standard runtime brands expressible by the validator projections. A brand is
+ * rendered as an `instanceof` check against the corresponding `globalThis`
+ * constructor; names are exact (generic spellings like `Map<string, number>`
+ * are not in this set and remain unsupported).
+ */
+export const SUPPORTED_PROJECTION_BRANDS: ReadonlySet<string> = new Set([
+  "Date",
+  "RegExp",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "ArrayBuffer",
+  "SharedArrayBuffer",
+  "DataView",
+  "Int8Array",
+  "Uint8Array",
+  "Uint8ClampedArray",
+  "Int16Array",
+  "Uint16Array",
+  "Int32Array",
+  "Uint32Array",
+  "Float16Array",
+  "Float32Array",
+  "Float64Array",
+  "BigInt64Array",
+  "BigUint64Array",
+  "Error",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "AggregateError",
+  "Promise",
+  "URL",
+  "URLSearchParams",
+  "TextEncoder",
+  "TextDecoder",
+]);
+
+export function isSupportedProjectionBrand(name: string): boolean {
+  return SUPPORTED_PROJECTION_BRANDS.has(name);
+}
+
+/** Module binding name for the consumer brand-registry namespace import. */
+export const PROJECTION_BRAND_REGISTRY_IMPORT = "__nudoBrands";
+
+/** ESM import line for the consumer brand-registry module. */
+export function projectionBrandRegistryImport(specifier: string): string {
+  return `import * as ${PROJECTION_BRAND_REGISTRY_IMPORT} from ${JSON.stringify(specifier)};`;
+}
+
+/**
+ * Shared consumer-registry brand check emitted by every projection when a
+ * non-standard brand name is rendered with a configured brand registry. The
+ * generated code references the brand name only (never serialized JS); a
+ * missing/non-function registry export, or a predicate that throws, fails
+ * closed (returns false).
+ */
+export const PROJECTION_REGISTRY_BRAND_HELPER = [
+  "function __isRegistryBrand(v, name) {",
+  `  const check = ${PROJECTION_BRAND_REGISTRY_IMPORT}[name];`,
+  '  if (typeof check !== "function") return false;',
+  "  try {",
+  "    return check(v) === true;",
+  "  } catch {",
+  "    return false;",
+  "  }",
+  "}",
+].join("\n");
+
+/**
+ * Shared runtime brand / effect check emitted by every projection when a
+ * supported brand or effect shape is rendered. Both helpers are safe when the
+ * relevant globals are absent (no ReferenceError); a missing global fails closed.
+ *
+ * `__isGenerator` checks the generator object protocol (next/return/throw and
+ * the sync/async iterator method) plus the intrinsic `[object Generator]` /
+ * `[object AsyncGenerator]` tag. It validates the generator container only,
+ * never yielded/returned values.
+ */
+export const PROJECTION_BRAND_HELPER = [
+  "function __isBrand(v, name) {",
+  "  const ctor = globalThis[name];",
+  '  if (typeof ctor !== "function") return false;',
+  "  const proto = ctor.prototype;",
+  '  if (proto === null || (typeof proto !== "object" && typeof proto !== "function")) return false;',
+  "  return v instanceof ctor;",
+  "}",
+  "function __isGenerator(v) {",
+  '  if (v === null || typeof v !== "object") return false;',
+  "  const tag = Object.prototype.toString.call(v);",
+  '  if (tag !== "[object Generator]" && tag !== "[object AsyncGenerator]") return false;',
+  '  if (typeof v.next !== "function" || typeof v.return !== "function" || typeof v.throw !== "function") return false;',
+  "  const sym = globalThis.Symbol;",
+  "  if (sym === undefined) return false;",
+  '  const iter = tag === "[object Generator]" ? sym.iterator : sym.asyncIterator;',
+  '  return typeof iter === "symbol" && typeof v[iter] === "function";',
+  "}",
+].join("\n");
 
 export type ProjectionSupportCode = "unsupported" | "invalid-entry";
 
@@ -31,6 +137,8 @@ export type ProjectionSupportIssue = {
 export type ProjectionSupportContext = {
   entry: string;
   issues: ProjectionSupportIssue[];
+  /** Consumer brand registry configured: non-standard brand names resolve by name. */
+  brandRegistry?: boolean;
 };
 
 export type ProjectionObjSlot<R> = {
@@ -39,13 +147,25 @@ export type ProjectionObjSlot<R> = {
   value: R;
 };
 
+export type ProjectionObjIndex<R> = {
+  key: "string" | "number";
+  value: R;
+};
+
+export type ProjectionObjMeta<R> = {
+  open: boolean;
+  index?: ProjectionObjIndex<R>;
+};
+
 /**
  * Output visitor for the canonical traversal. Composites receive already
  * rendered children; a visitor is only invoked when all children are supported.
  * `tuple` passes `hasRest` separately so an explicit rest schema can be
- * distinguished from an absent one. For `obj`, `meta.open` is analysis-only
- * key-set completeness; runtime validators are structural like TS: every plain
- * object shape validates declared own slots and allows extra own keys.
+ * distinguished from an absent one, and `holes` as normalized sorted unique
+ * hole indices inside the fixed tuple prefix. For `obj`, `meta.open` is
+ * analysis-only key-set completeness; runtime validators are structural like
+ * TS: every plain object shape validates declared own slots and allows extra
+ * own keys.
  */
 export type ProjectionVisitors<R> = {
   lit: (a: Abs, value: LiteralValue) => R;
@@ -53,9 +173,18 @@ export type ProjectionVisitors<R> = {
   never: (a: Abs) => R;
   prim: (a: Abs, type: PrimName) => R;
   arr: (a: Abs, element: R) => R;
-  tuple: (a: Abs, elements: readonly R[], rest: R | undefined, hasRest: boolean) => R;
+  tuple: (
+    a: Abs,
+    elements: readonly R[],
+    rest: R | undefined,
+    hasRest: boolean,
+    holes: readonly number[],
+  ) => R;
   sum: (a: Abs, members: readonly R[]) => R;
-  obj: (a: Abs, slots: readonly ProjectionObjSlot<R>[], meta: { open: boolean }) => R;
+  obj: (a: Abs, slots: readonly ProjectionObjSlot<R>[], meta: ProjectionObjMeta<R>) => R;
+  fn: (a: Abs) => R;
+  brand: (a: Abs, name: string) => R;
+  eff: (a: Abs, kind: "promise" | "generator") => R;
 };
 
 function push(
@@ -65,6 +194,12 @@ function push(
   message: string,
 ): void {
   ctx.issues.push({ code, entry: ctx.entry, path, message });
+}
+
+function supportedIndexKeyType(a: Abs): "string" | "number" | undefined {
+  if (a.term !== undefined) return undefined;
+  if (a.shape.k !== "prim") return undefined;
+  return a.shape.type === "string" || a.shape.type === "number" ? a.shape.type : undefined;
 }
 
 function literalMatchesPrimShape(a: Abs): boolean {
@@ -133,14 +268,16 @@ function walkNode<R>(
         return element === undefined ? undefined : visitors.arr(a, element);
       }
       case "tuple": {
-        if (shape.holes !== undefined && shape.holes.length > 0) {
-          push(ctx, "unsupported", path, "tuple holes are not supported by guard v1");
-          return undefined;
-        }
+        const holes = normalizeProjectionTupleHoles(shape.holes, shape.elements.length);
+        const holeSet = new Set(holes);
         let ok = true;
         const elements: R[] = [];
         shape.elements.forEach((el, i) => {
-          const rendered = walkNode(el, `${path}[${i}]`, ctx, visitors, seen, depth + 1);
+          // A hole slot is absent at runtime (`i in v === false`); its element
+          // Abs is not part of the projected domain and must not be diagnosed.
+          const rendered = holeSet.has(i)
+            ? visitors.lit(el, undefined)
+            : walkNode(el, `${path}[${i}]`, ctx, visitors, seen, depth + 1);
           if (rendered === undefined) ok = false;
           else elements.push(rendered);
         });
@@ -151,7 +288,7 @@ function walkNode<R>(
           else rest = rendered;
         }
         if (!ok) return undefined;
-        return visitors.tuple(a, elements, rest, shape.rest !== undefined);
+        return visitors.tuple(a, elements, rest, shape.rest !== undefined, holes);
       }
       case "sum": {
         if (shape.members.length === 0) {
@@ -173,11 +310,24 @@ function walkNode<R>(
           push(ctx, "unsupported", path, "array-view object shapes are not supported by guard v1");
           return undefined;
         }
-        if (shape.index !== undefined) {
-          push(ctx, "unsupported", path, "index signatures are not supported by guard v1");
-          return undefined;
-        }
         let ok = true;
+        let index: ProjectionObjIndex<R> | undefined;
+        if (shape.index !== undefined) {
+          const keyType = supportedIndexKeyType(shape.index.key);
+          if (keyType === undefined) {
+            push(
+              ctx,
+              "unsupported",
+              `${path}[index]`,
+              "index signature keys are only supported for primitive string or number shapes",
+            );
+            ok = false;
+          } else {
+            const value = walkNode(shape.index.value, `${path}[*]`, ctx, visitors, seen, depth + 1);
+            if (value === undefined) ok = false;
+            else index = { key: keyType, value };
+          }
+        }
         const slots: ProjectionObjSlot<R>[] = [];
         for (const [key, slot] of Object.entries(shape.slots)) {
           if (slot.internal === true) {
@@ -195,16 +345,37 @@ function walkNode<R>(
           else slots.push({ key, optional: slot.optional === true, value });
         }
         if (!ok) return undefined;
-        return visitors.obj(a, slots, { open: shape.open === true });
+        return visitors.obj(a, slots, {
+          open: shape.open === true,
+          ...(index !== undefined ? { index } : {}),
+        });
       }
       case "fn":
-        push(ctx, "unsupported", path, "function-valued shapes are not supported by guard v1");
-        return undefined;
+        // Function shapes are validated as callable containers only; parameter
+        // and return types are not enforced at runtime.
+        return visitors.fn(a);
       case "brand":
-        push(ctx, "unsupported", path, `branded shape "${shape.name}" is not supported by guard v1`);
-        return undefined;
+        if (shape.ctor === true) {
+          push(ctx, "unsupported", path, `branded shape "${shape.name}" (constructor value) is not supported by guard v1`);
+          return undefined;
+        }
+        if (!isSupportedProjectionBrand(shape.name) && ctx.brandRegistry !== true) {
+          push(ctx, "unsupported", path, `branded shape "${shape.name}" is not supported by guard v1`);
+          return undefined;
+        }
+        return visitors.brand(a, shape.name);
       case "eff":
-        push(ctx, "unsupported", path, `${shape.eff} effect shapes are not supported by guard v1`);
+        if (shape.eff === "promise" || shape.eff === "generator") {
+          // Effect shapes are validated as containers only (Promise brand /
+          // generator protocol); inner element types are not inspected.
+          return visitors.eff(a, shape.eff);
+        }
+        push(
+          ctx,
+          "unsupported",
+          path,
+          `effect shape "${String(shape.eff)}" is not supported by guard v1`,
+        );
         return undefined;
       default: {
         const exhaustive: never = shape;
@@ -237,36 +408,80 @@ const SUPPORT_VISITORS: ProjectionVisitors<boolean> = {
   tuple: () => true,
   sum: () => true,
   obj: () => true,
+  fn: () => true,
+  brand: () => true,
+  eff: () => true,
 };
 
 /**
  * Canonical supported-subset analysis for one EntrySemantics entry. Issues are
  * appended in traversal order; exactly the same checks run for guard and schema.
  */
+export type ProjectionSupportOptions = {
+  /** A consumer brand-registry module is configured (non-standard brands resolve by name). */
+  brandRegistry?: boolean;
+};
+
 export function analyzeProjectionEntry(
   entry: EntrySemantics,
   includeReturn: boolean,
   issues: ProjectionSupportIssue[],
+  options: ProjectionSupportOptions = {},
 ): boolean {
   const before = issues.length;
   const ctx: ProjectionSupportContext = {
     entry: typeof entry.name === "string" ? entry.name : "<unnamed>",
     issues,
+    ...(options.brandRegistry === true ? { brandRegistry: true } : {}),
   };
   if (typeof entry.name !== "string" || entry.name.length === 0) {
     push(ctx, "invalid-entry", "entry", "entry name must be a non-empty string");
     return false;
   }
-  if (entry.signatureKind !== "main" && entry.signatureKind !== "contractOnly") {
+  if (
+    entry.signatureKind !== "main" &&
+    entry.signatureKind !== "contractOnly" &&
+    entry.signatureKind !== "restArgs"
+  ) {
     push(
       ctx,
       "unsupported",
       "entry",
-      `signature kind "${entry.signatureKind}" (generic/HOF/rest-args) is not supported by guard v1`,
+      `signature kind "${entry.signatureKind}" (generic/HOF) is not supported by guard v1`,
+    );
+    return false;
+  }
+  if (entry.relational !== undefined && entry.relational.length > 0) {
+    push(
+      ctx,
+      "unsupported",
+      "entry",
+      `relational contract obligation(s) ${entry.relational.join(", ")} are check-only and cannot be validated at runtime`,
     );
     return false;
   }
   entry.params.forEach((param, i) => {
+    if (param.rest) {
+      // Rest arguments are projected as the collected argument array (guard
+      // slices `args`; schema/standard render tuple-rest/element loops). That
+      // container must bind an array shape at the tail, and the element domain
+      // is walked as `args[i][]` (unknown/any elements fail closed like any
+      // other unsupported sub-shape).
+      const malformed: string[] = [];
+      if (param.abs.shape.k !== "arr") {
+        malformed.push("rest parameter must bind an array shape");
+      }
+      if (i !== entry.params.length - 1) {
+        malformed.push("rest parameter must be the last parameter");
+      }
+      if (param.optional === true) {
+        malformed.push("rest parameter cannot be optional");
+      }
+      if (malformed.length > 0) {
+        push(ctx, "unsupported", `args[${i}]`, `malformed rest parameter: ${malformed.join("; ")}`);
+        return;
+      }
+    }
     walkProjectionAbs(param.abs, `args[${i}]`, ctx, SUPPORT_VISITORS);
   });
   if (includeReturn) {
@@ -301,9 +516,10 @@ export function analyzeGuardEntry(
   entry: EntrySemantics,
   includeReturn: boolean,
   diagnostics: GuardDiagnostic[],
+  options: ProjectionSupportOptions = {},
 ): boolean {
   const issues: ProjectionSupportIssue[] = [];
-  const ok = analyzeProjectionEntry(entry, includeReturn, issues);
+  const ok = analyzeProjectionEntry(entry, includeReturn, issues, options);
   for (const issue of issues) {
     const code: GuardDiagnosticCode =
       issue.code === "invalid-entry" ? "guard-invalid-entry" : "guard-unsupported";

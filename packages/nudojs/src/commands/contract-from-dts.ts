@@ -40,9 +40,25 @@
  * dry-run 也 exit 1，但 diff 照打）。dry-run **绝不写盘**。
  */
 import { readFileSync, existsSync, statSync, type Stats } from "node:fs";
-import { resolve, relative, basename, dirname, join, isAbsolute } from "node:path";
+import { resolve, basename, dirname, join, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
+import { USAGE_ERROR_CODE } from "@nudojs/service";
+import { DIAG } from "@nudojs/core/internal";
 import { relFromCwd } from "./shared.ts";
+
+type FromDtsJsonError = {
+  path: string;
+  code: string;
+  message: string;
+  suggestion?: string;
+};
+
+type FromDtsJsonAcceptTarget = {
+  name?: string;
+  file: string;
+  sidecar: string;
+  bound: boolean;
+};
 
 /**
  * 草稿正文指纹（族 20 · Bug 944）—— 与
@@ -96,6 +112,8 @@ export async function runContractFromDts(
      * （沿用既有「契约草稿写盘守卫」旋钮，不新增产品面）。
      */
     force?: boolean;
+    /** `--json` 机器面：stdout 恒为一份 JSON 数组（成功一项；路径/用法错误进 `pathErrors[]`）。 */
+    json?: boolean;
   },
 ): Promise<void> {
   const { dtsPathToContractDraft, dtsToContractDraft } = await import("@nudojs/harvester");
@@ -105,21 +123,62 @@ export async function runContractFromDts(
   );
   const { sidecarPathOf } = await import("@nudojs/core");
 
-  if (paths.length === 0) {
-    console.error(
-      "Usage error: `nudo contract --from-dts` needs a .d.ts file, a directory, or an npm package name.",
+  const jsonMode = opts.json === true;
+  const relOf = (p: string): string => relFromCwd(p) || p;
+  const pathErrorsJson = (errors: FromDtsJsonError[]): string =>
+    JSON.stringify(
+      [
+        {
+          pathErrors: errors.map((e) => ({
+            path: e.path,
+            code: e.code,
+            message: e.message,
+            ...(e.suggestion ? { suggestion: e.suggestion } : {}),
+          })),
+        },
+      ],
+      null,
+      2,
     );
+
+  if (paths.length === 0) {
+    const message =
+      "Usage error: `nudo contract --from-dts` needs a .d.ts file, a directory, or an npm package name.";
+    if (jsonMode) {
+      console.log(pathErrorsJson([{ path: "", code: USAGE_ERROR_CODE, message }]));
+    } else {
+      console.error(message);
+    }
     process.exitCode = 1;
     return;
   }
 
   let label = "dts";
   let dtsFiles: string[] = [];
-  // 路径形态（./x、/x、含分隔符）必须是存在的文件/目录——拼错路径不得
-  // 回落成 npm 包名（旧实现报误导性 no .d.ts files found）；
-  // 裸名（无分隔符）仍按包名 harvest。
+  const inputs: Array<{ input: string; files: string[] }> = [];
+  const isAcceptedInput = (p: string): boolean => /\.(?:d\.)?[mc]?ts$/.test(p);
+  // 路径形态（./x、/x、含分隔符、带 TS/声明扩展名）必须是存在的文件/目录——
+  // 拼错路径不得回落成 npm 包名（旧实现报误导性 no .d.ts files found）；
+  // 裸名（无分隔符且无 TS 扩展名）仍按包名 harvest。
   const isPathLike = (p: string): boolean =>
-    p.startsWith(".") || isAbsolute(p) || /[/\\]/.test(p);
+    p.startsWith(".") || isAbsolute(p) || /[/\\]/.test(p) || isAcceptedInput(p);
+  /** `.js`/`.mjs`/`.cjs` 等运行时输入的声明兄弟（按扩展名族选 `.d.ts` / `.d.mts` / `.d.cts`）。 */
+  const declarationSiblingOf = (file: string): string | undefined => {
+    const ext = /\.[cm]?[jt]sx?$/.exec(file)?.[0];
+    if (!ext) return undefined;
+    const stem = file.slice(0, -ext.length);
+    const candidates =
+      ext === ".mjs"
+        ? [".d.mts", ".d.ts"]
+        : ext === ".cjs"
+          ? [".d.cts", ".d.ts"]
+          : [".d.ts"];
+    for (const c of candidates) {
+      const p = `${stem}${c}`;
+      if (existsSync(p)) return p;
+    }
+    return undefined;
+  };
   const missingPaths: string[] = [];
   const barePkgs: string[] = [];
   /** 目录模式下遍历不到的目录数（族 27 Bug 1015）——并进最终汇总行 */
@@ -132,7 +191,12 @@ export async function runContractFromDts(
     try {
       st = statSync(abs, { throwIfNoEntry: false });
     } catch (err) {
-      console.error(`error: cannot access ${p}: ${(err as Error).message}`);
+      const message = `error: cannot access ${p}: ${(err as Error).message}`;
+      if (jsonMode) {
+        console.log(pathErrorsJson([{ path: p, code: DIAG.pathIo, message }]));
+      } else {
+        console.error(message);
+      }
       process.exitCode = 1;
       return;
     }
@@ -144,41 +208,87 @@ export async function runContractFromDts(
     if (st.isDirectory()) {
       const r = dtsPathToContractDraft(abs, basename(abs));
       dtsFiles.push(...r.files);
+      inputs.push({ input: p, files: r.files });
       // 族 27 Bug 1015：目录模式下 `dtsPathToContractDraft` 统计的
       // 「遍历不到的目录」必须并进最终汇总行 —— 否则 CLI 只取 `r.files`
       // 丢掉 stats ⇒ 汇总行说「0 skipped」而实际丢了东西。
       droppedDirs += r.stats.droppedDirs ?? 0;
-    } else if (/\.(d\.)?(m)?ts$/.test(abs) && !abs.endsWith(".d.ts.map")) {
-      // .d.ts 或带注解的 .ts 源（迁移：从原 TS 逆向契约）
+    } else if (isAcceptedInput(abs)) {
+      // .d.ts / .d.mts / .d.cts 或带注解的 .ts / .mts / .cts 源（迁移：从原 TS 逆向契约）
       dtsFiles.push(abs);
+      inputs.push({ input: p, files: [abs] });
     } else {
-      const sibling = abs.replace(/\.[cm]?[jt]sx?$/, ".d.ts");
-      if (existsSync(sibling)) dtsFiles.push(sibling);
+      const sibling = declarationSiblingOf(abs);
+      if (sibling) dtsFiles.push(sibling);
+      inputs.push({ input: p, files: sibling ? [sibling] : [] });
     }
   }
   if (missingPaths.length > 0) {
-    console.error(`error: path not found for --from-dts: ${missingPaths.join(", ")}`);
+    if (jsonMode) {
+      console.log(
+        pathErrorsJson(
+          missingPaths.map((p) => ({
+            path: p,
+            code: DIAG.pathNotFound,
+            message: `path not found for --from-dts: ${p}`,
+            suggestion:
+              "check the path, or pass an existing .d.ts/.ts file, a directory, or an npm package name",
+          })),
+        ),
+      );
+    } else {
+      console.error(`error: path not found for --from-dts: ${missingPaths.join(", ")}`);
+    }
     process.exitCode = 1;
     return;
   }
   for (const pkg of barePkgs) {
     const h = harvestPackage(pkg, process.cwd());
     if ("error" in h) {
-      console.error(h.error);
+      if (jsonMode) {
+        console.log(
+          pathErrorsJson([
+            {
+              path: pkg,
+              code: DIAG.pathNotFound,
+              message: h.error,
+              suggestion:
+                "install the package with its declarations, or pass a path to the declaration file",
+            },
+          ]),
+        );
+      } else {
+        console.error(h.error);
+      }
       process.exitCode = 1;
       return;
     }
     dtsFiles.push(...h.dtsFiles);
+    inputs.push({ input: pkg, files: h.dtsFiles });
     label = pkg;
   }
   dtsFiles = [...new Set(dtsFiles)];
   if (dtsFiles.length === 0) {
-    console.error("error: no .d.ts files found for --from-dts");
+    const message = "error: no .d.ts files found for --from-dts";
+    if (jsonMode) {
+      console.log(
+        pathErrorsJson([
+          {
+            path: paths.join(", "),
+            code: DIAG.pathNotFound,
+            message,
+            suggestion: "pass an existing .d.ts/.ts declaration source or directory",
+          },
+        ]),
+      );
+    } else {
+      console.error(message);
+    }
     process.exitCode = 1;
     return;
   }
   if (label === "dts" && dtsFiles[0]) {
-    label = basename(dtsFiles[0]).replace(/\.d\.ts$/, "");
+    label = basename(dtsFiles[0]).replace(/\.d\.[mc]?ts$/, "");
   }
 
   /**
@@ -218,9 +328,19 @@ export async function runContractFromDts(
     return { sidecar: sidecarPathOf(inputPath), bound: false };
   }
 
+  const acceptCache = new Map<string, { sidecar: string; bound: boolean }>();
+  const acceptOf = (file: string): { sidecar: string; bound: boolean } => {
+    let hit = acceptCache.get(file);
+    if (!hit) {
+      hit = acceptSidecarFor(file);
+      acceptCache.set(file, hit);
+    }
+    return hit;
+  };
+
   // 单文件模式才有**单一**接受目标；多文件合并草稿逐导出点名（见下）。草稿
   // 正文的「copy it into …」只在单文件模式可写准。
-  const singleAccept = dtsFiles.length === 1 ? acceptSidecarFor(dtsFiles[0]!) : undefined;
+  const singleAccept = dtsFiles.length === 1 ? acceptOf(dtsFiles[0]!) : undefined;
 
   // 草稿正文里的接受目标：单文件模式点名会绑定的那个侧车，多文件模式缺省
   // （没有单一目标，正文只能保留 `<target>.nudo.js` 的占位说法）。
@@ -254,12 +374,17 @@ export async function runContractFromDts(
   // 给出单一接受目标 ⇒ 照提示把来自 b.d.ts 的 beta 放进 a.nudo.ts 永不绑定
   // （静默假绿：beta(1) 查不出违例）。
   // ⇒ 逐导出标注来源 .d.ts + 它**自己**模块的侧车；单文件模式保持原提示逐字不变。
-  const perFileExport = new Map<string, string>();
+  const perFileExport = new Map<string, { file: string; dsl?: string }>();
   if (dtsFiles.length > 1) {
     for (const f of dtsFiles) {
       // 逐文件重跑同一投影器，只为拿到「导出名 → 来源文件」映射（不写盘、不改 harvester）。
       for (const e of dtsToContractDraft([f]).exports) {
-        if (!perFileExport.has(e.name)) perFileExport.set(e.name, f);
+        const prev = perFileExport.get(e.name);
+        // 与 dtsToContractDraft 的合并去重同口径：已有 dsl 的条目先到先得；
+        // 先到的只是 skipped 条目时，后来的可投影条目才补上来源。
+        if (prev && prev.dsl !== undefined) continue;
+        if (prev && e.dsl === undefined) continue;
+        perFileExport.set(e.name, { file: f, dsl: e.dsl });
       }
     }
   }
@@ -268,21 +393,154 @@ export async function runContractFromDts(
       ? draft.exports
           .filter((e) => e.dsl !== undefined)
           .map((e) => {
-            const fromFile = perFileExport.get(e.name);
+            const fromFile = perFileExport.get(e.name)?.file;
             // BUG-038：点名的必须是**会绑定**的侧车 —— `.d.ts` 源的侧车在运行时
             // 模块旁边（`b.d.ts` + `b.js` ⇒ `b.nudo.js`），`.d.ts` 相对名
             // （`b.nudo.ts`）绑不到任何分析目标。
-            const accept = fromFile ? acceptSidecarFor(fromFile) : undefined;
+            const accept = fromFile ? acceptOf(fromFile) : undefined;
             return {
               name: e.name,
               from: fromFile ? basename(fromFile) : "unknown source",
-              sidecarRel: accept
-                ? relFromCwd(accept.sidecar) || accept.sidecar
-                : undefined,
+              sidecarRel: accept ? relOf(accept.sidecar) : undefined,
               unbound: accept !== undefined && !accept.bound,
             };
           })
       : [];
+  const acceptTargetsJson: FromDtsJsonAcceptTarget[] =
+    dtsFiles.length === 1 && singleAccept
+      ? [{ file: relOf(anchor), sidecar: sidecarRel, bound: singleAccept.bound }]
+      : draft.exports
+          .filter((e) => e.dsl !== undefined)
+          .map((e) => {
+            const fromFile = perFileExport.get(e.name)?.file;
+            const accept = fromFile ? acceptOf(fromFile) : undefined;
+            return {
+              name: e.name,
+              file: fromFile ? relOf(fromFile) : relOf(anchor),
+              sidecar: accept ? relOf(accept.sidecar) : relOf(sidecarPathOf(anchor)),
+              bound: accept?.bound === true,
+            };
+          });
+
+  if (jsonMode) {
+    let prev: string | undefined;
+    try {
+      prev = existsSync(outPath) ? readFileSync(outPath, "utf-8") : undefined;
+    } catch (err) {
+      console.log(
+        pathErrorsJson([
+          {
+            path: outRel,
+            code: DIAG.pathIo,
+            message: `error: cannot read existing draft ${outRel}: ${(err as Error).message}`,
+          },
+        ]),
+      );
+      process.exitCode = 1;
+      return;
+    }
+    const diff = unifiedDiff(prev ?? "", draftSource, outRel);
+    const draftable = draft.exports.some((e) => e.dsl !== undefined);
+    const writeState: Record<string, unknown> = {
+      requested: opts.write === true,
+      dryRun: opts.dryRun === true,
+      changed: prev !== draftSource,
+      draftable,
+      written: false,
+      existed: prev !== undefined,
+    };
+    const errors: Array<{ code: string; message: string }> = [];
+    if (opts.write) {
+      const force = opts.force === true || process.env.NUDO_DRAFT_FORCE === "1";
+      if (prev !== undefined && prev !== draftSource && !force) {
+        writeState.refused = "exists-differs";
+        errors.push({
+          code: DIAG.pathIo,
+          message: `error: draft exists and differs: ${outRel} — refusing to overwrite`,
+        });
+        process.exitCode = 1;
+      } else {
+        const projectDir = nearestPackageRoot(dirname(anchor));
+        try {
+          const write = writeContractDraft(anchor, draftSource, {
+            dryRun: opts.dryRun,
+            ...(projectDir ? { projectDir } : {}),
+            entries: draft.exports,
+          });
+          writeState.changed = write.changed;
+          writeState.draftable = write.draftable;
+          writeState.written = write.written;
+          if (write.skipped === "hand-edited") {
+            writeState.skipped = "hand-edited";
+            writeState.refused = "hand-edited";
+            errors.push({
+              code: DIAG.pathIo,
+              message: `error: draft exists and was hand-edited — not overwritten: ${outRel}`,
+            });
+            process.exitCode = 1;
+          } else if (!opts.dryRun && !write.draftable) {
+            writeState.refused = "no-writable-exports";
+            errors.push({
+              code: DIAG.pathIo,
+              message: `${outRel}: draft has no writable exports; nothing written`,
+            });
+            process.exitCode = 1;
+          } else if (opts.dryRun && write.changed && write.draftable) {
+            writeState.wouldWrite = true;
+          }
+        } catch (err) {
+          writeState.refused = "write-error";
+          errors.push({ code: DIAG.pathIo, message: `error: ${(err as Error).message}` });
+          process.exitCode = 1;
+        }
+      }
+    }
+    const exportsJson = draft.exports.map((e) => {
+      const fromFile = dtsFiles.length > 1 ? perFileExport.get(e.name)?.file : anchor;
+      return {
+        name: e.name,
+        file: relOf(fromFile ?? anchor),
+        ...(e.dsl !== undefined ? { dsl: e.dsl } : {}),
+        ...(e.note !== undefined ? { note: e.note } : {}),
+        ...(e.partial === true ? { partial: true } : {}),
+        ...(e.dsl === undefined ? { skipped: true } : {}),
+      };
+    });
+    const stats = {
+      files: draft.stats.files,
+      exports: draft.stats.exports,
+      projectable: draft.stats.exports,
+      skipped: draft.stats.skipped,
+      ...(draft.stats.droppedFiles !== undefined ? { droppedFiles: draft.stats.droppedFiles } : {}),
+      ...(draft.stats.droppedDirs !== undefined ? { droppedDirs: draft.stats.droppedDirs } : {}),
+    };
+    console.log(
+      JSON.stringify(
+        [
+          {
+            file: relOf(anchor),
+            files: dtsFiles.map(relOf),
+            inputs: inputs.map((i) => ({
+              path: i.input,
+              files: [...new Set(i.files)].map(relOf),
+            })),
+            label,
+            draftPath: outRel,
+            draftSource,
+            diff,
+            stats,
+            exports: exportsJson,
+            acceptTargets: acceptTargetsJson,
+            ...writeState,
+            ...(errors.length > 0 ? { errors } : {}),
+          },
+        ],
+        null,
+        2,
+      ),
+    );
+    return;
+  }
 
   if (opts.write) {
     // 族 20 · Bug 944 ②：写盘前做**存在性检查**——已存在且内容不同 ⇒

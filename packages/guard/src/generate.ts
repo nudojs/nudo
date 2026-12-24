@@ -12,12 +12,29 @@ import type {
   GuardOptions,
   GuardProjection,
 } from "./types.ts";
-import { allocateProjectionIdent, analyzeGuardEntry } from "./support.ts";
+import {
+  PROJECTION_BRAND_HELPER,
+  PROJECTION_REGISTRY_BRAND_HELPER,
+  allocateProjectionIdent,
+  analyzeGuardEntry,
+  isSupportedProjectionBrand,
+  normalizeProjectionTupleHoles,
+  projectionBrandRegistryImport,
+} from "./support.ts";
 
 type GenState = {
   fns: string[];
   counter: number;
+  needsBrandHelper: boolean;
+  needsRegistryBrand: boolean;
 };
+
+function nonEmptyRegistrySpecifier(brandRegistry: string): string {
+  if (brandRegistry.trim().length === 0) {
+    throw new TypeError("guard brandRegistry must be a non-empty module specifier");
+  }
+  return brandRegistry;
+}
 
 function json(v: string | number | boolean): string {
   return JSON.stringify(v);
@@ -96,10 +113,7 @@ function buildChecker(a: Abs, state: GenState): string {
     case "tuple": {
       const n = shape.elements.length;
       const rest = shape.rest;
-      const elementChecks = shape.elements.map((el, i) => ({
-        i,
-        checker: buildChecker(el, state),
-      }));
+      const holes = new Set(normalizeProjectionTupleHoles(shape.holes, n));
       const restChecker = rest === undefined ? undefined : buildChecker(rest, state);
       if (rest === undefined) {
         body.push(
@@ -110,7 +124,14 @@ function buildChecker(a: Abs, state: GenState): string {
           `if (!Array.isArray(v) || v.length < ${n}) return __fail(path, ${json(`tuple of length >= ${n}`)}, Array.isArray(v) ? "array length " + v.length : __kind(v));`,
         );
       }
-      for (const { i, checker } of elementChecks) {
+      for (let i = 0; i < n; i++) {
+        if (holes.has(i)) {
+          body.push(
+            `if (${i} in v) return __fail(path + "[${i}]", "array hole", __kind(v[${i}]));`,
+          );
+          continue;
+        }
+        const checker = buildChecker(shape.elements[i]!, state);
         body.push(`{`);
         body.push(`  const r = ${checker}(v[${i}], path + "[${i}]");`);
         body.push(`  if (r !== null) return r;`);
@@ -145,6 +166,8 @@ function buildChecker(a: Abs, state: GenState): string {
         optional: slot.optional === true,
         checker: buildChecker(slot.value, state),
       }));
+      const indexChecker =
+        shape.index === undefined ? undefined : buildChecker(shape.index.value, state);
       body.push(
         `if (v === null || typeof v !== "object" || Array.isArray(v)) return __fail(path, "object", __kind(v));`,
       );
@@ -166,6 +189,48 @@ function buildChecker(a: Abs, state: GenState): string {
           body.push(`  if (r !== null) return r;`);
           body.push(`}`);
         }
+      }
+      if (indexChecker !== undefined) {
+        body.push(`for (const key of Object.keys(v)) {`);
+        body.push(`  const r = ${indexChecker}(v[key], path + "." + key);`);
+        body.push(`  if (r !== null) return r;`);
+        body.push(`}`);
+      }
+      body.push(`return null;`);
+      break;
+    }
+    case "fn":
+      body.push(`if (typeof v !== "function") return __fail(path, "function", __kind(v));`);
+      body.push(`return null;`);
+      break;
+    case "brand": {
+      const supported = isSupportedProjectionBrand(shape.name);
+      if (supported) {
+        state.needsBrandHelper = true;
+      } else {
+        state.needsRegistryBrand = true;
+      }
+      const check = supported
+        ? `__isBrand(v, ${json(shape.name)})`
+        : `__isRegistryBrand(v, ${json(shape.name)})`;
+      body.push(
+        `if (!${check}) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+      );
+      body.push(`return null;`);
+      break;
+    }
+    case "eff": {
+      state.needsBrandHelper = true;
+      if (shape.eff === "promise") {
+        body.push(
+          `if (!__isBrand(v, "Promise")) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+        );
+      } else if (shape.eff === "generator") {
+        body.push(
+          `if (!__isGenerator(v)) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+        );
+      } else {
+        body.push(`return __fail(path, "unsupported", __kind(v));`);
       }
       body.push(`return null;`);
       break;
@@ -335,8 +400,18 @@ export function projectGuard(
   options: GuardOptions = {},
 ): GuardProjection {
   const includeReturn = options.includeReturn !== false;
+  const brandRegistry =
+    options.brandRegistry === undefined
+      ? undefined
+      : nonEmptyRegistrySpecifier(options.brandRegistry);
+  const supportOptions = brandRegistry === undefined ? {} : { brandRegistry: true };
   const diagnostics: GuardDiagnostic[] = [];
-  const state: GenState = { fns: [], counter: 0 };
+  const state: GenState = {
+    fns: [],
+    counter: 0,
+    needsBrandHelper: false,
+    needsRegistryBrand: false,
+  };
   const usedIdents = new Set<string>();
   const entryCode: string[][] = [];
   const reports: GuardEntryReport[] = [];
@@ -345,7 +420,7 @@ export function projectGuard(
     const name = typeof entry.name === "string" ? entry.name : "<unnamed>";
     const ident = allocateProjectionIdent(name, usedIdents);
     const before = diagnostics.length;
-    const ok = analyzeGuardEntry(entry, includeReturn, diagnostics);
+    const ok = analyzeGuardEntry(entry, includeReturn, diagnostics, supportOptions);
     if (ok) {
       const built = buildSupportedEntry(entry, ident, includeReturn, state);
       entryCode.push(built.code);
@@ -365,6 +440,7 @@ export function projectGuard(
       header.push(`// - [${d.code}] ${d.entry} ${d.path}: ${d.message.replace(/\s+/g, " ")}`);
     }
   }
+  const headerText = header.join("\n");
   const preamble = [
     "function __kind(v) {",
     "  if (v === null) return \"null\";",
@@ -376,11 +452,43 @@ export function projectGuard(
     "}",
   ];
   const parts: string[] = [];
-  parts.push(header.join("\n"));
+  parts.push(headerText);
+  if (state.needsRegistryBrand) {
+    parts.push(projectionBrandRegistryImport(brandRegistry!));
+  }
   parts.push(preamble.join("\n"));
+  if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
+  if (state.needsRegistryBrand) parts.push(PROJECTION_REGISTRY_BRAND_HELPER);
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 
-  return { code, diagnostics, entries: reports };
+  const declParts: string[] = [
+    headerText,
+    [
+      "export type GuardResult =",
+      "  | { ok: true }",
+      "  | { ok: false; path: string; expected: string; actual: string };",
+    ].join("\n"),
+  ];
+  for (const report of reports) {
+    const declLines = [
+      `export declare function ${report.validate}(...args: unknown[]): GuardResult;`,
+      `export declare function ${report.is}(...args: unknown[]): boolean;`,
+      `export declare function ${report.assert}(...args: unknown[]): void;`,
+    ];
+    if (report.validateReturn !== undefined) {
+      declLines.push(`export declare function ${report.validateReturn}(value: unknown): GuardResult;`);
+    }
+    if (report.isReturn !== undefined) {
+      declLines.push(`export declare function ${report.isReturn}(value: unknown): boolean;`);
+    }
+    if (report.assertReturn !== undefined) {
+      declLines.push(`export declare function ${report.assertReturn}(value: unknown): void;`);
+    }
+    declParts.push(declLines.join("\n"));
+  }
+  const declaration = declParts.join("\n\n") + "\n";
+
+  return { code, declaration, diagnostics, entries: reports };
 }

@@ -204,6 +204,7 @@ const HOST_SURFACE_INTERFACES = [
   "Blob",
   "Clipboard",
   "Crypto",
+  "CSSStyleDeclaration",
   "CustomEvent",
   "Document",
   "Event",
@@ -211,6 +212,7 @@ const HOST_SURFACE_INTERFACES = [
   "File",
   "FormData",
   "HTMLDocument",
+  "HTMLElement",
   "Headers",
   "History",
   "Location",
@@ -226,6 +228,7 @@ const HOST_SURFACE_INTERFACES = [
   "SubtleCrypto",
   "URL",
   "URLSearchParams",
+  "Window",
 ];
 const typeSymbols = new Map(
   checker
@@ -260,6 +263,17 @@ const HOST_SURFACE_SUPPLEMENTS = {
     methods: [],
   },
 };
+// Blink / WebKit 的 CSSStyleDeclaration 同时暴露 `webkitX` 与历史大写
+// `WebkitX`（Chrome 实测 `document.documentElement.style.WebkitAppearance === ""`）；
+// lib.dom.d.ts 只列小写 `webkitX`。补大写别名，避免宿主名字集把浏览器实有
+// 成员折成 exact undefined（debug `useColors` 的 `WebkitAppearance` 探测）。
+const cssStyle = hostSurfaces.get("CSSStyleDeclaration");
+if (cssStyle) {
+  const aliases = cssStyle.props
+    .filter((p) => /^webkit[A-Z]/.test(p))
+    .map((p) => `Webkit${p.slice("webkit".length)}`);
+  cssStyle.props = [...new Set([...cssStyle.props, ...aliases])].sort();
+}
 for (const [name, extra] of Object.entries(HOST_SURFACE_SUPPLEMENTS)) {
   const base = hostSurfaces.get(name) ?? { props: [], methods: [] };
   hostSurfaces.set(name, {

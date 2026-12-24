@@ -25,6 +25,8 @@ import {
   setSlot,
 } from "../../../objects.ts";
 import { accessorKeysOf } from "../../../accessors.ts";
+import { recordMemberDiag } from "../../member-diag.ts";
+import { DIAG } from "../../../diagnostics/diag-codes.ts";
 import {
   extStateOf,
   isSymbolAbs,
@@ -43,6 +45,7 @@ import {
 } from "../../../state/runtime-state.ts";
 import { NudoSilentWrite } from "../../../state/runtime-state.ts";
 import { invalidateLenTerm, tupleWidenElement } from "./tuple-view.ts";
+import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 
 import { ARR_MUTATORS } from "../../method-names.ts";
 
@@ -658,6 +661,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
   const slots = shape.slots;
   const len = arrayLikeLengthOf(slots);
   if (len === undefined) return arr;
+  noteHeapWrite(arr);
   const vals = args.map((a) => asAbsVal(a));
   const readIdx = (i: number): Abs | undefined => getSlot(slots, String(i))?.value;
   const writeIdx = (i: number, v: Abs): void => {
@@ -895,6 +899,9 @@ export function $arrMutContainer(arr: Abs, method: string, args: Abs[]): Abs {
 
 function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
   const shape = arr.shape;
+  if ((shape.k === "arr" || shape.k === "tuple") && shape.readonly === true) {
+    recordMemberDiag({ kind: "method", name: method, receiver: "readonly", code: DIAG.readonlyWrite });
+  }
   // 完整性门（Bug 223）对**任何接收者形态**原生同源：frozen / 结构性扩展
   // 在写面建模之前定抛——array-like obj（Bug 254 臂）此前绕过此门 ⇒ frozen
   // array-like 上的 push 静默成功（原生 TypeError ⇒ 假绿），与 tuple/arr

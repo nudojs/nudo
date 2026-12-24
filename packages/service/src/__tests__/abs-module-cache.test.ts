@@ -330,9 +330,10 @@ describe("abs module session cache", () => {
       // 重读的次数越多
       expect(reads("shared.js")).toBe(1);
       expect(reads("a.js")).toBe(1);
-      // 入口直接导入的模块自身：说明符解析（候选表探测）读一次 + 闭包复核读一次
-      expect(reads("c.js")).toBe(1);
-      expect(reads("b.js")).toBe(2);
+      // 入口直接导入的模块自身不再因说明符解析而读内容（resolveRel 改为 stat-only）：
+      // 命中校验只复核依赖闭包，c.js 自身不读、b.js 只读一次闭包
+      expect(reads("c.js")).toBe(0);
+      expect(reads("b.js")).toBe(1);
     } finally {
       readCount.on = false;
     }

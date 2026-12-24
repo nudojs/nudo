@@ -115,6 +115,7 @@ import { classInstanceInnerOf, getEvalClass } from "../../state/class-registry.t
 import { typedArrayEnumKeyView } from "./enum-entries.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { isSymbolAbs } from "../../key/symbol-id.ts";
 import { isNullishLitAbs } from "../../state/abs-predicates.ts";
 
@@ -905,6 +906,7 @@ function applyPropertyDescriptorCore(
    */
   const putProtoSlotsInPlace = (inner: Abs): void => {
     if (inner.shape.k !== "obj") return;
+    noteHeapWrite(inner);
     const slots = inner.shape.slots as Record<
       string,
       { value: Abs; internal?: boolean; symbolKey?: boolean }
@@ -1018,6 +1020,7 @@ function applyPropertyDescriptorCore(
      * ——类实例等——仍走不可变更新 + 语句位写回）。
      */
     if (out.shape.name.endsWith(".prototype")) {
+      noteHeapWrite(out);
       putProtoSlotsInPlace(out.shape.shape);
     } else {
       const prevBrand = out;
@@ -1511,6 +1514,7 @@ export function assignIntoBrandInner(
 ): void {
   const inner = target.shape.k === "brand" ? target.shape.shape : undefined;
   if (!inner || inner.shape.k !== "obj") return;
+  noteHeapWrite(target);
   const slots = (inner.shape as ObjShape).slots as Record<string, { value: Abs }>;
   for (const entry of entries) {
     const [k, v] = entry;
@@ -1676,6 +1680,7 @@ function mergeAssignObject(
 ): void {
   const ts = target.shape as ObjShape;
   const ss = src.shape as ObjShape;
+  noteHeapWrite(target);
   // 源键视图 = CopyDataProperties（枚举且非 internal；含 symbol 投影槽）
   for (const k of enumOwnKeys(src, ss.slots)) {
     // sealed/nonext 目标新键：strict [[Set]] 建键失败 → TypeError。
@@ -1784,6 +1789,7 @@ function assignFnFromEntries(
   st: "nonext" | "sealed" | "frozen" | undefined,
 ): void {
   if (target.shape.k !== "fn") return;
+  noteHeapWrite(target);
   for (const entry of entries) {
     const [k, v] = entry;
     const plan = classifyAssignSet(target, k, v);
@@ -1858,6 +1864,7 @@ function assignArrayTarget(
   const ts = target.shape as Extract<Abs["shape"], { k: "tuple" }>;
   const ss = src.shape as ObjShape;
   // 就地改槽（同 $set 引用语义：语句位置无需重绑、别名同步）
+  noteHeapWrite(target);
   const elements = ts.elements;
   let holes = ts.holes ?? [];
   let len = elements.length;
@@ -2034,6 +2041,7 @@ export function performObjectAssign(args: Abs[]): Abs {
       // 不得折「无变化」假精确
       // BUG-1071：抽象/未知源的实际写入可能新增任意自有键 ⇒ 结果自有键集
       // 不完备（键家族 / 原型链读面据此折 partial，不得折精确继承值）。
+      noteHeapWrite(acc);
       markKeySetOpenAbs(acc);
       if (acc.shape.k === "obj") {
         acc.shape.open = true;

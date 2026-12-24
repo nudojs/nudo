@@ -266,6 +266,8 @@ export type DtsFileScan = {
   stars: string[];
   /** 是否 module 模式（有顶层 import/export） */
   isModule: boolean;
+  /** 顶层 `export = X`（CJS 导出赋值）：导出对象的运行期成员也可具名导入 */
+  hasExportEquals: boolean;
   /**
    * 读取失败（非 ENOENT——EACCES / EISDIR 等）：内容未知 ⇒ 公开面不可知。
    * `packageExportSurface` 据此置 `unresolved`（fail-closed 上浮，与
@@ -319,6 +321,7 @@ function emptyScan(): DtsFileScan {
     private: new Set(),
     stars: [],
     isModule: false,
+    hasExportEquals: false,
   };
 }
 
@@ -346,6 +349,7 @@ function scanDtsFile(file: string): DtsFileScan {
     private: new Set(),
     stars: [],
     isModule: ts.isExternalModule(sf),
+    hasExportEquals: false,
   };
   for (const stmt of sf.statements) {
     if (ts.isModuleDeclaration(stmt)) {
@@ -380,7 +384,9 @@ function scanDtsFile(file: string): DtsFileScan {
       continue;
     }
     if (ts.isExportAssignment(stmt)) {
-      // `export default X` / `export = X` → 默认导出槽
+      // `export default X` / `export = X` → 默认导出槽。`export =` 的导出
+      // 对象成员也允许具名导入（React `export = React` 等），由包导出表补齐。
+      if (stmt.isExportEquals) scan.hasExportEquals = true;
       scan.exported.add("default");
       continue;
     }

@@ -34,7 +34,8 @@
  * 假红。条件抛 / try 内抛 / 引擎近似抛不报。
  */
 
-import { VISITOR_KEYS, type Node } from "@babel/types";
+import type { Node } from "@babel/types";
+import { VISITOR_KEYS } from "../scan/ast-keys.ts";
 import type { Abs } from "../abs.ts";
 import { abs, never, isAbsLike } from "../abs.ts";
 import { joinAbs } from "../objects.ts";
@@ -43,7 +44,8 @@ import type { Phi } from "../pred.ts";
 import { pTrue } from "../pred.ts";
 import { formatShape } from "../format/format.ts";
 import type { PolyFn } from "../generalize.ts";
-import { classMemberIsGetter, classMethodIsStatic, ctorParamAbsArgs, entryEvalArgsOf, entryIsolationOf, entrySelfReferenceCount, entryThisReceiverOf, injectForFunctionScope } from "../generalize.ts";
+import { classMemberIsGetter, classMethodIsStatic, classMethodNameOf, ctorParamAbsArgs, entryEvalArgsOf, entryIsolationOf, entrySelfReferenceCount, entryThisReceiverOf, injectForFunctionScope, objectMemberIsGetter } from "../generalize.ts";
+import { lookupObjAccessor } from "../accessors.ts";
 import type { CheckOptions } from "./check-types.ts";
 import { $get, $invoke, $new, withExecPhi } from "../exec/index.ts";
 import { currentEvalRoundEpoch } from "../collector-scope.ts";
@@ -64,6 +66,7 @@ import {
   errorTypeAbs,
   setMayThrowCollector,
   runWithMayThrowSession,
+  runWithMayThrowSessionSync,
   throwAbsToKinds,
   type MayThrowEffect,
 } from "../diagnostics/may-throw.ts";
@@ -132,7 +135,7 @@ export function collectEntryMayThrows(
     ...opts,
     inject: injectForFunctionScope(opts.inject, fnName, file),
   };
-  return runWithMayThrowSession(() => {
+  return runWithMayThrowSessionSync(() => {
     setMayThrowCollector((e) => effects.push(e));
     try {
       // P2-a：L2 throws 求值 evaluator 优先（may-throw 效果通道共享
@@ -253,11 +256,13 @@ function evalRunMemoForRound(): Map<string, Record<string, unknown>> {
 export function evalAnalyzeOpts(opts: CheckOptions): RunTranspiledOptions {
   const inject = opts.inject ?? {};
   const modules = opts.modules ?? inject.modules;
+  const compilerFilename = opts.fromFile ?? inject.filename ?? inject.compilerFilename;
   return {
     ...inject,
     mode: "analyze" as const,
     ...(modules ? { modules } : {}),
     ...(opts.skips ? { skips: opts.skips } : {}),
+    ...(compilerFilename ? { compilerFilename } : {}),
   };
 }
 
@@ -288,7 +293,7 @@ function degradedRecordFallsInside(
   // 同名 class / function / enum 自身照常分析 ⇒ 这条记录不说明该入口未分析。
   if (rec.reason === "namespace-merge") return false;
   if (fnName === "default") {
-    const local = defaultExportLocalName(source);
+    const local = defaultExportLocalName(source, file);
     return local === undefined || scope === local;
   }
   if (scope === fnName) return true;
@@ -373,16 +378,24 @@ export function evalThrowsOutcome(
       : { loadModule: opts.loadModule, ...(opts.fromFile ? { fromFile: opts.fromFile } : {}) },
     fnName,
   );
-  const isoKey = iso === undefined ? "" : `|entry=${iso.entryKey}`;
-  // SourceRecord 内容身份代替整段源码进键（等长异内容不撞、帧内同内容复用）。
-  const sourceKey = getSourceRecord(source).hash;
-  const runKey = `${currentEvalRoundEpoch()}#${pathKey}|${sourceKey}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
+  // Read-only modules (iso === undefined) may reuse the caller-verified root
+  // run instead of transpiling/evaluating the module a second time for entry
+  // throws. Mutable-module isolation and unguarded callers keep the old path.
   const memo = evalRunMemoForRound();
-  if (memo.size >= MAX_EVAL_RUN_MEMO) {
-    const oldest = memo.keys().next().value;
-    if (oldest !== undefined) memo.delete(oldest);
+  let exports =
+    iso === undefined ? opts.precomputedRootEval?.run : undefined;
+  let runKey: string | undefined;
+  if (exports === undefined) {
+    if (memo.size >= MAX_EVAL_RUN_MEMO) {
+      const oldest = memo.keys().next().value;
+      if (oldest !== undefined) memo.delete(oldest);
+    }
+    // SourceRecord 内容身份代替整段源码进键（等长异内容不撞、帧内同内容复用）。
+    const sourceKey = getSourceRecord(source).hash;
+    const isoKey = iso === undefined ? "" : `|entry=${iso.entryKey}`;
+    runKey = `${currentEvalRoundEpoch()}#${pathKey}|${sourceKey}|${runTranspiledOptionsMemoKey(opts.inject)}|${runTranspiledOptionsMemoKey(opts.modules ? { modules: opts.modules } : undefined)}${isoKey}`;
+    exports = memo.get(runKey);
   }
-  let exports = memo.get(runKey);
   if (exports === undefined) {
     const analyzeOpts = evalAnalyzeOpts(opts);
     const freshModules = iso?.freshModules?.();
@@ -405,7 +418,7 @@ export function evalThrowsOutcome(
       return { kind: "absent" };
     }
     exports = attempt.run;
-    memo.set(runKey, exports);
+    if (runKey !== undefined) memo.set(runKey, exports);
   }
   // 局部降级（能力边界只退化了某些声明）：**受影响的入口**不可判定（fail-
   // closed），兄弟入口照常求值。旧口径是整模块 fail-closed / 静默 skipping
@@ -483,17 +496,19 @@ export function evalThrowsOutcome(
     }
     // 类方法桥（A.m → 静态 $staticInvoke / 实例 $new + $invoke）
     if (fnName.includes(".")) {
-      const [clsName, methodName] = fnName.split(".", 2);
-      const clsAbs = classAbsOf(exports, file, clsName ?? "");
+      const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
+      const clsAbs = classAbsOf(exports, file, clsName);
       if (isAbsVal(clsAbs)) {
         // Bug 379：静态 vs 实例按**源码类声明**判定（判不出 → 静态，
         // 与既有口径同）。静态桥对实例方法只会折 unknown（不抛）⇒
         // 实例方法此前永远拿不到 throws 证据。
-        if (classMethodIsStatic(file, clsName ?? "", methodName ?? "") === false) {
+        const isStatic =
+          explicitStatic || classMethodIsStatic(file, clsName, methodName) !== false;
+        if (!isStatic) {
           const read = (inst: Abs): Abs =>
-            classMemberIsGetter(file, clsName ?? "", methodName ?? "")
-              ? $get(inst, methodName ?? "")
-              : $invoke(inst, methodName ?? "", args);
+            classMemberIsGetter(file, clsName, methodName)
+              ? $get(inst, methodName)
+              : $invoke(inst, methodName, args);
           return {
             kind: "analyzed",
             result: invokeAsThrows(() => {
@@ -501,8 +516,8 @@ export function evalThrowsOutcome(
               // 不归因给方法；构造器抛 ⇒ 共享桥退裸实例（Bug 1096）。
               const inst = instanceForMethodBridge(
                 clsAbs,
-                clsName ?? "",
-                ctorArgs(file, clsName ?? ""),
+                clsName,
+                ctorArgs(file, clsName),
                 runWithMayThrowSession,
                 // BUG-259：抽象方法桩——模板方法在虚构实例上 `this.m()` 时
                 // 返回声明域，不记假 `nudo:entry-may-throw`（与值域同口径）。
@@ -517,9 +532,9 @@ export function evalThrowsOutcome(
           result: invokeAsThrows(
             () =>
               // getter 入口：返回位是读属性的结果（与值域桥同口径），不是调用
-              classMemberIsGetter(file, clsName ?? "", methodName ?? "", true)
-                ? $get(clsAbs, methodName ?? "")
-                : $staticInvoke(clsAbs, methodName ?? "", args),
+              classMemberIsGetter(file, clsName, methodName, explicitStatic)
+                ? $get(clsAbs, methodName)
+                : $staticInvoke(clsAbs, methodName, args),
             phi,
           ),
         };
@@ -540,9 +555,10 @@ export function evalThrowsOutcome(
         }
         // CJS module.exports = { getName(user){...} }：对象方法桥
         if (d.shape.k === "obj") {
+          const getter = objectMemberIsGetter(file, fnName);
           return {
             kind: "analyzed",
-            result: invokeAsThrows(() => $invoke(d, fnName, args), phi),
+            result: invokeAsThrows(() => (getter ? $get(d, fnName) : $invoke(d, fnName, args)), phi),
           };
         }
       }
@@ -551,6 +567,36 @@ export function evalThrowsOutcome(
     // 与 CJS 的 default obj 桥同口径，按导出对象 + 成员键派发（否则 ESM
     // 同形在 L2 完全不可见 ⇒ 无条件必抛判 OK / exit 0）。
     if (file && !fnName.includes(".")) {
+      const getter = objectMemberIsGetter(file, fnName);
+      if (getter) {
+        // 对象字面量 getter 入口：返回位是**读属性**的结果 ⇒ $get（与值域桥
+        // 同口径）；以求值导出表里持有该访问器的对象为接收者（多宿主 union）。
+        const receivers: Abs[] = [];
+        for (const v of Object.values(exports)) {
+          if (!isAbsVal(v) || (v as Abs).shape.k !== "obj") continue;
+          if (lookupObjAccessor(v as Abs, fnName)?.get) receivers.push(v as Abs);
+        }
+        if (receivers.length === 0) {
+          const owner = esmObjectMemberOwnerOf(file, fnName);
+          const d = owner === undefined ? undefined : exports[owner];
+          if (isAbsVal(d) && (d as Abs).shape.k === "obj") receivers.push(d as Abs);
+        }
+        if (receivers.length > 0) {
+          const results = receivers.map((d) =>
+            invokeAsThrows(() => $get(d, fnName), phi),
+          );
+          return {
+            kind: "analyzed",
+            result:
+              results.length === 1
+                ? results[0]!
+                : {
+                    result: results.reduce((acc, r) => joinAbs(acc, r.result), never),
+                    throws: results.reduce((acc, r) => joinAbs(acc, r.throws), never),
+                  },
+          };
+        }
+      }
       // BUG-108 / BUG-138：以**求值导出表**的 obj 槽为准（spread 来源方法在
       // AST 上没有自有 ObjectMethod 节点；`export { api }` 的槽名也不是 AST
       // 变量名）。多个导出对象都含同名方法时按入口名的折叠语义 union。
@@ -804,14 +850,24 @@ function entryValueNode(node: unknown): Node | undefined {
 function classMethodEntryNodes(
   cls: { body?: { body?: unknown[] } },
   methodName: string,
+  explicitStatic = false,
 ): Node[] | undefined {
   const members = (cls.body?.body ?? []) as ClassMemberNode[];
   let method: ClassMemberNode | undefined;
   for (const m of members) {
     if (m.kind === "constructor") continue;
     if (classMemberName(m) !== methodName) continue;
+    if (explicitStatic && m.static !== true) continue;
     method = m;
     break;
+  }
+  if (!method && explicitStatic) {
+    for (const m of members) {
+      if (m.kind === "constructor") continue;
+      if (classMemberName(m) !== methodName) continue;
+      method = m;
+      break;
+    }
   }
   if (!method) return undefined;
   const isStatic = method.static === true;
@@ -926,11 +982,11 @@ function entryNodesOf(
         }
       | undefined;
     if (!d || typeof d !== "object") continue;
-    // 类方法（Class.method）——只认类声明里的成员
+    // 类方法（Class.method）——只认类声明里的成员（`C.static.m` 拆 static 前缀）
     if (fnName.includes(".")) {
-      const [clsName, methodName] = fnName.split(".", 2);
+      const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
       if (d.type !== "ClassDeclaration" || d.id?.name !== clsName) continue;
-      return classMethodEntryNodes(d, methodName ?? "");
+      return classMethodEntryNodes(d, methodName, explicitStatic);
     }
     // 顶层函数声明
     if (d.type === "FunctionDeclaration" && d.id?.name === fnName) return [d as Node];

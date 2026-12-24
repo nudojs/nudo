@@ -3,7 +3,13 @@ import {
   clearAnalysisSessionCaches,
   type AnalysisResult,
 } from "@nudojs/service";
-import type { Plugin, ResolvedConfig } from "vite";
+import type {
+  Plugin,
+  ResolvedConfig,
+  ModuleNode,
+  EnvironmentModuleNode,
+} from "vite";
+import { resolve } from "node:path";
 import {
   configureScope,
   normalizeModuleId,
@@ -11,6 +17,12 @@ import {
   setProjectRoot,
 } from "./scope.ts";
 import { assembleCheckOutcome, type CheckProjection } from "./check-assembly.ts";
+import {
+  collectViteModuleDeps,
+  createViteDependencyGraph,
+  isNonRuntimeDependencyFile,
+  type ViteDependencyGraph,
+} from "./deps.ts";
 import {
   emitDiagnostics,
   envUnresolvedDiagnostics,
@@ -57,12 +69,48 @@ export type NudoPluginOptions = {
  * 3. **`scopeDecision` 调用移进 `try`**（S1 的 C-S1-2）：守卫异常不得冒泡出
  *    钩子（构建不炸）。
  */
+type ModuleGraphView<T> = {
+  getModulesByFile?: (file: string) => Set<T> | undefined;
+};
+
+/**
+ * Translate a changed dependency file (sidecar / env template / package.json /
+ * `@nudo:`-loaded module) into Vite module nodes to re-transform. Normal
+ * runtime module updates are left to Vite's own HMR propagation.
+ */
+function affectedHotModules<T>(
+  file: string,
+  modules: readonly T[],
+  graph: ModuleGraphView<T> | undefined,
+  dependencyGraph: ViteDependencyGraph,
+): T[] | undefined {
+  const changed = resolve(file);
+  const direct = [...modules];
+  if (direct.length > 0 && !isNonRuntimeDependencyFile(changed)) return undefined;
+  const affectedIds = dependencyGraph.affectedModules(changed);
+  if (affectedIds.length === 0) return undefined;
+  const out: T[] = [...direct];
+  const seen = new Set<T>(out);
+  for (const id of affectedIds) {
+    const found =
+      graph?.getModulesByFile?.(id) ?? graph?.getModulesByFile?.(resolve(id));
+    if (!found) continue;
+    for (const mod of found) {
+      if (seen.has(mod)) continue;
+      seen.add(mod);
+      out.push(mod);
+    }
+  }
+  return out.length > direct.length ? out : undefined;
+}
+
 export default function nudoPlugin(options: NudoPluginOptions = {}): Plugin {
   // include / exclude 匹配器编译一次（模块级持有，见 scope.ts）。
   configureScope(options);
   // failOnError 默认 false（E3 有意保留）：构建期诊断先 warn；契约 CI 门禁
   // 走 `nudo check`。要让 error 阻断构建请显式 failOnError: true。
   const failOnError = options.failOnError ?? false;
+  const dependencyGraph = createViteDependencyGraph();
 
   // buildEnd 汇总统计用（诊断计数）；分析复用走 service 会话缓存，不读本表
   const analysisCache = new Map<string, AnalysisResult>();
@@ -135,22 +183,49 @@ export default function nudoPlugin(options: NudoPluginOptions = {}): Plugin {
     configResolved(config: ResolvedConfig) {
       projectRoot = config.root;
       setProjectRoot(config.root);
+      dependencyGraph.clear();
     },
 
     buildStart() {
       analysisCache.clear();
       checkOutcomeCache.clear();
       envErrorSeen.clear();
+      dependencyGraph.clear();
       // 全新构建：丢掉上一轮会话 memo，避免跨 build 陈旧命中
       clearAnalysisSessionCaches();
     },
 
-    /** 任一文件变更后，未改 source 的 importer 再 transform 时可能命中陈旧会话缓存 */
+    /**
+     * 任一文件变更后，未改 source 的 importer 再 transform 时可能命中陈旧会话缓存。
+     * 依赖反向表（sidecar/env/package.json → source）保留到 hotUpdate 消费后再由
+     * 下一次 transform 更新；buildStart / configResolved 才清空。
+     */
     watchChange() {
       analysisCache.clear();
       checkOutcomeCache.clear();
       envErrorSeen.clear();
       clearAnalysisSessionCaches();
+    },
+
+    /**
+     * Vite 6+ per-environment HMR hook. Returning affected source modules makes
+     * Vite re-transform them when a watched sidecar/env/config dependency changes.
+     */
+    hotUpdate(ctx) {
+      const graph = (
+        this as unknown as {
+          environment?: { moduleGraph?: ModuleGraphView<EnvironmentModuleNode> };
+        }
+      ).environment?.moduleGraph;
+      return affectedHotModules(ctx.file, ctx.modules, graph, dependencyGraph);
+    },
+
+    /** Vite 5 HMR hook (ignored when `hotUpdate` is present). */
+    handleHotUpdate(ctx) {
+      const graph = ctx.server?.moduleGraph as unknown as
+        | ModuleGraphView<ModuleNode>
+        | undefined;
+      return affectedHotModules(ctx.file, ctx.modules, graph, dependencyGraph);
     },
 
     async transform(code: string, id: string) {
@@ -223,6 +298,19 @@ export default function nudoPlugin(options: NudoPluginOptions = {}): Plugin {
         }
       } catch (err) {
         this.warn(renderAnalysisFailure(fileId, (err as Error).message));
+      } finally {
+        try {
+          const deps = collectViteModuleDeps(fileId, code);
+          dependencyGraph.record(fileId, deps);
+          const addWatchFile = (
+            this as unknown as { addWatchFile?: (file: string) => void }
+          ).addWatchFile;
+          if (typeof addWatchFile === "function") {
+            for (const dep of deps) addWatchFile.call(this, dep);
+          }
+        } catch {
+          /* dependency recording is best-effort; never fail a transform */
+        }
       }
       // try 外抛：Rollup/Vite 的 this.error 会 throw，不能被上面的 catch 吞掉
       if (fatal.length > 0) this.error(fatal[0]);

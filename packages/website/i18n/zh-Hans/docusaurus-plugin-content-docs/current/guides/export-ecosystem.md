@@ -20,7 +20,7 @@ Export 是一次性出货命令——没有 `--watch`。
 ## 命令面
 
 ```bash
-nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--json]
+nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-return on|off] [--dialect zod] [--brand-registry specifier] [--json]
 ```
 
 `--format dts` 是默认格式；`guard`、`schema` 与 `standard` 从同一语义层输出运行时校验器。`--out dir` 写出文件；不带它时 export 打印到 stdout。Flag / 退出码契约：[CLI 参考](../api/cli-reference.md#nudo-export)。
@@ -34,9 +34,9 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 
 ## 运行时校验器（`--format guard|schema|standard`）
 
-`guard`、`schema` 与 `standard` 与 `dts` 共享同一语义入口准备路径：契约与调用点证据只解析一次，各投影包只渲染自己的语法。`--out` 落盘 `<stem>.nudo.guard.js`、`<stem>.nudo.schema.js` 与 `<stem>.nudo.standard.js`；stdout 打印同一生成源码模块（不含 module marker）。
+`guard`、`schema` 与 `standard` 与 `dts` 共享同一语义入口准备路径：契约与调用点证据只解析一次，各投影包只渲染自己的语法。`--out` 成对落盘每个校验器格式：`<stem>.nudo.guard.js` + 兄弟 `<stem>.nudo.guard.d.ts`（`schema` / `standard` 同构），两文件都带模块 marker + 横幅；stdout 只打印同一生成运行时模块（不含 module marker）。
 
-任何不支持的 entry 都会产生投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）。命令把诊断上屏到 stderr（或放进 `--json` 文档），退出 `1`，且不发布任何产物 —— stdout 保持为空、`--out` 不写文件。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效（dialect 固定为 `zod`）。`--json` 输出 `{ file, format, dialect?, diagnostics[], entries[], written? }`。
+任何不支持的 entry 都会产生投影诊断（`guard-unsupported` / `schema-unsupported` / `standard-unsupported`，或 `*-invalid-entry`）。命令把诊断上屏到 stderr（或放进 `--json` 文档），退出 `1`，且不发布任何产物 —— stdout 保持为空、`--out` 不写文件。`--include-return off` 省略返回校验器/schema；`--dialect zod` 仅对 `schema` 有效（dialect 固定为 `zod`）。`--brand-registry <specifier>` 让非标准契约 brand 名字经消费者提供的模块解析：生成模块把它 import 为 `__nudoBrands` 并按 brand 名调用谓词（缺导出或谓词抛错 fail-closed；不带该参数时这类 brand 仍 unsupported）。`--json` 输出 `{ file, format, dialect?, brandRegistry?, diagnostics[], entries[], written? }`；校验器格式的 `written` 列出运行时 `.js` 与兄弟 `.d.ts`，JS 在前。
 
 ## 契约先行：从侧车生成声明
 
@@ -179,8 +179,9 @@ jobs:
 把遗留 JS 包带上 Nudo 的过程中，L2 入口 may-throw 可能很吵。命名门禁档位可以保持 L1 严格、只软化 L2：
 
 ```bash
-nudo check src/ --profile adoption   # L2 → warning；L1 契约违例仍是 error
-nudo check src/ --profile strict     # 默认：L1 + L2 error
+nudo check src/ --profile near-strict   # 未约束 L2 warning；有契约入口 + L1 error
+nudo check src/ --profile adoption      # 全部 L2 → warning；L1 契约违例仍是 error
+nudo check src/ --profile strict        # 默认：L1 + L2 error
 ```
 
 显式 `--entry-throws error|warning|off` 覆盖档位。见 [nudo check](./check.md)。

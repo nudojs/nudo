@@ -563,12 +563,13 @@ describe("Object.assign × 函数目标：函数也是对象（自有用户槽�
       `,
       ["objTop", "exprTop", "declTop", "objInFn", "exprInFn", "declInFn", "objIf", "exprIf", "declIf"],
     );
-    // 顶层 / 函数体内：确定写 ⇒ 1。if 臂：条件写不折必然——对象缺席读 undefined，
-    // 函数缺席读 unknown（「不存在的 expando」函数面既有口径）。
+    // 顶层 / 函数体内：确定写 ⇒ 1。if 臂：条件写不折必然——对象缺席读 undefined；
+    // 函数 expando 经 heap transaction 合并为 optional 槽，缺席读同样收窄为
+    // undefined（旧协议按未合槽 fail-closed 折 unknown；新语义更精确且与原生一致）。
     expect(got).toEqual([
       "1", "1", "1",
       "1", "1", "1",
-      "1 | undefined", "1 | unknown", "1 | unknown",
+      "1 | undefined", "1 | undefined", "1 | undefined",
     ]);
   });
 

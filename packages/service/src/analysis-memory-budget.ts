@@ -26,8 +26,10 @@
  * - 两次释放（以及两次强制 GC 判定）至少间隔 {@link RELEASE_COOLDOWN_FILES} 个
  *   文件：强制 GC 有停顿，不必每个文件都判。
  * - 冷释放之后活跃堆仍达预算、连续 {@link FULL_RESET_AFTER_WINDOWS} 个窗口
- *   ⇒ 残留不在冷条目里（热条目本身 / memo）⇒ 升级为整个会话缓存清空
- *   （{@link resetAllAnalysisCaches}），让下一个文件从最小的底座开始。
+ *   ⇒ 残留不在冷条目里（热条目本身 / memo）⇒ 升级为渐进式全清：先逐出冷
+ *   依赖模块并清空全部非模块会话缓存（解析/收割/memo），复判活跃堆；落回预算
+ *   内则保留热依赖模块（省去相邻文件整棵依赖图重建），否则再清空模块层，
+ *   让下一个文件从最小的底座开始。
  *
  * 判定是精确的（GC 后的活跃堆），预算可以定得低：缺省只是堆上限的四分之一。
  * 冷释放便宜且不伤热路径——多释放几次只是多解析几个新模块；漏释放才是 OOM。
@@ -51,9 +53,12 @@ import {
   clearSubpathCache,
 } from "@nudojs/harvester";
 import { analysisGeneration } from "./analysis-generation.ts";
-import { evictAbsModuleCacheUntouchedSince } from "./abs-modules-graph.ts";
+import {
+  clearAbsModuleCache,
+  evictAbsModuleCacheUntouchedSince,
+} from "./abs-modules-graph.ts";
 import { clearEvalCache } from "./eval-run.ts";
-import { resetAllAnalysisCaches } from "./session-cache.ts";
+import { clearAnalysisSessionCachesKeepingModules } from "./session-cache.ts";
 
 const RELEASE_COOLDOWN_FILES = 2;
 const FULL_RESET_AFTER_WINDOWS = 2;
@@ -79,6 +84,19 @@ const NO_RELEASE: AnalysisMemoryRelease = { kind: "none" };
  * （只有疑似超预算时才调用：一次停顿换一个可信的活跃堆读数）。
  */
 let forcedGc: (() => void) | undefined;
+const originalMemoryUsage = process.memoryUsage;
+
+/** `process.memoryUsage().heapUsed` equivalent without building the full object. */
+function currentHeapUsedBytes(): number {
+  // Tests/hosts may replace process.memoryUsage to control heap readings; keep
+  // honoring that hook exactly. Otherwise v8.getHeapStatistics().used_heap_size
+  // is the same heap metric at a fraction of the cost.
+  if (process.memoryUsage !== originalMemoryUsage) {
+    return process.memoryUsage().heapUsed;
+  }
+  return getHeapStatistics().used_heap_size;
+}
+
 function forceMajorGc(): void {
   forcedGc ??= (() => {
     try {
@@ -160,26 +178,45 @@ export function releaseAnalysisCachesUnderMemoryPressure(): AnalysisMemoryReleas
     boundariesSinceRelease++;
     return NO_RELEASE;
   }
-  if (process.memoryUsage().heapUsed < budgetBytes) {
+  if (currentHeapUsedBytes() < budgetBytes) {
     pressuredWindows = 0;
     return NO_RELEASE;
   }
   // 堆占用含未回收垃圾（重文件分析后可达活跃堆的两倍）：先强制一次全量 GC，
   // 按真实活跃堆判——否则重文件区几乎每个边界都「超预算」，白白释放乃至全清。
   forceMajorGc();
-  const liveBytes = process.memoryUsage().heapUsed;
+  const liveBytes = currentHeapUsedBytes();
   if (liveBytes < budgetBytes) {
     pressuredWindows = 0;
     return NO_RELEASE;
   }
-  const release: ReleasedAnalysisMemory =
-    pressuredWindows + 1 >= FULL_RESET_AFTER_WINDOWS
-      ? { kind: "all", heapUsedBytes: liveBytes, budgetBytes }
-      : { kind: "cold", heapUsedBytes: liveBytes, budgetBytes, evictedModules: 0 };
-  if (release.kind === "all") {
-    resetAllAnalysisCaches();
-    pressuredWindows = 0;
+  let release: ReleasedAnalysisMemory;
+  if (pressuredWindows + 1 >= FULL_RESET_AFTER_WINDOWS) {
+    // 渐进式全清：先逐出冷依赖模块 + 全部非模块会话缓存（解析/收割/逐文件
+    // memo/pure memo 等），再按真实活跃堆复判。热依赖模块是相邻文件重建代价
+    // 最高的一层（整棵依赖图重新 parse + 求值）；非模块层已让活跃堆落回预算
+    // 内时保留热模块，冷释放语义与 stderr 口径不变。只有仍达预算才真正清空
+    // 模块层（kind: "all"，保证预算安全）。
+    const evictedModules = evictAbsModuleCacheUntouchedSince(analysisGeneration());
+    resetParseSourceCache();
+    clearAnalysisSessionCachesKeepingModules();
+    forceMajorGc();
+    const afterNonModule = currentHeapUsedBytes();
+    if (afterNonModule < budgetBytes) {
+      release = {
+        kind: "cold",
+        heapUsedBytes: liveBytes,
+        budgetBytes,
+        evictedModules,
+      };
+      pressuredWindows++;
+    } else {
+      clearAbsModuleCache();
+      release = { kind: "all", heapUsedBytes: afterNonModule, budgetBytes };
+      pressuredWindows = 0;
+    }
   } else {
+    release = { kind: "cold", heapUsedBytes: liveBytes, budgetBytes, evictedModules: 0 };
     resetParseSourceCache();
     clearHarvestCache();
     clearNodeHarvestCache();

@@ -2,7 +2,7 @@
  * 模块套件：dts 投影面（声明形态 × 可编译性 × 负控制）。
  */
 import { describe, it, expect } from "vitest";
-import { abs, num, objOf, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
+import { andC, abs, array, constraintToEntryAbs, num, number, objOf, record, shape, string, tuple, type Abs, localNamedExports, str, v, formatAbs } from "@nudojs/core";
 import { dtsModuleSurface, projectFunctionDts, projectModuleDts, generateDts, type DtsContractFace } from "../dts-generator.ts";
 import { absToDtsTypeText as absToTSType, WELL_KNOWN_SYMBOLS } from "../dts-type.ts";
 import { WELL_KNOWN_SYMBOLS as CORE_WELL_KNOWN_SYMBOLS } from "@nudojs/core/internal";
@@ -379,6 +379,19 @@ export class B extends A {
         'import { A, B } from "./mod.js";\nexport const p: number = new A().double;\nexport const q: string = A.tag;\nexport const r: string = new B().double + new B().own;\n',
     });
     expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("bare return in class method/getter does not crash dts surface scan", () => {
+    const SRC = `export class A {
+  get x() { return; }
+  m() { return; }
+}
+`;
+    const surface = dtsModuleSurface(SRC);
+    const cls = surface.classes.get("A");
+    expect(cls).toBeDefined();
+    expect(cls!.accessors?.find((a) => a.name === "x")?.type).toBe("unknown");
+    expect(cls!.instanceMethods.some((m) => m.name === "m")).toBe(true);
   });
 
   it("分析面：getter 是零实参入口 case，结果 = getter 体的返回值；setter 不产生 case", () => {
@@ -1790,10 +1803,41 @@ describe("JS 输入 dts 类面：字段重声明、基类提供的槽、函数�
 }
 `);
     expect(classBody(dts, "export declare class Bag {")).toContain(
-      "[Symbol.iterator](): IterableIterator<unknown>;",
+      "[Symbol.iterator](): IterableIterator<number>;",
     );
     expect(errorCodes(dts, 'import { Bag } from "./lib";\nfor (const x of new Bag()) void x;\n')).toEqual([]);
 
+  });
+
+  it("集合迭代器（Set / Map）经 well-known symbol 方法返回：元素域跟随接收者（不再 unknown）", () => {
+    const dts = cliDts(`export class Bags {
+  s = new Set([1, 2]);
+  m = new Map([["a", 1]]);
+  [Symbol.iterator]() { return this.s[Symbol.iterator](); }
+}
+`);
+    expect(classBody(dts, "export declare class Bags {")).toContain(
+      "[Symbol.iterator](): IterableIterator<number>;",
+    );
+    const mapDts = cliDts(`export class MapBag {
+  m = new Map([["a", 1]]);
+  [Symbol.iterator]() { return this.m[Symbol.iterator](); }
+}
+`, "/test/class-face-map-symbol.js");
+    expect(classBody(mapDts, "export declare class MapBag {")).not.toContain("IterableIterator<unknown>");
+  });
+
+  it("well-known symbol 方法键：dispose / asyncDispose 落类体成员名；metadata 文本同源", () => {
+    expect(memberKeyText("@@dispose", true)).toBe("[Symbol.dispose]");
+    expect(memberKeyText("@@asyncDispose", true)).toBe("[Symbol.asyncDispose]");
+    expect(memberKeyText("@@metadata", true)).toBe("[Symbol.metadata]");
+    const dts = cliDts(`export class Res {
+  [Symbol.dispose]() { return 1; }
+  [Symbol.asyncDispose]() { return 2; }
+}
+`);
+    expect(classBody(dts, "export declare class Res {")).toContain("[Symbol.dispose](): number;");
+    expect(classBody(dts, "export declare class Res {")).toContain("[Symbol.asyncDispose](): number;");
   });
 
   it("子类自己声明的同名字段留在子类类体（收窄重声明 / 构造器赋值）；未重声明的子类不声明", () => {
@@ -2227,6 +2271,79 @@ describe("导出的函数值带自有成员（expando）", () => {
         'import { make, set } from "./lib";\nconst m: Map<string, number> = make();\nconst s: Set<number> = set();\nexport { m, s };\n',
       ),
     ).toEqual([]);
+  });
+
+  it("契约 record + readonly 投影为 index signature 与 readonly 字段", () => {
+    const source = `export function f(x) { return x; }\n`;
+    const result = analyzeFile("/test/record-readonly.js", source);
+    const fn = result.functions.find((f) => f.name === "f");
+    expect(fn).toBeDefined();
+    const arg = constraintToEntryAbs(
+      andC(
+        shape({ n: number().readonly(), opt: number().optional() }),
+        record(string(), number()),
+      ),
+      "x",
+    );
+    const surface = dtsModuleSurface(source);
+    const lines = projectFunctionDts(
+      fn!,
+      {
+        params: [{ name: "x", abs: arg }],
+        return: constraintToEntryAbs(number(), "return"),
+      },
+      surface,
+    ).lines;
+    const dts = lines.join("\n");
+    expect(dts).toContain("readonly n: number");
+    expect(dts).toContain("opt?: number");
+    expect(dts).toContain("[key: string]: number");
+    const check = tscNoEmit({
+      "lib.d.ts": lines.join("\n"),
+      "use.ts": `import { f } from "./lib.js";\nconst x = f({ n: 1 });\nexport { x };\n`,
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("契约 readonly array()/tuple() 投影为 readonly T[] / readonly [...]", () => {
+    const source = `export function f(xs) { return xs; }\n`;
+    const result = analyzeFile("/test/readonly-arr.js", source);
+    const fn = result.functions.find((f) => f.name === "f");
+    expect(fn).toBeDefined();
+    const arg = constraintToEntryAbs(array(number()).readonly(), "xs");
+    const ret = constraintToEntryAbs(tuple([string(), number()]).readonly(), "return");
+    const surface = dtsModuleSurface(source);
+    const lines = projectFunctionDts(fn!, { params: [{ name: "xs", abs: arg }], return: ret }, surface).lines;
+    const dts = lines.join("\n");
+    expect(dts).toContain("xs: readonly number[]");
+    expect(dts).toContain(": readonly [string, number]");
+    const check = tscNoEmit({
+      "lib.d.ts": lines.join("\n"),
+      "use.ts": `import { f } from "./lib.js";\nconst x = f([1]);\nexport { x };\n`,
+    });
+    expect(check.ok, check.stderr).toBe(true);
+  });
+
+  it("契约 string().startsWith/endsWith 投影为模板字面量类型", () => {
+    const source = `export function h(name) { return name; }\n`;
+    const result = analyzeFile("/test/pattern-str.js", source);
+    const fn = result.functions.find((f) => f.name === "h");
+    expect(fn).toBeDefined();
+    const surface = dtsModuleSurface(source);
+    const arg = constraintToEntryAbs(string().startsWith("on"), "name");
+    const ret = constraintToEntryAbs(
+      andC(string().startsWith("on"), string().endsWith(".md")),
+      "return",
+    );
+    const lines = projectFunctionDts(fn!, { params: [{ name: "name", abs: arg }], return: ret }, surface).lines;
+    const dts = lines.join("\n");
+    expect(dts).toContain("name: `on${string}`");
+    expect(dts).toContain(": `on${string}` & `${string}.md`");
+    const check = tscNoEmit({
+      "lib.d.ts": lines.join("\n"),
+      "use.ts": `import { h } from "./lib.js";\nconst ok = h("on.md");\nexport { ok };\n`,
+    });
+    expect(check.ok, check.stderr).toBe(true);
   });
 
   it("稀疏元组的 hole 在 dts 里是 undefined 位：不泄漏内部标记，与显式 undefined 同形", () => {

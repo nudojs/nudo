@@ -16,10 +16,10 @@ description: Nudo 与 TypeScript 的错误对照 —— 真值、Pred、下一�
 ## 每条违例共有的脸
 
 ```text
-      actual:   <调用点 / 右值的 Abs>
-      expected: <契约 Pred 或既有形状>
-      → <一行怎么改>
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   <调用点 / 右值的 Abs>
+    expected: <契约 Pred 或既有形状>
+    → <一行怎么改>
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 看到的是**值与谓词**，不是发明出来的类型名。`fix:` 总是指向可审阅的契约草稿 —— 接受草稿才会产生 L1 义务（绝不静默）。
@@ -77,44 +77,36 @@ npx nudojs check error-faces.js
 ```
 
 ```text
-nudo check  error-faces.js
-FAILED
-  5 error · 0 warning · 0 info · 4 fn
-
+nudo check  error-faces.js  FAILED  5 error · 0 warning · 0 info · 4 fn
 signatures
   setDelay(ms: number) => number
   bad() => 0
   tag(s: string) => string
   getName(user: any) => any  throws TypeError
-
 issues
   [ERROR L32 bad] bad: return value ⊭ @nudo:contract return positive  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: return > 0
-      → return a value satisfying > 0
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   0  #exact
+    expected: return > 0
+    → return a value satisfying > 0
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L24 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   getName(user: any) => any    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-
+    actual:   getName(user: any) => any    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
   [ERROR L31 setDelay] setDelay[ms]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: ms > 0
-      → use a value satisfying ms > 0, or relax the precondition on ms
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   0  #exact
+    expected: ms > 0
+    → use a value satisfying ms > 0, or relax the precondition on ms
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L33 tag] tag[s]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   ""  #exact
-      expected: length(s) ≥ 1
-      → use a value whose length is ≥ 1, or relax the precondition on s
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   ""  #exact
+    expected: length(s) ≥ 1
+    → use a value whose length is ≥ 1, or relax the precondition on s
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L29 config] config: assignment ⊭ existing shape  (nudo:assign-mismatch)
-      actual:   { host: "y" }  #exact
-      expected: { host: "localhost", port: 8080 }  #exact
-      → missing slot port
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   { host: "y" }  #exact
+    expected: { host: "localhost", port: 8080 }  #exact
+    → missing slot port
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 每条 issue 独立 —— 按任意顺序修。在 GitHub Actions / GitLab 上，`nudo check` 还会出内联注解 / Code Quality 行。`getName` 的 L2 入口 may-throw 面就是在 [nudo check](./check.md) 中逐步走读的那张脸。

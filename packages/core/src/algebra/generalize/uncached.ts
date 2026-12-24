@@ -7,7 +7,7 @@ import { leqAbs } from "../leq.ts";
 import { joinAbs, markEntryDomainAbs } from "../objects.ts";
 import { snapshotAbs, undefAbs, type RelSource, type HofSite } from "../hof.ts";
 import { locateContractParam, formalParamSignatureNames } from "../format/param-surface.ts";
-import { sidecarClosureFingerprint, type EffectiveContractOpts } from "../contract/contract.ts";
+import { sidecarClosureFingerprint, packageContractFingerprintOf, type EffectiveContractOpts } from "../contract/contract.ts";
 import { resolveEffectiveContract } from "../contract/session.ts";
 import { LAZY_TEMPLATE_DEPTH, constraintToEntryAbs, instantiateConstraint } from "../constraint.ts";
 import { MAX_SAFE_CALL_DEPTH, withFnBudgetOverride } from "../call-budget.ts";
@@ -47,7 +47,12 @@ import {
   alphaRenameResult,
 } from "../key/generalize-key.ts";
 import { bodyReferencesName, classEntryPolyFn, entryNeedsBoundedTrial } from "./class-entry.ts";
-import { classMemberIsGetter, classMethodIsStatic } from "./class-members.ts";
+import {
+  classMemberIsGetter,
+  classMethodIsStatic,
+  classMethodNameOf,
+  objectMemberIsGetter,
+} from "./class-members.ts";
 import { buildEntryDomain, ctorParamAbsArgs } from "./entry-domain.ts";
 import { extractFn } from "./extract.ts";
 import { entryIsolationOf } from "./isolation.ts";
@@ -115,16 +120,31 @@ export function generalizeFromAstUncached(
     /** B run 注入包（modules/mocks/envGlobals/replacements/as）——透传
      *  runTranspiled；对象身份进 memo 键（调用方同文件内复用同一对象） */
     inject?: RunTranspiledOptions;
+    /** Caller-verified root run reused only when the module is read-only. */
+    precomputedEvalRun?: Record<string, unknown>;
   } = {},
   /** ABS-10：跨实例摘要作用域指纹（私有通道；由 `generalizeFromAst` 判定） */
   summaryScope?: string,
 ): PolyFn | undefined {
+  const withEntryCompiler = (
+    inject: RunTranspiledOptions | undefined,
+  ): RunTranspiledOptions | undefined => {
+    const filename = opts.refine?.fromFile;
+    if (!filename) return inject;
+    if (inject?.filename !== undefined || inject?.compilerFilename !== undefined) return inject;
+    return { ...(inject ?? {}), compilerFilename: filename };
+  };
   const extracted = extractFn(source, fnName, opts.file);
   if (!extracted) {
     // Bug 1096：类导出入口（`new C()`）—— 类值本身是导出符号 ⇒ 签名面
     // 必须有它（否则 check 面的 L2 门禁无从归因「构造器必抛」⇒ 假绿；
     // 且 `nudo:no-signature` 会把类误报成「推断失败」）。
-    return classEntryPolyFn(fnName, source, opts);
+    const classInject = withEntryCompiler(opts.inject);
+    return classEntryPolyFn(fnName, source, {
+      ...(opts.modules ? { modules: opts.modules } : {}),
+      ...(opts.file ? { file: opts.file } : {}),
+      ...(classInject !== undefined ? { inject: classInject } : {}),
+    });
   }
   const { params, body, env, formals } = extracted;
   const budget = opts.budget ?? defaultLeakBudget;
@@ -195,14 +215,17 @@ export function generalizeFromAstUncached(
       // 入口面，非执法）。无源码指令且无 ambient 侧车时保持旧快路径行为。
       const r = opts.refine;
       // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
-      const hasDirective = stripStringsKeepComments(source).includes("@nudo:contract");
+      const hasDirective =
+        source.includes("@nudo:contract") &&
+        stripStringsKeepComments(source).includes("@nudo:contract");
       const sc =
         opts.sidecarFp ??
         (r.loadModule && r.fromFile
           ? sidecarClosureFingerprint(r.fromFile, r)
           : undefined);
+      const pkgFp = packageContractFingerprintOf(r);
       const eff =
-        hasDirective || sc !== undefined
+        hasDirective || sc !== undefined || pkgFp !== undefined
           ? resolveEffectiveContract(source, fnName, r, {
               ...(opts.depsFp !== undefined ? { depsFp: opts.depsFp.fp } : {}),
               ...(sc !== undefined ? { sidecarFp: sc } : {}),
@@ -453,7 +476,9 @@ export function generalizeFromAstUncached(
   // 函数 mock 与模块 mock 分门：mock-module 的注入面是 modules（导出表覆盖），
   // 不是 inject.mocks——混用会把仅有 mock-module 的文件误门成 fail-closed。
   // 指令探测同 hasNudoDirectives：注释算命中，字符串/模板里的同形文本不算。
-  const directiveSrc = stripStringsKeepComments(source);
+  // Sources without any `@nudo` marker cannot contain these directives, so skip
+  // the whole-source string/comment masker on that common path.
+  const directiveSrc = source.includes("@nudo") ? stripStringsKeepComments(source) : source;
   const hasFnMockDirective = /@nudo:mock\s+\w+\s*(?:=|from\b)/.test(directiveSrc);
   const hasModMockDirective = /@nudo:mock-module\b/.test(directiveSrc);
   const hasModInject =
@@ -499,13 +524,26 @@ export function generalizeFromAstUncached(
     try {
       // 同名 mock 按作用域各生效（Bug 455）：覆盖存在时按作用域名分键求值
       const scopedInject = scopeSelectedInject(opts.inject, fnName, fileAst);
-      const evalRun = evalRunOf(
+      const evalInject = withEntryCompiler(scopedInject);
+      const iso = entryIsolationOf(
         source,
-        opts.modules,
-        scopedInject,
-        scopedInject === opts.inject ? undefined : fnName,
-        entryIsolationOf(source, fileAst, opts.modules ?? opts.inject?.modules, opts.refine, fnName),
+        fileAst,
+        opts.modules ?? opts.inject?.modules,
+        opts.refine,
+        fnName,
       );
+      const evalRun =
+        iso === undefined &&
+        scopedInject === opts.inject &&
+        opts.precomputedEvalRun !== undefined
+          ? opts.precomputedEvalRun
+          : evalRunOf(
+              source,
+              opts.modules,
+              evalInject,
+              scopedInject === opts.inject ? undefined : fnName,
+              iso,
+            );
       // BUG-248：自递归函数的 B 路径**有界试算**（见 runEvalCallBudgetTrial）。
       // 收敛（环检测收住）⇒ 采用；撞 depth/calls ⇒ 回落 fail-closed。
       const invoke = (): Abs | undefined => {
@@ -519,10 +557,7 @@ export function generalizeFromAstUncached(
           // `C.static.m` 是静态方法与实例方法同名时的消歧名（指令侧同口径）⇒ 类名
           // 取第一段、方法名去掉中段的 `static.`；`C.m` 照旧。此前 `split(".", 2)`
           // 把方法名切成 `static` ⇒ 查不到 ⇒ 返回位退 unknown。
-          const dotAt = fnName.indexOf(".");
-          const clsName = dotAt > 0 ? fnName.slice(0, dotAt) : fnName;
-          const memberPath = dotAt > 0 ? fnName.slice(dotAt + 1) : "";
-          const methodName = memberPath.startsWith("static.") ? memberPath.slice("static.".length) : memberPath;
+          const { clsName, methodName, explicitStatic } = classMethodNameOf(fnName);
           // Bug 489 同源：`export default class C {…}` 的类只挂在 default 槽 ⇒
           // 按类名查表落空 ⇒ 方法签名退成 unknown。同一套导出槽兜底。
           const clsSlot = resolveExportSlotCall(fileAst, clsName ?? "", evalRun);
@@ -536,7 +571,6 @@ export function generalizeFromAstUncached(
             // check-may-throw.ts 同口径；helper 两处共用）。
             // 消歧名 `C.static.m` 点名的是静态方法：不走 Bug 51 的「同名时实例方法
             // 占位」口径（那条只管普查名 `C.m`），否则返回位取自实例方法。
-            const explicitStatic = memberPath.startsWith("static.");
             const isStatic =
               explicitStatic ||
               classMethodIsStatic(fileAst, clsName ?? "", methodName ?? "") !== false;
@@ -606,11 +640,14 @@ export function generalizeFromAstUncached(
             }
             return a;
           });
+          const objectGetter = objectMemberIsGetter(fileAst, fnName);
           if (memberHost !== undefined) {
             const hostAbs = evalRun[memberHost];
             if (!isAbsLike(hostAbs)) return undefined;
             try {
-              return withExecPhi(phi, () => $invoke(hostAbs as Abs, fnName, evalArgs));
+              return withExecPhi(phi, () => (objectGetter
+                ? $get(hostAbs as Abs, fnName)
+                : $invoke(hostAbs as Abs, fnName, evalArgs)));
             } catch (e) {
               // 成员体必抛 ⇒ 返回位 never（与类方法桥同口径；不落进外层 catch
               // 被谎报成推断失败）。
@@ -625,7 +662,14 @@ export function generalizeFromAstUncached(
             if (!d || typeof d !== "object" || !("shape" in (d as object))) return undefined;
             const dAbs = d as Abs;
             if (dAbs.shape.k !== "obj") return undefined;
-            return withExecPhi(phi, () => $invoke(dAbs, slot.member, evalArgs));
+            try {
+              return withExecPhi(phi, () => (objectGetter
+                ? $get(dAbs, slot.member)
+                : $invoke(dAbs, slot.member, evalArgs)));
+            } catch (e) {
+              if (isNudoThrow(e)) return never;
+              throw e;
+            }
           }
           // 本地名分析：default/具名槽按源码本地绑定解析（CJS 成员桥保持
           // 导出对象语义，preferLocal 不适用）。

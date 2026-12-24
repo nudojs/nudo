@@ -122,7 +122,9 @@ describe("Leak 2：遮蔽必须按作用域，而不是整批扁平并集", () =
 }`;
     // 修复前：扁平并集把块内 `let a` 外泄 ⇒ 集合为空（臂不隔离）
     expect(collectFreeAssignedNames(...firstArm(src))).toEqual(["a"]);
-    expect(hasSnapshot(emit(src), "a")).toBe(true);
+    // Phase 3：外层写在源里是成员写（堆就地变异）⇒ 不再生成 switch 快照槽；
+    // 堆隔离由 heap transaction 负责，full 收集器仍须按作用域识别外层写。
+    expect(hasSnapshot(emit(src), "a")).toBe(false);
     // 值与原生一致（写的是外层 a ⇒ b.v = 7）
     expect(engine(src, 1).value).toBe(7);
   });

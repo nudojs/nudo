@@ -30,6 +30,7 @@ import { absFunction } from "./abs-fn.ts";
 import { $new } from "./exec/class.ts";
 import { abstractMethodsOfClassNode, type NudoAbstractMethod } from "../strip-types.ts";
 import { buildSemanticIndex } from "./scan/semantic-index.ts";
+import { isDomainShared, markDomainShared } from "./len-sharing.ts";
 import type { File } from "@babel/types";
 
 /** 类引用（ClassDeclaration / 类表达式）的最小结构面 */
@@ -118,15 +119,22 @@ export function bareInstanceOf(clsAbs: Abs, clsName: string): Abs {
     clsAbs.shape.k === "brand" && clsAbs.shape.name.length > 0
       ? clsAbs.shape.name
       : clsName;
-  return abs(
-    {
-      k: "brand",
-      name,
-      shape: abs({ k: "unknown" }, undefined, undefined, "partial"),
-    },
-    undefined,
-    undefined,
-    "path",
+  // bareInstanceOf 是「构造器失败后跳过构造的占位实例」，不是某个确定
+  // 引用值：内部 unknown 表示字段/私有状态未知。它不得作为 Map/WeakMap
+  // 的确定身份键（否则 `w.has(this)` 折 exact false → 私有字段 helper
+  // 假抛 TypeError、方法签名退 never）。marked domainShared ⇒ 集合侧走
+  // shadow/保守查询，与元素域代表同一口径。
+  return markDomainShared(
+    abs(
+      {
+        k: "brand",
+        name,
+        shape: abs({ k: "unknown" }, undefined, undefined, "partial"),
+      },
+      undefined,
+      undefined,
+      "path",
+    ),
   );
 }
 
@@ -151,5 +159,7 @@ export function instanceForMethodBridge(
     inst = bareInstanceOf(clsAbs, clsName);
   }
   const clsNode = abstractCtx?.file ? classNodeForName(abstractCtx.file, clsName) : undefined;
-  return withAbstractMethodStubs(inst, clsNode);
+  const out = withAbstractMethodStubs(inst, clsNode);
+  if (out !== inst && isDomainShared(inst)) return markDomainShared(out);
+  return out;
 }

@@ -54,8 +54,8 @@ export function literalMeetsConstraint(
     return literalMeetsConstraint(lv, derefConstraint(c), s);
   }
   const ext = c as ExtendedConstraint;
-  // 对象 / 数组 / 函数域：Phase 1 不做隶属判定
-  if (c.fields || c.element) return false;
+  // 对象 / 数组 / 函数 / 元组 / 品牌 / 效应 / 索引域：Phase 1 不做隶属判定（保守 false）
+  if (c.fields || c.index || c.element || c.tuple || c.brand || c.eff) return false;
   if (ext.fn) return false;
   // union：任一成员满足即可
   if (Array.isArray(ext.members) && ext.members.length > 0) {
@@ -163,6 +163,10 @@ function predHolds(lv: LiteralValue, p: Pred): boolean {
     // 都判「不满足」，契约恒红且不可满足。
     case "assumeFinite":
       return isSelfVar(p.t) && typeof lv === "number" && Number.isFinite(lv);
+    case "startsWith":
+      return isSelfVar(p.t) && typeof lv === "string" && lv.startsWith(p.prefix);
+    case "endsWith":
+      return isSelfVar(p.t) && typeof lv === "string" && lv.endsWith(p.suffix);
     // and 是合取：逐参数按同一规则判定（string().length(n) 的 preds 是
     // and 包裹的两个长度界，叶子仍是 gt/ge/lt/le，无假阳性风险）
     case "and":

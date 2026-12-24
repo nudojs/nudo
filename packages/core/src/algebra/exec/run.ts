@@ -33,6 +33,15 @@ import { setWriteStrict, isWriteStrict, runWithWriteStrict } from "../state/runt
 
 /** Bug 82：导出表上记录本模块 strictness 的非枚举键（调用侧恢复写门口径）。 */
 const WRITE_STRICT_META = Symbol("nudo.writeStrict");
+/**
+ * 宿主模块图挂在 modules 表上的非字符串键（与 service
+ * `module-dependency-resolver.ts` 同 key）：外部工具链（Babel 等）转换后新增的
+ * 静态依赖由该回调装入当前 modules 表。使用 Symbol.for 避免泄漏到
+ * Object.keys / 字符串查表面；缺失表示当前求值没有模块图装载能力（注入依赖
+ * 必须 fail-closed）。
+ */
+const MODULE_DEPENDENCY_RESOLVER_KEY = Symbol.for("nudo.moduleDependencyResolver");
+import type { File } from "@babel/types";
 import type { Abs } from "../abs.ts";
 import type { Phi } from "../pred.ts";
 import { never, unknown, abs, strLit, isAbsLike } from "../abs.ts";
@@ -42,7 +51,8 @@ import { getSourceRecord, invalidateSourceFacts } from "../key/source-record.ts"
 import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from "../abs-modules.ts";
 import { formatAbs } from "../format/format.ts";
 import { transpileModule, transpileExpression } from "./transpile.ts";
-import type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
+import { compileWithExternalSourceCompiler } from "./source-compiler.ts";
+import type { TranspileOptions, UnsupportedSyntaxRecord } from "./transpile/types.ts";
 export type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
 import { shadowedIntrinsicsOf } from "./transpile/helpers.ts";
 import {
@@ -79,7 +89,7 @@ import {
   noteModuleLoad,
   refreshLiveImports,
 } from "./live-imports.ts";
-import { errorTypeAbs, throwPayloadOf, runWithMayThrowSession } from "./may-throw.ts";
+import { errorTypeAbs, throwPayloadOf, runWithMayThrowSessionSync } from "./may-throw.ts";
 import { drainPromiseMicros, errorBrandAbs } from "../builtins.ts";
 import {
   enterModuleInit,
@@ -90,11 +100,15 @@ import { sourceHasCjsExports, sourceHasEsmSyntax, sourceIsStrict } from "../form
 import { NudoThrow, isNudoThrow } from "../diagnostics/nudo-throw.ts";
 import { isNudoReturn, runWithLoopExits, takeLoopExits, takeThrowExits } from "../state/exit-stacks.ts";
 import { $isForkExit } from "./runtime/control.ts";
-import { asAbsVal, withNewTargetReset } from "../state/runtime-state.ts";
+import {
+  absGraphReachesInjected,
+  runWithInjectedModuleIsolation,
+} from "./runtime/heap-transaction.ts";
+import { asAbsVal, callWithNewTargetReset } from "../state/runtime-state.ts";
 import { $call } from "./call.ts";
 import { $invoke } from "./class/invoke.ts";
 import { refineFnReturnType } from "./class.ts";
-import { runWithCollectorScope } from "../collector-scope.ts";
+import { runWithCollectorScopeSync } from "../collector-scope.ts";
 
 export type RunTranspiledOptions = {
   /** 说明符 → 依赖导出（host 模块图或 runTranspiled 产物） */
@@ -137,10 +151,25 @@ export type RunTranspiledOptions = {
   /** 节点级 Abs 记录插桩（hover 重放用——透传 transpile 的
    * recordPositions：Identifier 值读 / 静态成员读包 $nodoPos） */
   recordPositions?: boolean;
+  /** 实验性 Phase 4 词法绑定 cell 化原型（透传 TranspileOptions.cellPrototype）。 */
+  cellPrototype?: boolean;
   /** 宽松全局（调用点发现 exec 采集：未声明全局调用保守 unknown 不中断） */
   lenientGlobals?: boolean;
   /** 源文件路径：parse 模式选择（.js 跳过 strip-types），透传 transpile */
   filename?: string;
+  /**
+   * 供宿主工具链编译器（如 Babel 隐式插件）定位项目配置/转换上下文的路径。
+   * 只传给外部源编译器；无外部编译器或未命中时回退原有 `transpileModule`
+   * 仍使用 `filename`，不改变原有 parse 模式行为。
+   */
+  compilerFilename?: string;
+  /**
+   * 调用方已解析的原源码 AST（keepTs，保留 TS/JSX/注释/start/end）。
+   * 只传给外部源编译器（`SourceCompileContext.rawAst`），供其跳过二次 parse
+   * （如 Babel `transformFromAstSync`）；缺省时编译器自行 parse。
+   * 不参与转译结果语义（同 source 等价），因此不进 memo 键。
+   */
+  rawAst?: File;
   /**
    * **关闭** async 体的生成器路径（`$async` 同步路径）——安全网。
    *
@@ -150,6 +179,8 @@ export type RunTranspiledOptions = {
    * 失败时**重试一次**（关闭生成器路径）⇒ 模块至少编译得出来 ⇒ 导出可见。
    */
   disableAsyncGen?: boolean;
+  /** 强制关闭生成器体的宿主生成器真挂起路径（编译失败安全网，同 disableAsyncGen）。 */
+  disableGenLive?: boolean;
   /**
    * 装载期失败是否让**闸门**无法裁决（fail-closed）。缺省 true：根文件求值
    * 失败 ⇒ 该文件导出全丢 ⇒ 必须红。**依赖**的求值有回落来源（裸包 → harvest
@@ -353,14 +384,35 @@ export function runTranspiledOptionsMemoKey(
       const entries = [...v.entries()]
         .map(([k, val]) => [String(k), val] as const)
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-      return `Map[${entries.map(([k, val]) => `${k}=>${fmt(val)}`).join(",")}]`;
+      let out = "Map[";
+      for (let i = 0; i < entries.length; i++) {
+        if (i > 0) out += ",";
+        const [k, val] = entries[i]!;
+        out += `${k}=>${fmt(val)}`;
+      }
+      return `${out}]`;
     }
-    if (Array.isArray(v)) return `[${v.map(fmt).join(",")}]`;
+    if (Array.isArray(v)) {
+      let out = "[";
+      for (let i = 0; i < v.length; i++) {
+        if (i > 0) out += ",";
+        out += fmt(v[i]);
+      }
+      return `${out}]`;
+    }
     const o = v as Record<string, unknown>;
-    return `{${Object.keys(o)
-      .sort()
-      .map((k) => `${k}:${fmt(o[k])}`)
-      .join(",")}}`;
+    const keys = Object.keys(o);
+    if (keys.length > 1) keys.sort();
+    let out = "{";
+    let first = true;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i]!;
+      if (k === "rawAst") continue;
+      if (!first) out += ",";
+      first = false;
+      out += `${k}:${fmt(o[k])}`;
+    }
+    return `${out}}`;
   };
   return fmt(opts);
 }
@@ -778,6 +830,73 @@ export function bindingsOf(run: Record<string, unknown>): Map<string, unknown> |
   return runBindings.get(run);
 }
 
+const MAX_TRANSPILE_CACHE = 64;
+const MAX_TRANSPILE_SOURCE = 512 * 1024;
+const transpiledModuleCache = new Map<string, ReturnType<typeof transpileModule>>();
+
+function transpileSetKey(set: ReadonlySet<string> | undefined): string {
+  if (set === undefined || set.size === 0) return "";
+  return [...set].sort().join("\u0001");
+}
+
+/**
+ * Pure `transpileModule` memo for the common no-injection path. Only caches
+ * when no directive replacement/as/opaque/skip tables are supplied (those
+ * carry Abs values / source offsets whose identity or mutable collectors make a
+ * string key unsafe); key includes source plus every primitive option that
+ * changes emit output. Bounded LRU prevents source-code retention growth.
+ */
+function transpileModuleCached(
+  source: string,
+  opts: TranspileOptions,
+): ReturnType<typeof transpileModule> {
+  if (
+    source.length > MAX_TRANSPILE_SOURCE ||
+    (opts.replacements !== undefined && opts.replacements.length > 0) ||
+    (opts.asOverrides !== undefined && opts.asOverrides.length > 0) ||
+    (opts.opaqueOverrides !== undefined && opts.opaqueOverrides.length > 0) ||
+    opts.skips !== undefined ||
+    opts.cellPrototype !== undefined ||
+    opts.anchorDeclNodes !== undefined ||
+    opts.unsupportedRecords !== undefined
+  ) {
+    return transpileModule(source, opts);
+  }
+  const key = [
+    String(source.length),
+    source,
+    opts.target ?? "",
+    opts.runtimeImport === null ? "\u0000null" : (opts.runtimeImport ?? ""),
+    opts.mode ?? "",
+    opts.filename ?? "",
+    opts.strictMode ? "strict1" : "strict0",
+    opts.degradeUnsupported ? "degrade1" : "degrade0",
+    String(opts.maxLoopIters ?? ""),
+    opts.lenientGlobals ? "lenient1" : "lenient0",
+    opts.recordPositions ? "pos1" : "pos0",
+    opts.assumeDirectiveFile ? "assume1" : "assume0",
+    opts.disableAsyncGen ? "noAsyncGen" : "asyncGen",
+    opts.disableGenLive ? "noGenLive" : "genLive",
+    opts.thisParam ?? "",
+    transpileSetKey(opts.userIdents),
+    transpileSetKey(opts.mockNames),
+    transpileSetKey(opts.shadowedIntrinsics),
+  ].join("\0");
+  const hit = transpiledModuleCache.get(key);
+  if (hit !== undefined) {
+    transpiledModuleCache.delete(key);
+    transpiledModuleCache.set(key, hit);
+    return hit;
+  }
+  const out = transpileModule(source, opts);
+  if (transpiledModuleCache.size >= MAX_TRANSPILE_CACHE) {
+    const oldest = transpiledModuleCache.keys().next().value;
+    if (oldest !== undefined) transpiledModuleCache.delete(oldest);
+  }
+  transpiledModuleCache.set(key, out);
+  return out;
+}
+
 /**
  * 执行一段 求值引擎程序，返回顶层 `export function` / `export const`。
  */
@@ -792,7 +911,7 @@ export function runTranspiled(
   const effective = effectiveRunInjection(source, opts);
   // collector 作用域（幂等）：宿主入口包一次；嵌套（checkSource 内 /
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
-  return runWithCollectorScope(() => {
+  return runWithCollectorScopeSync(() => {
     enterEvalCallBudgetSession(); // 宿主入口：最外层重置；嵌套导出桥继承外层预算
     // 模块装载期的 soft may-throw 效果（顶层 `const v = n.a`、`JSON.parse(cfg)`
     // …）属于**模块**，不属于触发装载的那次函数求值。入口 throws 证据面
@@ -803,7 +922,7 @@ export function runTranspiled(
     // 与实例桥同口径（内层 collector = null）；硬抛照常冒泡，装载失败仍由
     // 调用方 fail-closed。
     const evalModuleIsolated = (o: RunTranspiledOptions): Record<string, unknown> =>
-      runWithMayThrowSession(() => runTranspiledInner(source, o));
+      runWithMayThrowSessionSync(() => runTranspiledInner(source, o));
     try {
       try {
         return evalModuleIsolated(effective);
@@ -818,8 +937,12 @@ export function runTranspiled(
         // （合法代码与违约代码都判绿）。宁可少精确，不可整模块消失。
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
-        if (e instanceof SyntaxError && !effective.disableAsyncGen) {
-          return evalModuleIsolated({ ...effective, disableAsyncGen: true });
+        if (e instanceof SyntaxError && (!effective.disableAsyncGen || !effective.disableGenLive)) {
+          return evalModuleIsolated({
+            ...effective,
+            disableAsyncGen: true,
+            disableGenLive: true,
+          });
         }
         throw e;
       }
@@ -868,12 +991,17 @@ function runTranspiledInner(
   // `_d0` / 匿名默认 `__nudoDefaultFn` …）必须避开这些模块级注入名，否则
   // 重复词法声明 ⇒ new Function SyntaxError ⇒ 整文件 fail-closed。源级同名
   // 绑定由 meta.declaredNames 的撞名跳过处理（模块级绑定优先，Bug 273 口径）。
-  const transpiled = transpileModule(source, {
+  // 源级 strict 口径必须先于 transpile 确定（函数转译需要它决定 sloppy
+  // `this` 归一 / 宿主 strict 前缀）；meta.isEsm 在编译后才可得，文本口径
+  // sourceIsStrict 已覆盖 ESM 语法与 Program 指令序言。
+  const sourceStrictForEmit = sourceIsStrict(source);
+  const transpileOptions: TranspileOptions = {
     target: "host",
     runtimeImport: null,
     ...(opts.filename ? { filename: opts.filename } : {}),
     mockNames,
     mode: opts.mode,
+    strictMode: sourceStrictForEmit,
     userIdents: new Set([
       ...injectNames,
       ...Object.keys(opts.envGlobals ?? {}),
@@ -888,12 +1016,45 @@ function runTranspiledInner(
     ...(opts.opaqueOverrides ? { opaqueOverrides: opts.opaqueOverrides } : {}),
     lenientGlobals: opts.lenientGlobals,
     recordPositions: opts.recordPositions,
+    ...(opts.cellPrototype !== undefined ? { cellPrototype: opts.cellPrototype } : {}),
     thisParam: CJS_THIS_BIND,
     disableAsyncGen: opts.disableAsyncGen,
+    disableGenLive: opts.disableGenLive,
     ...(mockedIntrinsicNames.length > 0
       ? { shadowedIntrinsics: new Set(mockedIntrinsicNames) }
       : {}),
-  });
+  };
+  // 宿主工具链转译钩子（如 service 的 Babel 隐式插件）：返回已编译单元时
+  // 跳过 nudo 自己的 parse/emit；未注册/未命中则走原有 transpileModule。
+  // `compilerFilename` 只给外部编译器定位配置；回退路径仍用原来的
+  // `transpileOptions.filename`，避免改变无 Babel 配置时的 parse 模式。
+  const compilerFilename = opts.compilerFilename ?? opts.filename;
+  const compileOptions =
+    compilerFilename !== undefined && compilerFilename !== opts.filename
+      ? { ...transpileOptions, filename: compilerFilename }
+      : transpileOptions;
+  const moduleDependencyResolverRaw =
+    opts.modules !== undefined
+      ? (opts.modules as unknown as Record<PropertyKey, unknown>)[MODULE_DEPENDENCY_RESOLVER_KEY]
+      : undefined;
+  const resolveDependencies =
+    typeof moduleDependencyResolverRaw === "function"
+      ? (deps: readonly { spec: string; mode: "import" | "require" }[]): void => {
+          (
+            moduleDependencyResolverRaw as (
+              deps: readonly { spec: string; mode: "import" | "require" }[],
+              targetModules: typeof modules,
+            ) => void
+          )(deps, modules);
+        }
+      : undefined;
+  const transpiled =
+    compileWithExternalSourceCompiler(
+      source,
+      compileOptions,
+      opts.rawAst,
+      resolveDependencies,
+    ) ?? transpileModuleCached(source, transpileOptions);
   let js = transpiled.code;
   const meta = transpiled.meta;
   // 算子名卫生（transpile/hygiene.ts）：转译产物在用户声明与运行时算子同名
@@ -915,7 +1076,7 @@ function runTranspiledInner(
   // 指令留在 IIFE 内部，**不会**成为 new Function 的序言 ⇒ 必须在此补发
   // 前缀，否则 CJS+指令源按 sloppy 求值（原生抛的 ReferenceError 被折叠成
   // total）。CJS 无指令 ⇒ 保持 sloppy。
-  const sourceStrict = isEsmSource || sourceIsStrict(source);
+  const sourceStrict = isEsmSource || sourceStrictForEmit;
   // 源里有顶层 this（函数体内的 this 不折成本绑定）⇒ 该源需要顶层 this
   // 绑定（否则模块体引用它 → ReferenceError → 整文件求值失败）。
   const usesCjsThis = meta.usesTopLevelThis;
@@ -951,6 +1112,12 @@ function runTranspiledInner(
   // 名单只能来自源 AST（meta.topLevelFnNames）——转译产物已按真实导出发射
   // __nudoExport* 调用，用它回收会再次把二者混同。
   const topLevelFnNames = meta.topLevelFnNames;
+  // Stable top-level function declarations (never reassigned) can be passed as
+  // direct values in the analysis table instead of per-module lazy thunks.
+  const stableFnSet =
+    meta.stableFnNames.length === topLevelFnNames.length
+      ? undefined
+      : new Set(meta.stableFnNames);
   // 与显式导出同名的私有本地函数不建 hidden 槽（导出槽归导出值）；按名分析
   // 仍由 nudo.analysis 表读**本地绑定**（见下方 analysisSlots）。
   const hiddenFnNames = topLevelFnNames.filter(
@@ -967,6 +1134,101 @@ function runTranspiledInner(
     ...staticFnNames,
     ...staticExportNames.filter((n) => !staticFnSet.has(n)),
   ];
+  type ModuleExportDescriptors = {
+    analysis?: Array<[string, unknown, boolean?]>;
+    hidden?: Array<[string, () => unknown]>;
+    static?: Array<[string, () => unknown]>;
+  };
+  // Build the module run table in shared runtime code instead of emitting the
+  // same ~1KB export-wrapper boilerplate into every module body. The generated
+  // module passes only tiny descriptors (name → local-binding thunk); this
+  // keeps new Function compilation and per-module closure setup proportional to
+  // the module's actual exports.
+  const finalizeModule = (
+    descriptors: ModuleExportDescriptors,
+    cjsMerge?: unknown,
+  ): Record<string, unknown> => {
+    const ret: Record<string, unknown> = {};
+    if (descriptors.analysis !== undefined) {
+      const analysis: Record<string, () => unknown> = Object.create(null) as Record<
+        string,
+        () => unknown
+      >;
+      for (const [name, get, direct] of descriptors.analysis) {
+        Object.defineProperty(analysis, name, {
+          value: direct === true ? { v: get } : get,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      Object.defineProperty(ret, Symbol.for(ANALYSIS_SLOTS_KEY), {
+        enumerable: false,
+        configurable: true,
+        value: analysis,
+      });
+    }
+    const hidden = descriptors.hidden;
+    const hasHidden = hidden !== undefined && hidden.length > 0;
+    if (hasHidden) {
+      for (const [name, get] of hidden!) {
+        Object.defineProperty(ret, name, {
+          enumerable: false,
+          configurable: true,
+          get,
+          set: (v: unknown) => {
+            delete ret[name];
+            Object.defineProperty(ret, name, {
+              enumerable: true,
+              configurable: true,
+              writable: true,
+              value: v,
+            });
+          },
+        });
+      }
+    }
+    const slot = (name: PropertyKey, get: () => unknown): void => {
+      const retByKey = ret as Record<PropertyKey, unknown>;
+      if (hasHidden) delete retByKey[name];
+      Object.defineProperty(ret, name, {
+        enumerable: true,
+        configurable: true,
+        get,
+        set: (v: unknown) =>
+          Object.defineProperty(ret, name, {
+            enumerable: true,
+            configurable: true,
+            writable: true,
+            value: v,
+          }),
+      });
+    };
+    const staticNames =
+      descriptors.static === undefined
+        ? undefined
+        : new Set(descriptors.static.map(([name]) => name));
+    for (const key of Reflect.ownKeys(dynExports)) {
+      if (typeof key === "string" && staticNames?.has(key)) continue;
+      const desc = Object.getOwnPropertyDescriptor(dynExports, key);
+      if (!desc || !desc.enumerable) continue;
+      if (desc.get) {
+        slot(key, liveExportGetter(desc.get));
+      } else if (!hasHidden) {
+        Object.defineProperty(ret, key, desc);
+      } else {
+        delete (ret as Record<PropertyKey, unknown>)[key];
+        Object.defineProperty(ret, key, desc);
+      }
+    }
+    if (cjsMerge !== undefined) Object.assign(ret, cjsMerge);
+    if (descriptors.static !== undefined) {
+      for (const [name, get] of descriptors.static) {
+        slot(name, liveExportGetter(get));
+      }
+    }
+    return ret;
+  };
   const bindings = new Map<string, unknown>();
   // Bug 276：模块**装载期**标志——模块体求值中为 true，模块装载完成后为
   // false（导出函数被调用时为 false）。缺失 require 的抛/不抛按此分（见
@@ -1040,7 +1302,7 @@ function runTranspiledInner(
         }
       };
     }
-    if (n === "__nudoExports") return dynExports;
+    if (n === "__nudoExports") return finalizeModule;
     if (n === "__nudoLiveExport") {
       // ESM live binding 的可观察面：导出槽 getter 经 live 包装，import 绑定
       // 读取（readImportBinding）据此拿到依赖导出槽的原始读作探测读
@@ -1161,82 +1423,25 @@ function runTranspiledInner(
   // thunk。与导出面解耦——同名 re-export / 别名覆盖本地名时 run[name] 是
   // 导出值，但按函数名分析（generalize / 调用点 / LSP）仍须拿本地绑定。
   // computed key 避免 `__proto__` 字面量走原型设置特例。
-  const analysisSlots =
-    topLevelFnNames.length === 0
-      ? []
-      : [
-          `  Object.defineProperty(__nudoRet, Symbol.for(${JSON.stringify(ANALYSIS_SLOTS_KEY)}), {`,
-          "    enumerable: false, configurable: true,",
-          "    value: {",
-          ...topLevelFnNames.map((n) => `      [${JSON.stringify(n)}]: () => ${n},`),
-          "    },",
-          "  });",
-        ];
-  // 私有顶层函数（hiddenFnNames）先以**非枚举**槽定义：按名分析可用，但
-  // Object.keys(run)（模块导出面）看不到。真实导出槽在定义前先 delete 同名
-  // 非枚举槽——属性重定义会保留原插入位置，delete 后重建才能让导出键序与
-  // 旧实现（dyn → cjs → 静态名）一致。hidden setter 同样 delete 后重建
-  // （Object.assign 的 CJS 合并键命中私有槽时，合并名必须是可枚举导出）。
-  const hiddenSlots =
-    hiddenFnNames.length === 0
-      ? []
-      : [
-          "  const __nudoHidden = (__nudoK, __nudoGet) => Object.defineProperty(__nudoRet, __nudoK, {",
-          "    enumerable: false, configurable: true,",
-          "    get: __nudoGet,",
-          "    set: (__nudoV) => {",
-          "      delete __nudoRet[__nudoK];",
-          "      Object.defineProperty(__nudoRet, __nudoK, { enumerable: true, configurable: true, writable: true, value: __nudoV });",
-          "    },",
-          "  });",
-          ...hiddenFnNames.map((n) => `  __nudoHidden(${JSON.stringify(n)}, () => ${n});`),
-        ];
-  // 只有存在非枚举槽时才需要「先删后建」保序；无私有函数时不引入 delete 开销。
-  const clearSlots =
-    hiddenFnNames.length === 0 ? [] : ["    delete __nudoRet[__nudoK];"];
-  const ret = [
-    "return (() => {",
-    "  const __nudoRet = {};",
-    ...analysisSlots,
-    ...hiddenSlots,
-    "  const __nudoSlot = (__nudoK, __nudoGet) => {",
-    ...clearSlots,
-    "    Object.defineProperty(__nudoRet, __nudoK, {",
-    "      enumerable: true, configurable: true,",
-    "      get: __nudoGet,",
-    "      set: (__nudoV) => Object.defineProperty(__nudoRet, __nudoK, { enumerable: true, configurable: true, writable: true, value: __nudoV }),",
-    "    });",
-    "  };",
-    "  for (const __nudoK of Reflect.ownKeys(__nudoExports)) {",
-    // host 发射对静态声明也发 __nudoExportLazy（live binding）——这里跳过，
-    // 由末尾的静态名槽统一建：键插入序保持 dyn → cjs → 静态名（旧实现口径）。
-    // 名字集合**内联**在循环里（不建 IIFE 局部绑定）——IIFE 局部名会遮蔽
-    // 同名模块级导出（静态槽 getter 读到的就不是用户绑定了）。
-    ...(staticExportSlots.length === 0
-      ? []
-      : [
-          `    if ([${staticExportSlots.map((n) => JSON.stringify(n)).join(", ")}].includes(__nudoK)) continue;`,
-        ]),
-    "    const __nudoD = Object.getOwnPropertyDescriptor(__nudoExports, __nudoK);",
-    "    if (__nudoD && __nudoD.enumerable) {",
-    "      if (__nudoD.get) __nudoSlot(__nudoK, __nudoLiveExport(__nudoD.get));",
-    ...(hiddenFnNames.length === 0
-      ? ["      else Object.defineProperty(__nudoRet, __nudoK, __nudoD);"]
-      : [
-          "      else {",
-          "        delete __nudoRet[__nudoK];",
-          "        Object.defineProperty(__nudoRet, __nudoK, __nudoD);",
-          "      }",
-        ]),
-    "    }",
-    "  }",
-    `  Object.assign(__nudoRet, ${cjsMerge});`,
-    ...staticExportSlots.map(
-      (n) => `  __nudoSlot(${JSON.stringify(n)}, __nudoLiveExport(() => ${n}));`,
-    ),
-    "  return __nudoRet;",
-    "})();",
-  ].join("\n");
+  const descriptorParts: string[] = [];
+  if (topLevelFnNames.length > 0) {
+    descriptorParts.push(
+      `analysis:[${topLevelFnNames.map((n) => stableFnSet === undefined || stableFnSet.has(n) ? `[${JSON.stringify(n)},${n},true]` : `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+    );
+  }
+  if (hiddenFnNames.length > 0) {
+    descriptorParts.push(
+      `hidden:[${hiddenFnNames.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+    );
+  }
+  if (staticExportSlots.length > 0) {
+    descriptorParts.push(
+      `static:[${staticExportSlots.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+    );
+  }
+  const ret = cjsMerge === "{}"
+    ? `return __nudoExports({${descriptorParts.join(",")}});`
+    : `return __nudoExports({${descriptorParts.join(",")}}, ${cjsMerge});`;
   // Bug 116：求值引擎模块体按 ESM 语义应为 strict——此前 new Function 默认
   // sloppy：静默赋值未声明变量（原生 ESM ReferenceError）、重复参数/八进制
   // 字面量/delete 变量等 sloppy 合法面不抛、函数 this 归一 globalThis（strict
@@ -1288,8 +1493,11 @@ function runTranspiledInner(
     if (analysis !== null && typeof analysis === "object") {
       for (const [n, read] of Object.entries(analysis)) {
         if (Object.getOwnPropertyDescriptor(result, n)?.enumerable === true) continue;
-        if (typeof read !== "function") continue;
-        bindings.set(n, (read as () => unknown)());
+        if (typeof read === "function") {
+          bindings.set(n, (read as () => unknown)());
+        } else if (read !== null && typeof read === "object" && "v" in read) {
+          bindings.set(n, (read as { v: unknown }).v);
+        }
       }
     }
     runBindings.set(result, bindings);
@@ -1477,7 +1685,17 @@ export function callTranspiledExportFull(
   // 本次调用期间发生的模块级变异要由**调用方**出口的 refresh 重读进绑定。
   noteModuleEntry();
   try {
-    return callTranspiledExportFullBody(exports, name, args, opts);
+    return runWithInjectedModuleIsolation(() => {
+      let result = callTranspiledExportFullBody(exports, name, args, opts);
+      // Result may alias the injected module graph that will be restored at
+      // session end: copy it while the post-analysis (possibly joined) state
+      // is visible so return values keep this call's state without mutating
+      // the shared baseline.
+      if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
+        result = { ...result, result: $copy(result.result) };
+      }
+      return result;
+    });
   } finally {
     noteModuleEntry();
   }
@@ -1495,7 +1713,7 @@ function callTranspiledExportFullBody(
   const strict = typeof metaStrict === "boolean" ? metaStrict : isWriteStrict();
   // collector 作用域（幂等）：同 runTranspiled——最外层宿主入口开 store，
   // 嵌套（同一次分析内的逐导出调用 / 导出桥）复用外层。
-  return runWithWriteStrict(strict, () => runWithCollectorScope(() => {
+  return runWithWriteStrict(strict, () => runWithCollectorScopeSync(() => {
     enterEvalCallBudgetSession();
     // G3（BUG-026 epoch 作用域）：入口调用阶段自成求值单元——函数体内
     // 块级同名类正是在此注册（不在 runTranspiled 顶层）。开新 epoch：
@@ -1542,14 +1760,18 @@ function callTargetOf(
 ): unknown {
   if (preferLocal) {
     const analysis = (exports as Record<PropertyKey, unknown>)[ANALYSIS_SLOTS];
-    if (
-      analysis !== null &&
-      typeof analysis === "object" &&
-      Object.hasOwn(analysis, name)
-    ) {
+    if (analysis !== null && typeof analysis === "object") {
+      // The analysis slot table is created with a null prototype and only
+      // contains own slots, so a direct lookup is safe (no inherited hit).
       const read = (analysis as Record<string, unknown>)[name];
-      // 生成表值恒为 thunk（读本地绑定，保持 live 语义）
-      return typeof read === "function" ? (read as () => unknown)() : read;
+      if (read !== undefined) {
+        // 稳定函数直接值（`{ v }`）或可变绑定 thunk（读本地绑定，保持 live 语义）
+        if (typeof read === "function") return (read as () => unknown)();
+        if (read !== null && typeof read === "object" && "v" in read) {
+          return (read as { v: unknown }).v;
+        }
+        return read;
+      }
     }
   }
   // own-property：name 为 toString/constructor 等 Object.prototype 成员且模块
@@ -1589,6 +1811,29 @@ const EXPORT_CALL_BOUNDARY_POLICY: ExportCallPolicy = {
   fallbackOrigin: "engine",
 };
 
+/**
+ * 导出调用实参收形（宿主重放 D1 防御副本 / evaluator 内部桥 shareArgs 传引用）。
+ * - shareArgs 直接透传 Abs 引用（跨模块 import 写回语义）；
+ * - 宿主重放按一次调用共享身份图 memo 深拷贝，`f(obj, obj)` 保持别名；
+ * - 叶子实参不可变、`asAbsVal` 收形不需要深拷贝 ⇒ 不分配 WeakMap/不调 $copy
+ *   （空参数/纯字面量调用零分配；ABS-17 arg-copy 热点）。
+ */
+function shapeExportCallArgs(
+  args: Abs[],
+  shareArgs: boolean | undefined,
+): Abs[] {
+  if (shareArgs) {
+    return args.map((a) => (isAbsLike(a) ? (a as Abs) : asAbsVal(a)));
+  }
+  let copyMemo: WeakMap<object, Abs> | undefined;
+  return args.map((a) => {
+    if (!isAbsLike(a)) return asAbsVal(a);
+    const k = a.shape.k;
+    if (k === "prim" || k === "never" || k === "any" || k === "unknown") return a;
+    return $copy(a, copyMemo ??= new WeakMap<object, Abs>());
+  });
+}
+
 function resolveExportCall(
   exports: Record<string, unknown>,
   name: string,
@@ -1601,12 +1846,12 @@ function resolveExportCall(
   // L2 throws 求值看不到方法体（`bad() => unknown`，必抛方法判绿）。按导出的
   // 对象值找同名自有 fn 槽，以**接收者绑定**调用；多个宿主按 union 合并
   // （入口名已按裸键折叠，任一宿主的抛域都算该入口的义务）。
-  const memberReceivers: Abs[] = [];
+  let memberReceivers: Abs[] | undefined;
   if (fn === undefined && !name.includes(".")) {
     for (const v of Object.values(exports)) {
       if (!isAbsVal(v) || (v as Abs).shape.k !== "obj") continue;
       const slot = (v as Abs & { shape: { slots: Record<string, { value: Abs }> } }).shape.slots[name];
-      if (slot !== undefined && slot.value.shape.k === "fn") memberReceivers.push(v as Abs);
+      if (slot !== undefined && slot.value.shape.k === "fn") (memberReceivers ??= []).push(v as Abs);
     }
   }
   if (typeof fn === "function") {
@@ -1622,30 +1867,22 @@ function resolveExportCall(
     // 值（假 exact），与同文件闭包调用（直达、无副本）语义分叉。
     // 一次调用内共用身份图 memo：`f(obj, obj)` 的两个实参必须映射到同一个
     // 副本（原生别名语义）；自引用实参也不能让快照栈溢出。
-    const copyMemo = new WeakMap<object, Abs>();
-    const callArgs = args.map((a) => {
-      if (!isAbsLike(a)) return asAbsVal(a);
-      return opts?.shareArgs ? (a as Abs) : $copy(a as Abs, copyMemo);
-    });
+    const callArgs = shapeExportCallArgs(args, opts?.shareArgs);
     // 宿主函数（无源码可分析）⇒ 回落记 internal（DEC-006 canary）
     return runExportCallGuarded(() => {
       const invoke = () =>
-        withNewTargetReset(() =>
-          // BUG-133：TS `this: T` 接收者注解经入口求值通道传入（缺省 undefined
-          // ≡ 旧行为——strict 下直接调用的 this 也是 undefined）。
-          (fn as (...a: Abs[]) => unknown).apply(opts?.thisArg as never, callArgs),
+        callWithNewTargetReset(
+          fn as (...a: unknown[]) => unknown,
+          opts?.thisArg,
+          callArgs,
         );
       return opts?.phi ? withExecPhi(opts.phi, invoke) : invoke();
     }, { fallbackOrigin: "host" });
   }
-  if (fn === undefined && memberReceivers.length > 0) {
-    // 别名保真：`o.m(obj, obj)` 的两个实参必须映射到同一个副本（与下方
-    // JS 导出分支共用同一 copyMemo 口径）。
-    const copyMemo = new WeakMap<object, Abs>();
-    const callArgs = args.map((a) => {
-      if (!isAbsLike(a)) return asAbsVal(a);
-      return opts?.shareArgs ? (a as Abs) : $copy(a as Abs, copyMemo);
-    });
+  if (fn === undefined && memberReceivers !== undefined && memberReceivers.length > 0) {
+    // 别名保真：`o.m(obj, obj)` 的两个实参必须映射到同一个副本（与上方
+    // 宿主导出分支共用同一 shapeExportCallArgs 口径）。
+    const callArgs = shapeExportCallArgs(args, opts?.shareArgs);
     const results = memberReceivers.map((recv) =>
       runExportCallGuarded(() => {
         const invoke = () => $invoke(recv, name, callArgs);

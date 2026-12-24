@@ -29,7 +29,9 @@ export const SOURCE_RECORD_MAX_ENTRIES = 512;
 /** 64MB 总预算：与旧 AST 缓存 32M 字符（按 2B/char）同量级，但把 AST/fact 负载一并计入。 */
 export const SOURCE_RECORD_MAX_BYTES = 64_000_000;
 
-const states = new WeakMap<SourceRecord, SourceRecordState>();
+const STATE_SLOT: unique symbol = Symbol("nudo.sourceRecordState");
+
+type SourceRecordWithState = SourceRecord & { [STATE_SLOT]?: SourceRecordState };
 
 export class SourceRecord {
   /** 该内容唯一驻留的源码文本。 */
@@ -37,12 +39,12 @@ export class SourceRecord {
 
   constructor(source: string) {
     this.source = source;
-    states.set(this, {
+    (this as SourceRecordWithState)[STATE_SLOT] = {
       facts: new Map(),
       sourceBytes: source.length * 2,
       factBytes: 0,
       pooled: false,
-    });
+    };
   }
 
   /** 稳定内容身份；仅在读取时计算，池查找不依赖它。 */
@@ -127,7 +129,7 @@ export class SourceRecord {
 }
 
 function stateOf(record: SourceRecord): SourceRecordState {
-  const state = states.get(record);
+  const state = (record as SourceRecordWithState)[STATE_SLOT];
   if (state === undefined) throw new Error("uninitialized SourceRecord");
   return state;
 }
@@ -247,16 +249,25 @@ export function estimateAstBytes(ast: unknown): number {
     seen.add(obj);
     objects++;
     if (Array.isArray(obj)) {
-      for (const child of obj) {
+      for (let i = 0; i < obj.length; i++) {
+        const child = obj[i];
         if (child !== null && typeof child === "object") stack.push(child);
         else if (typeof child === "string") stringChars += child.length;
       }
       continue;
     }
     if (typeof (obj as { type?: unknown }).type === "string") nodes++;
-    for (const key of Object.keys(obj)) {
+    const rec = obj as Record<string, unknown>;
+    for (const key in rec) {
+      if (!Object.hasOwn(rec, key)) continue;
       if (key === "type" || key === "start" || key === "end") continue;
-      const child = (obj as Record<string, unknown>)[key];
+      if (key === "loc") {
+        // Every Babel node carries a loc tree of two positions; charge a flat
+        // conservative estimate instead of pushing three tiny objects per node.
+        objects += 3;
+        continue;
+      }
+      const child = rec[key];
       if (child !== null && typeof child === "object") stack.push(child);
       else if (typeof child === "string") stringChars += child.length;
     }

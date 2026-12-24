@@ -24,6 +24,8 @@
  * 也会给出明确的失败信息），把它们一并吞掉会掩盖真实缺陷。
  */
 
+import { aliasLoadModuleIdentity } from "./key/memo-identity.ts";
+
 /** 一次读失败的最小结构（与 service 的 ModuleReadError 字段同名同义） */
 export type LoadReadFailure = {
   /** 出错路径（loader 报的候选路径；缺失时退回说明符） */
@@ -67,8 +69,9 @@ export function readFailureOf(e: unknown, fallbackPath: string): LoadReadFailure
 export function guardLoadModule(
   load: (spec: string, fromFile: string) => string | undefined,
   onFailure?: (failure: LoadReadFailure) => void,
+  capabilitiesFrom: ((spec: string, fromFile: string) => string | undefined) | undefined = load,
 ): (spec: string, fromFile: string) => string | undefined {
-  return (spec, fromFile) => {
+  const guarded = (spec: string, fromFile: string): string | undefined => {
     try {
       return load(spec, fromFile);
     } catch (e) {
@@ -79,4 +82,23 @@ export function guardLoadModule(
       return undefined;
     }
   };
+  return copyLoaderCapabilities(capabilitiesFrom, guarded);
+}
+
+/** Host loader capabilities attached as function properties (guarded/wrapped loaders must retain them). */
+const LOADER_CAPABILITY_KEYS = ["resolvePath", "loadExternalModule", "packageContract"] as const;
+
+export function copyLoaderCapabilities<F extends (spec: string, fromFile: string) => string | undefined>(
+  from: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  to: F,
+): F {
+  if (!from) return to;
+  for (const key of LOADER_CAPABILITY_KEYS) {
+    const value = (from as unknown as Record<string, unknown>)[key];
+    if (value !== undefined) {
+      Object.defineProperty(to, key, { value, enumerable: false, configurable: true, writable: true });
+    }
+  }
+  aliasLoadModuleIdentity(from, to);
+  return to;
 }

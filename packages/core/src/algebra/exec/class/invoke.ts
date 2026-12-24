@@ -28,12 +28,13 @@ import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
 import { $get } from "../runtime/containers/guarded-entry.ts";
 import { namespaceNameOf } from "../runtime/containers/member.ts";
 import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
+import { symbolSlotKeyOf } from "../runtime/containers/symbol-slot.ts";
 import { accessorReadDomain } from "../../accessors.ts";
 import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 import { callHostGlobalFn } from "../calls.ts";
 import { getFnImpl, absFunction, hostFnCtorFacet, isAbsApplyResult } from "../../abs-fn.ts";
-import { evalNamespaceCall, evalBuiltinInstanceMethod, isSymbolAbs, stringOfSymbol, evalPromiseMethod, boxedPrimitiveValue, sumHasPrimMember, collectionIteratorAbs, abstractSeqIteratorAbs, protoBrandAbs, setPropFlags } from "../../builtins.ts";
+import { evalNamespaceCall, evalBuiltinInstanceMethod, isSymbolAbs, stringOfSymbol, evalPromiseMethod, boxedPrimitiveValue, sumHasPrimMember, collectionIteratorAbs, abstractSeqIteratorAbs, protoBrandAbs, setPropFlags, builtinCtorNameOf } from "../../builtins.ts";
 import {
   validateCallableArg,
   setRawArgNormalizer,
@@ -84,7 +85,7 @@ import {
   fnProtoOf,
 } from "../../state/class-registry.ts";
 // BUG-188：绑定级原型身份（类规格 → 原型 brand）直连 ctor 叶子。
-import { protoBrandForSpec } from "../../builtins/ctor.ts";
+import { protoBrandForSpec, protoBrandSpecOf } from "../../builtins/ctor.ts";
 
 import { invokePrimitive } from "./prim-methods.ts";
 import { invokeArrMethod } from "./invoke-arr.ts";
@@ -213,7 +214,7 @@ function invokeKeySlotOf(key: Abs): string | undefined {
     const v = key.term.value;
     if (typeof v === "symbol") return WELL_KNOWN_SYMBOL_SLOTS.get(v);
   }
-  return propertyKeyOf(key);
+  return propertyKeyOf(key) ?? symbolSlotKeyOf(key);
 }
 
 /** @@iterator 协议面：tuple/arr/字符串接收者的迭代器对象不在 $invoke 派发
@@ -253,11 +254,12 @@ function iteratorFaceOf(recv: Abs): Abs | undefined {
 }
 
 /** obj[key]()：计算键成员调用（键运行时求值）。键折叠成槽名后走 $invoke
- *  既有派发；@@iterator 键按接收者形态折迭代器对象。键不可折叠（抽象键 /
- *  用户 symbol）→ 诚实 unknown（与 $call 对 unknown callee 同口径——
- *  unknown 是 fail-closed 令牌，不记 may-throw）。
- *  Bug 152：实参 thunk 形态（`() => [args]`）——键求值后**先读成员**再求
- *  实参（原生顺序：键 → 引用取值 → 实参 → 调用）。 */
+ *  既有派发；@@iterator 键按接收者形态折迭代器对象。键不可折叠（抽象键，
+ *  或无可判身份的抽象符号）→ 诚实 unknown（与 $call 对 unknown callee 同
+ *  口径—— unknown 是 fail-closed 令牌，不记 may-throw）。用户符号的槽名
+ *  经 symbolSlotKeyOf 折 "@@sym#<身份 id>"，与类定义计算键折叠同口径。
+ *  Bug 152：实参 thunk 形态（`() => [args]`）——键求值后**先读成员**再
+ *  求实参（原生顺序：键 → 引用取值 → 实参 → 调用）。 */
 export function $invokeKey(
   thisVal: Abs,
   key: Abs,
@@ -277,7 +279,7 @@ export function $invokeKey(
   // 字符串/数字字面量经 propertyKeyOf 折出的 "@@X" 仍是**字符串键**。
   // 该信号必须一路透传到 $get 的读面（Bug 99 的分态门），否则
   // `m[Symbol.iterator]()` 会被当成 `m["@@iterator"]()` 读成 undefined。
-  const symbolKey = key.term?.op === "lit" && typeof key.term.value === "symbol";
+  const symbolKey = isSymbolAbs(key);
   if (k === "@@iterator" && symbolKey) {
     const it = iteratorFaceOf(thisVal);
     if (it !== undefined) {
@@ -1321,6 +1323,12 @@ function dispatchInstanceMethod(
   args: Abs[],
   loc?: [number, number],
 ): Abs | undefined {
+  // `C.prototype.m()` 的接收者是原型 brand（`C.prototype`），不是类实例；
+  // 方法面挂在所属类规格上（`spec.methods`），按 owner 类名 / 随身规格解析。
+  const ownerName = brandName.endsWith(".prototype")
+    ? brandName.slice(0, -".prototype".length)
+    : brandName;
+  const recvSpec = classSpecOfAbs(thisVal) ?? protoBrandSpecOf(thisVal);
   // Bug 244：实例 / 原型上的**方法写**（monkey-patch）优先于注册表
   // 方法体——原生查找序 own → prototype。写侧（$set /
   // Object.defineProperty）把值落进 brand 内层 obj 槽面（实例 = 实例
@@ -1331,14 +1339,14 @@ function dispatchInstanceMethod(
   // 非函数 ⇒ 原生定抛 TypeError（`a.m is not a function`）。
   // 域限**注册用户类**（内建 brand 的原型写语义归 Bug 208 的
   // builtinProtoOwnWrite；内建实例自有写的缺口不在本片）。
-  if (getEvalClass(brandName) !== undefined) {
-    const written = userClassWrittenMember(thisVal, brandName, method);
+  if (getEvalClass(ownerName) !== undefined) {
+    const written = userClassWrittenMember(thisVal, ownerName, method);
     if (written !== undefined) {
       if (!isCallableValue(written)) throw new NudoThrow(errorTypeAbs("TypeError"));
       return $call(written, args, thisVal);
     }
   }
-  const m = findMethod(brandName, method, classSpecOfAbs(thisVal));
+  const m = findMethod(ownerName, method, recvSpec);
   if (m) {
     // 类实例方法调用点收集（T5）：`Class.method`
     let result: Abs = unknown;
@@ -1466,10 +1474,20 @@ function invokePropertyValue(
   prop: Abs,
   loc?: [number, number],
 ): Abs | undefined {
-  const impl = isAbsLike(prop)
-    ? getFnImpl(prop as Abs)
-    : undefined;
-  if (!impl || impl.kind === "protoMethod") return undefined;
+  const propAbs: Abs | undefined = isAbsLike(prop) ? (prop as Abs) : undefined;
+  const impl = propAbs ? getFnImpl(propAbs) : undefined;
+  let sumCallable = false;
+  if (propAbs && propAbs.shape.k === "sum") {
+    const members = propAbs.shape.members;
+    sumCallable =
+      members.length > 0 &&
+      members.every((m: Abs) => {
+        const im = getFnImpl(m);
+        return im !== undefined && im.kind !== "protoMethod";
+      });
+  }
+  if (!impl && !sumCallable) return undefined;
+  if (impl && impl.kind === "protoMethod") return undefined;
   // 对象方法（ObjectMethod / 方法型 FunctionExpression）：注入 receiver
   const brand = thisVal.shape.k === "brand" ? thisVal.shape.name : undefined;
   // 调用点收集（T5）：只有**接收者身份可判定**的成员调用才带限定名。
@@ -1715,7 +1733,16 @@ function userClassWrittenMember(
     const inner = s.shape;
     if (inner?.shape.k === "obj") {
       const own = getSlot(inner.shape.slots, method);
-      if (own && !own.optional) return own.value;
+      // 原型 brand 内层 obj 的 `constructor` 槽默认装的是内建构造器占位
+      // （`makeProtoBrand`），不是用户写入的方法/数据属性；计算键
+      // `["constructor"]()` 等用户原型方法走 spec.methods 派发。
+      if (
+        own &&
+        !own.optional &&
+        !(method === "constructor" && builtinCtorNameOf(own.value) !== undefined)
+      ) {
+        return own.value;
+      }
     }
   }
   // BUG-188：原型数据槽按接收者的**绑定身份**（规格 + 构造期记录的

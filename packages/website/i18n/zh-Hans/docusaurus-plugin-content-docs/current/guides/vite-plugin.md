@@ -69,6 +69,7 @@ glob 模式支持任意扩展名（`**/*.js`、`**/*.mjs`、`**/*.ts` 等）、�
 - **源码顺序**：插件在 Vite 的 `esbuild` 转换**之前**运行 ⇒ 它看到的是 `.ts` 文件的**原始源码**（含类型注解）。⇒ 写在注释里的 `@nudo:` 指令对分析可见，`.ts` 文件与同一份 `.js` 写法**判定完全一致**。诊断行号指的是**你的源码文件**，不是转译产物。分析器无法解析的源码（例如 decorator）只报一条 `Failed to analyze` 警告；**构建不中断**。
 - **契约门禁**：匹配的文件同时会经过 Abs 契约门禁（`@nudojs/core` 的 `checkSource`）：`nudo:constraint-violated`、`nudo:assign-mismatch`、`nudo:arg-structure` 问题会并入同一条诊断管线，与求值器诊断一起报告。
 - **缓存**：分析结果按文件缓存。缓存在 `buildStart` 及每次 `watchChange`（dev server 文件变更）时清除。
+- **依赖监视 / HMR**：侧车、path-env 模板、项目 `package.json` 与 `@nudo:` 加载的模块会注册到 `addWatchFile`，供 watch 构建触发重建。dev 模式下 `hotUpdate` / `handleHotUpdate` 会把这些非运行时文件的变更映射回源模块，让 Vite 重新 transform；普通运行时模块的 HMR 仍交由 Vite 处理。依赖反向表在 `buildStart` / config 解析时清空，并跨 `watchChange` 保留，供随后的 HMR 更新定位受影响源文件。
 - **诊断**：分析诊断先经项目 `package.json#nudo.analysis.diagnostics` 档位过滤（默认档：error + warning 减噪码）再发出；幸存者作为 Vite 警告（`failOnError` 为 `true` 时为错误）发出。因此设置 `"diagnostics": "errors"` 会在构建期静音警告。**`"off"` 档只静音「显示通道」** —— 契约门禁仍然生效：error 级门禁诊断（L1 `nudo:constraint-violated`、L2 `nudo:entry-may-throw`）**仍会报告**，且在 `failOnError: true` 下**仍会让构建失败**。构建结束时输出摘要：`[nudo] Analysis complete: X error(s), Y warning(s)`。摘要走 **Vite logger**，因此 `build.logLevel: "silent"` 下**什么都不输出**——连摘要行也不输出。
 
 ## `failOnError`

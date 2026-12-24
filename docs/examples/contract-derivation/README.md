@@ -1,6 +1,6 @@
 # Interface 分层推导（Phase 2）
 
-对应 [design-refine-derivation.md](../../design-refine-derivation.md) §5。
+对应 [design/refine-derivation.md](../../design/refine-derivation.md) §5。
 
 | 文件 | 角色 |
 |---|---|

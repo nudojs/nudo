@@ -20,7 +20,7 @@ Keys are normalized leniently: invalid values fall back to the default (and `nud
   "name": "my-app",
   "nudo": {
     "check": {
-      "profile": "adoption",
+      "profile": "near-strict",
       "ignoreThrows": ["TypeError"]
     },
     "analysis": {
@@ -38,7 +38,7 @@ Keys are normalized leniently: invalid values fall back to the default (and `nud
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `check.profile` | `"adoption"` \| `"strict"` | `"strict"` | Named gate preset. `adoption` demotes L2 entry-may-throw to **warning**; `strict` keeps it an error. Never swallows L1 contract violations — those stay errors under both profiles. |
+| `check.profile` | `"adoption"` \| `"near-strict"` \| `"strict"` | `"strict"` | Named gate preset. `near-strict` keeps L2 entry-may-throw an **error** for entries with an explicit contract and demotes unconstrained entries to **warning**; `adoption` demotes all L2 entry-may-throw to **warning**; `strict` keeps it an error. Never swallows L1 contract violations — those stay errors under all profiles; `nudo:module-throw` stays error under `near-strict`. |
 | `check.entryThrows` | `"error"` \| `"warning"` \| `"off"` | `"error"` | Severity of the L2 `nudo:entry-may-throw` diagnostic. An explicit value beats `profile` at the same layer. Invalid values warn on stderr and use `"error"`. |
 | `check.ignoreThrows` | string[] (throw type names) | `[]` | L2-only filter of throw type names (e.g. `["TypeError", "RangeError"]`). The CLI flag `--ignore-throws` **merges additively** with this list (union), so a project config can be tightened or extended per invocation. Never filters L1 violations. |
 
@@ -49,7 +49,7 @@ See [CLI reference — `nudo check`](../api/cli-reference.md) for the flags thes
 The effective L2 severity is the first of these that is set:
 
 1. CLI `--entry-throws` (explicit — beats any profile)
-2. CLI `--profile` preset (`adoption` → `warning`, `strict` → `error`)
+2. CLI `--profile` preset (`adoption` → `warning`, `near-strict` → `near-strict`, `strict` → `error`)
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. Default `strict` (`error`)
@@ -104,7 +104,7 @@ The VS Code setting `nudo.inlayHints.parameters` (and the Zed `language-servers.
 
 **Entry signing (opt-in, `nudo.cache.sign: true` + `NUDO_CACHE_KEY`):** every cache entry is HMAC-SHA256-signed with a key derived from the `NUDO_CACHE_KEY` secret. A tampered or forged entry fails verification and is treated as a **miss** (recomputed, never trusted) — a structurally valid fake green can no longer pass the gate. Signed and unsigned entries live in separate key spaces, so rotating the key means a clean full miss, not a stale hit.
 
-A security knob fails loudly, never silently: enabling `sign` without `NUDO_CACHE_KEY`, or a non-boolean `sign` value, is a **configuration error** — `nudo check` / `contract` / `health` refuse to run (exit 1, machine-readable on `--json`) instead of quietly running unsigned. Keep the key in env or a masked CI secret — never in the repo or inside the cache directory.
+A security knob fails loudly, never silently: enabling `sign` without `NUDO_CACHE_KEY`, or a non-boolean `sign` value, is a **configuration error** — the cache-using modes of `nudo check` / `test` / `contract` / `health` / `export` refuse to run (exit 1, machine-readable on `--json`) instead of quietly running unsigned. This includes `contract --api-docs` and governance/registry modes (`--api-hash`, `--api-diff`, `--health`, `--registry`), and package-contract graph loading fails closed on signing errors; `check --isolated` disables caches and does not require the key. Keep the key in env or a masked CI secret — never in the repo or inside the cache directory.
 
 Off by default — a forged cache report could hide violations, so enable it only on trusted machines and gitignore `.nudo/cache`. What lands on disk, fail-open semantics, and CI guidance: [Performance — the `.nudo/cache` disk cache](../guides/performance.md).
 

@@ -83,9 +83,10 @@ export function noteLoopTruncation(label: string): void {
 export function withSpeculativeEvalObservability<R>(body: () => R): R {
   const prevQuiet = truncNoteQuietSlot.get();
   const loopTruncated = loopTruncatedSlot.get();
-  const forkCount = forkCountSlot.get();
-  const forkObs = forkObsCountSlot.get();
-  const forkNoted = forkTruncNotedSlot.get();
+  const forkState = forkBudgetSlot.get();
+  const forkCount = forkState.count;
+  const forkObs = forkState.obs;
+  const forkNoted = forkState.noted;
   const summarySuspended = evalSummarySuspendedSlot.get();
   truncNoteQuietSlot.set(true);
   evalSummarySuspendedSlot.set(true);
@@ -95,9 +96,9 @@ export function withSpeculativeEvalObservability<R>(body: () => R): R {
     truncNoteQuietSlot.set(prevQuiet);
     evalSummarySuspendedSlot.set(summarySuspended);
     loopTruncatedSlot.set(loopTruncated);
-    forkCountSlot.set(forkCount);
-    forkObsCountSlot.set(forkObs);
-    forkTruncNotedSlot.set(forkNoted);
+    forkState.count = forkCount;
+    forkState.obs = forkObs;
+    forkState.noted = forkNoted;
   }
 }
 
@@ -436,13 +437,14 @@ export function getAbsCallBudgetStats(): AbsBudgetStats {
   const b = _evalCallProbe?.stats();
   const a = aBudgetSlot.get().budget.stats();
   const loopTruncated = loopTruncatedSlot.get();
-  const forkTruncNoted = forkTruncNotedSlot.get();
+  const forkState = forkBudgetSlot.get();
+  const forkTruncNoted = forkState.noted;
   const unionTruncNoted = unionTruncNotedSlot.get();
   return {
     calls: a.calls,
     maxCalls: a.maxCalls,
-    forks: forkObsCountSlot.get(),
-    maxForks: evalForkBudgetLimitSlot.get(),
+    forks: forkState.obs,
+    maxForks: forkState.limit,
     callTruncated: a.callTruncated,
     forkTruncated: forkTruncNoted,
     truncated:
@@ -490,7 +492,7 @@ export function withFnBudgetOverride(
 ): void {
   const currentBudget = aBudgetSlot.get().budget;
   const prev = currentBudget.getLimits();
-  const prevForks = evalForkBudgetLimitSlot.get();
+  const prevForks = forkBudgetSlot.get().limit;
   if (typeof budget.depth === "number" && Number.isFinite(budget.depth) && budget.depth >= 1) {
     // BUG-172：抽象预算不得抬过宿主栈安全线（否则 RangeError 早于预算守卫）。
     currentBudget.setLimits({
@@ -555,13 +557,19 @@ export function callBudgetKey(kind: string, id: string, args: unknown[]): string
     // 也不能算出错误的命中——错误的命中 = 陈旧值 = Bug 281 的根因）
     return pureValueKey(args) ?? `${PURE_MEMO_KEY_KIND}v|uncomparable|${++_pureValueOpaqueSeq}`;
   }
-  const parts = args.map((a) => {
-    const sh = (a as { shape?: { k?: string }; term?: never } | null | undefined)?.shape;
-    if (!sh) return `js:${typeof a}`;
-    const t = (a as { term?: never }).term ? termToString((a as { term: never }).term) : "";
-    return `${sh.k}:${t}`;
-  });
-  return `${kind}|${id}|${parts.join(",")}`;
+  let out = `${kind}|${id}|`;
+  for (let i = 0; i < args.length; i++) {
+    if (i > 0) out += ",";
+    const a = args[i] as { shape?: { k?: string }; term?: never } | null | undefined;
+    const sh = a?.shape;
+    if (!sh) {
+      out += `js:${typeof a}`;
+      continue;
+    }
+    const t = a?.term ? termToString(a.term as never) : "";
+    out += `${sh.k}:${t}`;
+  }
+  return out;
 }
 
 /** 值基键的展开上限（防病态对象图无限展开：内存 / 超时） */
@@ -782,6 +790,51 @@ export function enterCall(key: string, label: string): boolean {
 
 export function exitCall(): void {
   aBudgetSlot.get().budget.exit();
+}
+
+/**
+ * 类方法 / 构造器 / 访问器体执行的调用预算包装（与 `$call` 同源）。
+ * 这些体是转译发射的裸宿主闭包，不经 `$call`：此前递归/互递归直接打爆
+ * 宿主栈（yargs `YargsInstance.options ↔ option` ⇒ nudo:internal）。入口统一
+ * 走 A 预算，cycle/depth 截断返回 opaque。
+ */
+export function callWithMethodBudget(
+  callee: object,
+  label: string,
+  args: Abs[],
+  body: () => Abs,
+): Abs {
+  const key = callBudgetKey("classmethod", stableCallId(callee), args);
+  if (!enterCall(key, label)) return truncatedAbs();
+  try {
+    return body();
+  } finally {
+    exitCall();
+  }
+}
+
+const budgetedFnCache = new WeakMap<object, Map<string, Function>>();
+
+/** 把同一函数体包上调用预算（按原函数 + label 记忆化；重复包装返回同一
+ *  包装，避免同一方法在多条注册路径上叠加多层预算）。 */
+export function withCallBudgetFunction<T extends (...args: never[]) => Abs>(
+  fn: T,
+  label: string,
+): T {
+  let byLabel = budgetedFnCache.get(fn as object);
+  if (byLabel === undefined) {
+    byLabel = new Map();
+    budgetedFnCache.set(fn as object, byLabel);
+  }
+  const hit = byLabel.get(label);
+  if (hit !== undefined) return hit as T;
+  const wrapped = function (this: unknown, ...args: never[]): Abs {
+    return callWithMethodBudget(fn as object, label, args as Abs[], () =>
+      (fn as (...a: never[]) => Abs).apply(this, args),
+    );
+  } as unknown as T;
+  byLabel.set(label, wrapped);
+  return wrapped;
 }
 
 // --- 递归/HOF 有界求值摘要（per-scope；fail-closed） -------------------------
@@ -1021,6 +1074,37 @@ function pureSelfCall(node: AstRec, ctx: PureCtx): boolean {
   return true;
 }
 
+/**
+ * 求值结果是一个**纯函数值**的表达式（转译产物里的守卫剪影包装）：
+ * - 函数表达式本身且体纯；
+ * - `((x, …) => THUNK)(arg, …)` 形态的剪影 IIFE（返回 THUNK 函数；可嵌套），
+ *   其实参 / THUNK 体全纯。惰性臂包装 `() => ((x) => THUNK)(arg)()` 会
+ *   多一层「调用 IIFE 返回值」，无此判据会把纯递归函数误判为不纯。
+ */
+function pureFunctionValueExpr(node: AstRec, ctx: PureCtx): boolean {
+  if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") {
+    return pureNestedFn(node, ctx);
+  }
+  if (node.type !== "CallExpression") return false;
+  const callee = astRec(node.callee);
+  if (!callee || (callee.type !== "ArrowFunctionExpression" && callee.type !== "FunctionExpression")) {
+    return false;
+  }
+  if (callee.id !== undefined && callee.id !== null) return false;
+  const inner = pureFreshCtx(ctx);
+  for (const p of astRecs(callee.params)) {
+    if (p.type !== "Identifier" || typeof p.name !== "string") return false;
+    if (PURE_TRANSPILED_HELPERS.has(p.name) || p.name === inner.selfName) return false;
+    inner.locals.add(p.name);
+  }
+  for (const arg of astRecs(node.arguments)) {
+    if (!pureExpr(arg, ctx)) return false;
+  }
+  const body = astRec(callee.body);
+  if (!body || body.type === "BlockStatement") return false;
+  return pureFunctionValueExpr(body, inner);
+}
+
 function pureCall(node: AstRec, ctx: PureCtx): boolean {
   const callee = astRec(node.callee);
   if (!callee) return false;
@@ -1038,6 +1122,13 @@ function pureCall(node: AstRec, ctx: PureCtx): boolean {
   }
   if (callee.type === "ArrowFunctionExpression" || callee.type === "FunctionExpression") {
     if (!pureNestedFn(callee, ctx)) return false;
+    for (const a of args) {
+      if (!pureExpr(a, ctx)) return false;
+    }
+    return true;
+  }
+  if (callee.type === "CallExpression") {
+    if (!pureFunctionValueExpr(callee, ctx)) return false;
     for (const a of args) {
       if (!pureExpr(a, ctx)) return false;
     }
@@ -1227,23 +1318,31 @@ function pureTranspiledFunctionNode(root: AstRec, selfName: string): boolean {
  */
 export const MAX_EVAL_TOTAL_FORKS = 5000;
 
-/** fork 上限是宿主配置（service 启动 / package.json / env 在作用域外写入），
- *  新分析作用域继承当前生效值；作用域内 @nudo:budget 覆盖不串台。 */
-const evalForkBudgetLimitSlot = createScopedStateSlot<number>({
-  init: () => MAX_EVAL_TOTAL_FORKS,
-  initScope: (fallback) => fallback,
-});
-const forkCountSlot = createScopedStateSlot<number>({
-  init: () => 0,
-});
-/** 宿主入口内跨 B 执行会话累计的 fork 次数（观测口径；会话预算计数 forkCountSlot
- *  每会话清零，stats 上屏必须反映整轮宿主入口而不是最后一个会话） */
-const forkObsCountSlot = createScopedStateSlot<number>({
-  init: () => 0,
-});
-/** 本轮是否已上报过 fork 截断（避免 collector 被同一轮刷屏） */
-const forkTruncNotedSlot = createScopedStateSlot<boolean>({
-  init: () => false,
+/** fork 预算状态（上限 / 会话计数 / 观测累计 / 截断已报）：四字段原先各占
+ *  一个 scoped state slot，`bumpEvalForkBudget` 每次 fork 要 4 次 ALS get +
+ *  多次 set（$fork 热路径）；合并成一个每作用域对象后一次 slot.get 即可原地
+ *  更新。initScope 只继承宿主配置的上限，计数/观测/旗标按新作用域清零；
+ *  publish 回写四字段（stats 在作用域外读 fallback 时保持原口径）。 */
+type ForkBudgetState = {
+  limit: number;
+  count: number;
+  obs: number;
+  noted: boolean;
+};
+const forkBudgetSlot = createScopedStateSlot<ForkBudgetState>({
+  init: () => ({ limit: MAX_EVAL_TOTAL_FORKS, count: 0, obs: 0, noted: false }),
+  initScope: (fallback) => ({
+    limit: fallback.limit,
+    count: 0,
+    obs: 0,
+    noted: false,
+  }),
+  publish: (scopeValue, fallback) => {
+    fallback.limit = scopeValue.limit;
+    fallback.count = scopeValue.count;
+    fallback.obs = scopeValue.obs;
+    fallback.noted = scopeValue.noted;
+  },
 });
 
 /**
@@ -1288,30 +1387,31 @@ export function setEvalForkBudgetLimit(n: number): number {
     typeof n === "number" && Number.isFinite(n) && n >= 1
       ? Math.floor(n)
       : MAX_EVAL_TOTAL_FORKS;
-  evalForkBudgetLimitSlot.set(next);
+  forkBudgetSlot.get().limit = next;
   return next;
 }
 
 export function getEvalForkBudgetLimit(): number {
-  return evalForkBudgetLimitSlot.get();
+  return forkBudgetSlot.get().limit;
 }
 
 export function getEvalForkCount(): number {
-  return forkCountSlot.get();
+  return forkBudgetSlot.get().count;
 }
 
 /** 会话边界（enterEvalCallBudgetSession）只清预算计数：新执行会话拿满额度；
  *  截断旗标 latch 到宿主入口（resetEvalForkBudget），否则 stats 会与已上报的
  *  nudo:fork-truncated 自相矛盾（#158 同族）。 */
 export function resetEvalForkCount(): void {
-  forkCountSlot.set(0);
+  forkBudgetSlot.get().count = 0;
 }
 
 /** 宿主入口前重置 fork 计数（与 resetAbsCallBudget / resetEvalCallBudget 同口径） */
 export function resetEvalForkBudget(): void {
-  resetEvalForkCount();
-  forkTruncNotedSlot.set(false);
-  forkObsCountSlot.set(0);
+  const state = forkBudgetSlot.get();
+  state.count = 0;
+  state.noted = false;
+  state.obs = 0;
   resetUnionWidthBudget();
 }
 
@@ -1373,13 +1473,21 @@ export function resetUnionWidthBudget(): void {
 /** $fork 入口：超限放弃该分支（调用方返回 unknown = 最保守，安全）。 */
 export function bumpEvalForkBudget(): boolean {
   // 观测口径 = 尝试次数（与预算计数同 ++，可超 maxForks——超限量本身就是信号）
-  forkObsCountSlot.set(forkObsCountSlot.get() + 1);
-  const next = forkCountSlot.get() + 1;
-  forkCountSlot.set(next);
-  if (next <= evalForkBudgetLimitSlot.get()) return true;
-  if (!forkTruncNotedSlot.get()) {
-    forkTruncNotedSlot.set(true);
+  const state = forkBudgetSlot.get();
+  state.obs++;
+  const next = ++state.count;
+  if (next <= state.limit) return true;
+  if (!state.noted) {
+    state.noted = true;
     noteEvalForkTruncation();
   }
   return false;
+}
+
+/**
+ * Replay a cached read-only summary's fork-budget observation so multi-target
+ * budget telemetry matches an uncached single run.
+ */
+export function replayEvalForkBudget(count: number): void {
+  for (let i = 0; i < count; i++) bumpEvalForkBudget();
 }

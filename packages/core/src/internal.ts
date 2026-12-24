@@ -90,6 +90,7 @@ export {
 export {
   type CollectorScopeParticipant, type ScopedSlot,
   createScopedSlot, registerCollectorScopeParticipant, runWithCollectorScope,
+  runWithCollectorScopeSync, runInActiveCollectorScopeSync, isSyncCollectorScopeActive,
 } from "./algebra/collector-scope.ts";
 export {
   type DiagChannel, type ScopedDiagChannel,
@@ -98,6 +99,9 @@ export {
 export {
   hashSource, resetHashSourceCache
 } from "./algebra/key/hash-source.ts";
+export {
+  VISITOR_KEYS, isExpressionNode, isStatementNode, cloneAstNode,
+} from "./algebra/scan/ast-keys.ts";
 export {
   stableAnalyzeKeySource
 } from "./algebra/key/stable-source-key.ts";
@@ -123,7 +127,10 @@ export {
 } from "./algebra/state/capabilities.ts";
 export {
   type LoadDepsFingerprint, extractAllLoadSpecs, loadModuleDepsFingerprint,
-  beginDepFingerprintEpoch, endDepFingerprintEpoch,
+  beginDepFingerprintEpoch, endDepFingerprintEpoch, memoizeDepFingerprintEpoch,
+  peekDepFingerprintEpoch, hasDepFingerprintEpoch,
+  registerDiskLoadModule, registerDiskLoadModuleAlias,
+  clearDepGraphCache, evictDepGraphFiles, getDepGraphStats,
   normPath, resolveDepPath, sidecarSpecsOf, stablePathKey, stablePathKeyGraph
 } from "./algebra/key/load-deps-fp.ts";
 // TS NodeNext「声明相对说明符」改写表（service 运行时模块加载 / 类型注解解析与
@@ -148,8 +155,14 @@ export {
   type ContractFileFingerprints, type ContractResolution,
   ContractSession, currentContractSession, registerContractFingerprints,
   resolveEffectiveContract, resolveEffectiveContractWithDiags,
-  runWithContractSession, withContractSession,
+  runWithContractSession, runWithContractSessionSync,
+  withContractSession, withContractSessionSync,
 } from "./algebra/contract/session.ts";
+
+export {
+  beginCheckFaceEpoch,
+  endCheckFaceEpoch,
+} from "./algebra/check/check-face-attach.ts";
 
 // derivation sessions + rendering experiments
 export {
@@ -204,6 +217,24 @@ export {
   setSourceEscapeDeriver, type SourceEscapeDerivation, type SourceEscapeDeriver
 } from "./algebra/exec/run.ts";
 export {
+  type CompiledSourceUnit,
+  type SourceCompileContext,
+  type SourceCompiler,
+  setSourceCompiler,
+  getSourceCompiler,
+  compileWithExternalSourceCompiler,
+} from "./algebra/exec/source-compiler.ts";
+export { transpileFileWithMeta } from "./algebra/exec/transpile.ts";
+export type { TranspileMeta } from "./algebra/exec/transpile/types.ts";
+export {
+  type UnsupportedReasonChannel,
+  type UnsupportedReasonCount,
+  type UnsupportedReasonStats,
+  getUnsupportedReasonStats,
+  noteUnsupportedReason,
+  resetUnsupportedReasonStats,
+} from "./algebra/diagnostics/unsupported-reason-stats.ts";
+export {
   type ModuleInitCallThrow,
   setModuleInitThrowCollector,
 } from "./algebra/diagnostics/module-init.ts";
@@ -213,7 +244,7 @@ export {
   isNullishAbs, noteAnyMemberMayThrow, noteMemberDispatchMiss,
   noteNullishMemberThrows, noteObjSlotMissing, notePrimMemberMissing,
   noteUnknownMemberMissing, popCallLoc, pushCallLoc, recordMemberDiag,
-  runWithEvalMissingSlot, setEvalMissingSlotEnabled,
+  runWithEvalMissingSlot, runWithEvalMissingSlotSync, setEvalMissingSlotEnabled,
   setMemberDiagCollector, tagAbsOrigin
 } from "./algebra/exec/member-diag.ts";
 export {
@@ -361,6 +392,7 @@ export {
   buildEntryDomain,
   entryIsolationOf,
   entryThisReceiverOf,
+  resetGeneralizeMemoForTarget,
   type EntryDomain,
   type EntryParamDomain,
   type EvalRunIsolation,

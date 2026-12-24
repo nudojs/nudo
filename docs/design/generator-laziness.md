@@ -9,8 +9,14 @@
 > **步骤 3（延迟体）已落地 2026-11-07**（见文末「步骤 3 实施记录」）；
 > **步骤 4 的「挂起点绑定回放」值面切片已落地 2026-11-07**
 > ——c3/c4 的 native `1` / `"a"` 逐点精确复现（见文末「步骤 4 实施记录」）。
-> **仍未闭合**：把体降成真 JS generator 的**全量真挂起**（含非绑定类副作用
-> 的时序），经复核在本内核里不是局部改造（见 §5.4 订正）。
+> **2026-12-17 更新**：**线性安全体的真挂起已落地**（转译成宿主生成器
+> `function*` + `$gen(..., live=true)`，按 `next()` 逐段推进；宿主调用/
+> may-throw/显式 throw/return 在正确消费步表面）；其余分支/循环/try/
+> `yield*`/async generator 体保留首消费点收集，并新增 **fallback 按 yield
+> 段的 may-throw/显式 throw 效果时间轴**（详见文末「2026-12-17 实施记录」）。
+> **仍未闭合**：fallback 体任意宿主调用的非绑定副作用执行时序（全量 CPS）；
+> `finally` 含 `yield`/`return` 的精确语义。见 `gen-true-suspension.test.ts`。
+> **2026-11-07 状态**：步骤 3（延迟体）与步骤 4 挂起点绑定回放已落地。
 > 关联：诚实台账 → [`limitations.md`](./limitations.md) §1.4；架构债台账 →
 > [`architecture-debt.md`](./architecture-debt.md) A1；仓内回归钉 →
 > [`algebra-async-promise.test.ts`](../../packages/core/src/algebra/__tests__/algebra-async-promise.test.ts)、
@@ -873,3 +879,36 @@ sound 过近似（`false | true`），见 ABS 计划 §5/§8。夹具
 跑完。宿主调用、may-throw 收集、容器外部引用等非「自由写绑定」类副作用
 的时序仍整体落在首次消费点；若后续要全量真挂起，需按 §5.4 订正做
 CPS 级改造。求值隔离仍按用户约定搁置。
+
+---
+
+## 2026-12-17 · 线性安全体真挂起 + fallback 效果时间轴（A1 步骤 4 续）
+
+**转译侧（`exec/transpile/gen-plan.ts` + 4 个 `$gen` 发射点）**：
+
+- 新增与 `async-plan.ts` 同口径的**生成器体安全位置判定**：同步生成器所有 `yield`
+  都位于生成器级内联位置（无 `yield*`、无 try/catch/finally、无分支/循环臂、
+  无类、无短路/可选链/成员赋值等隐藏 thunk 位置）时，发射宿主生成器
+  `function* () { … yield $genYield(v) … }` + `$gen(..., false, hooks?, true)`；
+  `$gen` 的 live 驱动按 `next()` 推进一个段。
+- `$genYield` 记录挂起点快照（保留 abrupt/for-of break 回滚能力）；live 驱动
+  按段捕获 may-throw 软效果与显式 throw，只在消费步 surface；宿主调用/
+  return 值在对应段执行。`disableGenLive` + `run.ts` SyntaxError 重试保留
+  fail-closed 安全网。
+
+**fallback 体（分支/循环/try/`yield*`/async generator）**：
+
+- `collectGenBody` 仍首消费点收集（值域/conf/元素面不变），新增
+  `GenEffectFrame` + `genEffectStack`：在 `$yield`/`$yieldStar` 边界按 yield 段号
+  分桶记录 soft may-throw；显式 throw 记录 `throwAt` 段号；消费推进到对应段才
+  surface；drain/spread/for-of 通过 `registerGenReplay` 重放。
+- sound 保守：yield 位于活动 try 帧内、帧深度不可判、或多臂 fork/switch
+  join（段号不可逐路径对齐）时，效果统一归首段；`yield*` 线性对齐保留段号。
+
+**测试与门禁**：`packages/core/src/algebra/exec/__tests__/gen-true-suspension.test.ts`
+（24 例 native 差分/时序探针：线性 throw/may-throw/host 调用、`.return`/`.throw`、
+if 分支/循环/try/finally/`yield*`/async generator fallback 与抽象分支保守性）。
+
+**剩余诚实边界**：fallback 体任意宿主调用的非绑定副作用仍在首次消费点执行
+（未全量 CPS）；`finally` 含 `yield`/`return` 维持 ABS-13 保守口径；抽象多臂
+yield 序列的段号对齐不可逐路径区分，效果归首段。

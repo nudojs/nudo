@@ -151,7 +151,9 @@ key 建议：lockfile hash 钉依赖面、源码 `hashFiles` glob 钉源面 —�
 
 边界：
 
-- **不可信 runner 上照抄本配方不安全**：结构合法的伪造 `CheckJson` 可制造假阴性。保持 `nudo.cache` 关闭（或 `NUDO_CACHE_DIR=off`）；仍想要缓存就开条目签名（`nudo.cache.sign: true` + CI secret 的 `NUDO_CACHE_KEY`，篡改条目验签失败当 miss）。
+- **不可信 runner 上照抄本配方不安全**：结构合法的伪造 `CheckJson` 可制造假阴性。保持 `nudo.cache` 关闭（或 `NUDO_CACHE_DIR=off`）；仍想要缓存就开条目签名（`nudo.cache.sign: true` + CI secret 的 `NUDO_CACHE_KEY`，篡改条目验签失败当 miss）。签名配置预检覆盖 `check` / `test` / `contract` / `health` / `export`，其中 `contract` 的面板/治理模式（`--api-docs`、`--api-hash`、`--api-diff`、`--health`、`--registry`）在缺 key 或非布尔 `sign` 时拒绝运行且不写 `--out`；`nudo check --isolated` 子进程禁用缓存并刻意不传 `NUDO_CACHE_KEY`，因此不要求签名 key。
+- 开启 `nudo.cache` 后，重复运行的包契约加载（`export --format dts <file.nudo.js>`、依赖包契约解析、`contract --health`）复用 `package-contract` 命名空间中的导出图缓存：键绑定入口/包根身份、`trusted|restricted`、执行预算与入口内容哈希，命中前对闭包文件逐一重哈希；只缓存成功加载，失败/任何校验不符 fail-open 回原运行时，并继承 `nudo.cache.sign`。
+- 同一个被 restore 的 `.nudo/cache` 在开启 `nudo.cache` 后也服务 opt-in 的 `nudo test`（`test` 命名空间：`CaseJson` + 断言报告 + env 失败记录；`--from` / `--freeze` / `--abs` 不读写，`--both-paths` / `--only` 选择进入键）、`nudo health`（`health` 命名空间：`HealthReport` 事实；`--from` 不读写，`configShape` 命中时实时重算）与 `contract --emit` 直写分支（`contract-emit` 命名空间：`emitContract` 结果；`--from`/缓冲源/自定义 loader 不读写，非 dryRun 命中仍补写盘）与 root 驱动派生分支（`derive` 命名空间：`deriveFromRoot` 结果；自定义 loader 不读写；含 `lazy` 等函数闭包或 `graphError` 不入盘；损坏/结构非法 fail-open）与 `nudo export` 投影链（`export` 命名空间：guard/schema/standard 投影结果 + nudo 权威 `.d.ts` chunks/有效性裁决/闸门状态 + `*.nudo.js` dts 投影；源码入口键并绑定格式/选项/权威/闸门 TypeScript 版本/tsconfig/ambient 指纹，包契约入口绑定加载指纹且按 `node_modules` 外沿消费者项目解析；tsc 权威通道不缓存；命中按当前调用形态重放，`--out` 补写盘；损坏/结构非法 fail-open）；安全旋钮 `nudo.cache.sign` 对它们的缓存使用形态同样 fail-closed。
 - 契约文件（`*.nudo.js`）进 git；`.nudo/cache` 绝不进。
 - 依赖层（`~/.cache/nudo/deps`，`NUDO_DEPS_CACHE_DIR` 指向 restore 出的目录）默认开、跨项目，同样值得在 CI 里 restore。
 
@@ -161,12 +163,34 @@ key 建议：lockfile hash 钉依赖面、源码 `hashFiles` glob 钉源面 —�
 
 ```bash
 pnpm run check src/ --ignore-throws TypeError,RangeError
+# 新包基线（init 写入）：未约束入口 warning、有显式契约入口 error
+"nudo": { "check": { "profile": "near-strict" } }
+# 迁移期：全部入口 L2 warning
+"nudo": { "check": { "profile": "adoption" } }
 # 或 package.json
 "nudo": { "check": { "ignoreThrows": ["TypeError"], "entryThrows": "error" } }
 ```
 
 - `ignoreThrows` / `entryThrows` **只作用于 L2**，不吞 L1 契约违例。
+- `near-strict` 只把**未约束入口**降为 warning；有侧车 `fn(...)` / `@nudo:contract` / `@nudo:throws` 的入口仍为 error，`nudo:module-throw` 始终 error。
 - 金标与 zero-FP 叙述默认以 **L2 off** 基线为准；开 L2 的 CI 应显式配置或拆期望。
+
+## 可信仓库 vs 不可信 PR 边界
+
+`nudo check` / `test` / `contract` / `export` 的分析都会**在分析进程内执行目标代码与侧车 JS**（Abs 求值不是沙箱）；包契约的 worker + Node 权限模型 / bwrap 隔离也只用于**明确受信任**的依赖契约，trust ≠ sandbox。
+
+- **可信仓库 / 受审查 PR**：可在无 secrets 的常规 CI job 上运行门禁与缓存配方（上文）；缓存开启时按 `nudo.cache.sign` + `NUDO_CACHE_KEY` 签名。
+- **不可信 PR / 外部提交**：不要在带 secrets 的 `pull_request_target` 或共享 runner 上执行 nudo；需要反馈时在**无密钥、一次性隔离 worker** 上运行，或仅用不执行代码的审查流程。在一次性无密钥 runner 上可加 `nudo check --isolated`（Node 权限模型子进程：只读文件系统、禁写/网络/子进程/addons，构建 CLI 禁 worker；仅白名单环境、缓存关闭；拒绝 `--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`/`--watch`；需要 Node 25+ `--allow-net`，否则 fail-closed）。`--isolated` 仍执行目标与侧车 JS，宿主文件只读仍可读，**不是** secrets 隔离或容器替代品。
+- 完整边界与威胁模型以 [`design/kernel-merge.md`](./design/kernel-merge.md) 与 [`design/limitations.md`](./design/limitations.md) 为准。
+
+## 缓存基准（冷 / 热 / CI / 内存）
+
+```bash
+pnpm build && pnpm run benchmark:cache -- --quick
+# 报告：docs/reports/cache-perf-baseline.{md,json}（gitignored）
+```
+
+`benchmark/cache/README.md` 记录生成式 fixture、各 workload 的四相（无缓存 / 冷 / 热=CI restore / 单文件编辑）与 max RSS 采样口径；它是测量而非门禁，不改变可信/不可信 runner 的缓存策略（上文）。
 
 ## 精度门禁（本仓库）
 

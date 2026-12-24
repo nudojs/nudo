@@ -10,7 +10,7 @@
  *   `transpileModule` 保证 source 只 parse 一次）。
  */
 import type { File, Node, Program, Statement } from "@babel/types";
-import { VISITOR_KEYS } from "@babel/types";
+import { VISITOR_KEYS } from "../../scan/ast-keys.ts";
 
 import { DEFAULT_RUNTIME_IMPORT } from "./runtime-import.ts";
 import type { TranspileMeta, TranspileOptions } from "./types.ts";
@@ -209,8 +209,18 @@ const FUNCTION_LIKE_TYPES: ReadonlySet<string> = new Set([
  * 里是兄弟声明）；之后 fork 协议沿被调函数展开写集合时命中这条陈旧上下文 ⇒
  * 臂内写漏拍快照（`1 | 0` 塌成 `1`）。
  */
-function collectFreeWriteTargets(program: Program): string[] {
+function collectWriteScan(
+  program: Program,
+  declaredNames: readonly string[],
+): {
+  free: string[];
+  written: Set<string>;
+  dynamicScope: boolean;
+} {
   const targets = new Set<string>();
+  const written = new Set<string>();
+  let dynamicScope = false;
+  const fnDeclsSeen = new Set<string>();
   const isBound = (name: string, scopes: readonly Set<string>[]): boolean =>
     scopes.some((s) => s.has(name));
   const patternNamesOf = (pattern: unknown): Set<string> => {
@@ -246,67 +256,92 @@ function collectFreeWriteTargets(program: Program): string[] {
     return names;
   };
 
-  const markTarget = (target: unknown, scopes: Set<string>[]): void => {
+  const markTarget = (target: unknown, scopes: Set<string>[], collectFree = true): void => {
     if (!target || typeof target !== "object") return;
     const n = target as MetaAstNode;
     if (n.type === "Identifier") {
       const name = (n as { name?: string }).name;
-      if (name && !isBound(name, scopes)) targets.add(name);
+      if (name) {
+        written.add(name);
+        if (collectFree && !isBound(name, scopes)) targets.add(name);
+      }
       return;
     }
     if (n.type === "MemberExpression" || n.type === "OptionalMemberExpression") {
-      if (n.computed) visit(n.property, scopes);
+      if (n.computed) visit(n.property, scopes, collectFree);
       const obj = n.object as MetaAstNode | null | undefined;
       if (obj && obj.type === "Identifier") {
         const rootName = (obj as { name?: string }).name;
-        if (rootName && !isBound(rootName, scopes)) targets.add(rootName);
+        if (collectFree && rootName && !isBound(rootName, scopes)) targets.add(rootName);
         return;
       }
       // `(a.b).c = 1` / `f().x = 1`：根不是标识符 ⇒ 不是根重绑，只求值子表达式
-      visit(obj, scopes);
+      visit(obj, scopes, collectFree);
       return;
     }
     if (n.type === "ObjectPattern") {
       for (const raw of (n.properties as unknown[]) ?? []) {
         const p = raw as MetaAstNode;
         if (p.type === "RestElement") {
-          markTarget(p.argument, scopes);
+          markTarget(p.argument, scopes, collectFree);
           continue;
         }
-        if (p.computed) visit(p.key, scopes);
-        markTarget(p.value, scopes);
+        if (p.computed) visit(p.key, scopes, collectFree);
+        markTarget(p.value, scopes, collectFree);
       }
       return;
     }
     if (n.type === "ArrayPattern") {
-      for (const el of (n.elements as unknown[]) ?? []) markTarget(el, scopes);
+      for (const el of (n.elements as unknown[]) ?? []) markTarget(el, scopes, collectFree);
       return;
     }
     if (n.type === "AssignmentPattern") {
-      markTarget(n.left, scopes);
-      visit(n.right, scopes);
+      markTarget(n.left, scopes, collectFree);
+      visit(n.right, scopes, collectFree);
       return;
     }
     if (n.type === "RestElement") {
-      markTarget(n.argument, scopes);
+      markTarget(n.argument, scopes, collectFree);
       return;
     }
-    visit(target, scopes);
+    visit(target, scopes, collectFree);
   };
 
-  const visitStatements = (stmts: readonly unknown[], scopes: Set<string>[]): void => {
+  const visitStatements = (
+    stmts: readonly unknown[],
+    scopes: Set<string>[],
+    collectFree = true,
+  ): void => {
     const inner = [...scopes, blockDeclOf(stmts)];
-    for (const s of stmts) visit(s, inner);
+    for (const s of stmts) visit(s, inner, collectFree);
   };
 
-  const visit = (node: unknown, scopes: Set<string>[]): void => {
+  const visit = (node: unknown, scopes: Set<string>[], collectFree = true): void => {
     if (Array.isArray(node)) {
-      for (const x of node) visit(x, scopes);
+      for (const x of node) visit(x, scopes, collectFree);
       return;
     }
     if (!node || typeof node !== "object") return;
     const n = node as MetaAstNode;
     if (typeof n.type !== "string") return;
+    if (n.type === "WithStatement") dynamicScope = true;
+    if (
+      (n.type === "CallExpression" || n.type === "OptionalCallExpression") &&
+      (n.callee as MetaAstNode | undefined)?.type === "Identifier" &&
+      (n.callee as { name?: string }).name === "eval"
+    ) {
+      dynamicScope = true;
+    }
+    if (n.type === "FunctionDeclaration") {
+      const id = (n.id as { name?: string } | undefined)?.name;
+      if (id) {
+        if (fnDeclsSeen.has(id)) written.add(id);
+        else fnDeclsSeen.add(id);
+      }
+    }
+    if (n.type === "VariableDeclarator") {
+      for (const name of patternNamesOf(n.id)) written.add(name);
+    }
     if (FUNCTION_LIKE_TYPES.has(n.type)) {
       // 函数作用域：自身名（具名函数表达式）+ 形参 + 体内 var 提升
       const fnScope = patternNamesOf(n.id);
@@ -317,7 +352,12 @@ function collectFreeWriteTargets(program: Program): string[] {
       if (body?.type === "BlockStatement") {
         for (const v of collectVarHoistNames((body.body as unknown[]) ?? [])) fnScope.add(v);
       }
-      visit(body, [...scopes, fnScope]);
+      // Stability scan: also walk parameter defaults for assignments; these
+      // do not contribute to the legacy free-write target list.
+      for (const p of (n.params as unknown[]) ?? []) {
+        visit(p, [...scopes, fnScope], false);
+      }
+      visit(body, [...scopes, fnScope], collectFree);
       return;
     }
     switch (n.type) {
@@ -325,29 +365,29 @@ function collectFreeWriteTargets(program: Program): string[] {
       case "ClassExpression": {
         // 类名在类体内可见（内部绑定）；static 块 / 方法各自是函数作用域
         const classScope = patternNamesOf(n.id);
-        visit(n.superClass, scopes);
-        visit(n.body, [...scopes, classScope]);
+        visit(n.superClass, scopes, collectFree);
+        visit(n.body, [...scopes, classScope], collectFree);
         return;
       }
       case "StaticBlock": {
         const stmts = (n.body as unknown[]) ?? [];
-        visitStatements(stmts, [...scopes, collectVarHoistNames(stmts)]);
+        visitStatements(stmts, [...scopes, collectVarHoistNames(stmts)], collectFree);
         return;
       }
       case "BlockStatement":
-        visitStatements((n.body as unknown[]) ?? [], scopes);
+        visitStatements((n.body as unknown[]) ?? [], scopes, collectFree);
         return;
       case "CatchClause": {
-        visit(n.body, [...scopes, patternNamesOf(n.param)]);
+        visit(n.body, [...scopes, patternNamesOf(n.param)], collectFree);
         return;
       }
       case "SwitchStatement": {
-        visit(n.discriminant, scopes);
+        visit(n.discriminant, scopes, collectFree);
         const cases = (n.cases as Array<MetaAstNode>) ?? [];
         const block = blockDeclOf(cases.flatMap((c) => (c.consequent as unknown[]) ?? []));
         for (const c of cases) {
-          visit(c.test, scopes);
-          for (const s of (c.consequent as unknown[]) ?? []) visit(s, [...scopes, block]);
+          visit(c.test, scopes, collectFree);
+          for (const s of (c.consequent as unknown[]) ?? []) visit(s, [...scopes, block], collectFree);
         }
         return;
       }
@@ -363,32 +403,49 @@ function collectFreeWriteTargets(program: Program): string[] {
             for (const name of patternNamesOf(d.id)) loop.add(name);
           }
           // 初始化器在外围作用域求值
-          for (const d of decls) visit(d.init, scopes);
+          for (const d of decls) visit(d.init, scopes, collectFree);
         } else if (n.type !== "ForStatement") {
-          markTarget(headNode, scopes); // for (x of …)：非声明左值是赋值目标
+          markTarget(headNode, scopes, collectFree); // for (x of …)：非声明左值是赋值目标
         } else {
-          visit(headNode, scopes); // for (i = 0; …)：逗号表达式 / 赋值
+          visit(headNode, scopes, collectFree); // for (i = 0; …)：逗号表达式 / 赋值
         }
         const inner = [...scopes, loop];
-        visit(n.test, inner);
-        visit(n.update, inner);
-        visit(n.body, inner);
+        visit(n.test, inner, collectFree);
+        visit(n.update, inner, collectFree);
+        visit(n.body, inner, collectFree);
         return;
       }
       case "AssignmentExpression":
-        markTarget(n.left, scopes);
-        visit(n.right, scopes);
+        markTarget(n.left, scopes, collectFree);
+        visit(n.right, scopes, collectFree);
         return;
       case "UpdateExpression":
-        markTarget(n.argument, scopes);
+        markTarget(n.argument, scopes, collectFree);
         return;
       default:
-        for (const key of VISITOR_KEYS[n.type] ?? []) visit(n[key], scopes);
+        for (const key of VISITOR_KEYS[n.type] ?? []) visit(n[key], scopes, collectFree);
     }
   };
 
-  visitStatements(program.body, [new Set(declaredNamesOf(program))]);
-  return [...targets];
+  visitStatements(program.body, [new Set(declaredNames)]);
+  return { free: [...targets], written, dynamicScope };
+}
+
+type TranspileMetaBase = Omit<TranspileMeta, "runtimeImportName">;
+const metaBaseCache = new WeakMap<object, TranspileMetaBase>();
+
+function cloneMetaBase(base: TranspileMetaBase): TranspileMetaBase {
+  return {
+    ...base,
+    imports: base.imports.map((i) => ({ ...i })),
+    staticExportNames: base.staticExportNames.slice(),
+    explicitExportNames: base.explicitExportNames.slice(),
+    exportStars: base.exportStars.slice(),
+    topLevelFnNames: base.topLevelFnNames.slice(),
+    stableFnNames: base.stableFnNames.slice(),
+    declaredNames: base.declaredNames.slice(),
+    assignedFreeNames: base.assignedFreeNames.slice(),
+  };
 }
 
 /** 源码 AST → TranspileMeta（一次顶层扫描 + 两个共享 helper）。 */
@@ -396,6 +453,22 @@ export function computeTranspileMeta(
   file: File,
   opts: TranspileOptions = {},
 ): TranspileMeta {
+  const runtimeImportName =
+    opts.target === "host" || opts.runtimeImport === null
+      ? null
+      : (opts.runtimeImport ?? DEFAULT_RUNTIME_IMPORT);
+  // 源 AST 由 parseSource 进程内缓存复用；除 runtimeImportName 外全部字段只依赖
+  // AST。按 File 身份缓存基表并每次克隆返回（防调用方改数组污染缓存）。
+  const cached = metaBaseCache.get(file as object);
+  if (cached !== undefined) {
+    return { ...cloneMetaBase(cached), runtimeImportName };
+  }
+  const base = computeTranspileMetaBase(file);
+  metaBaseCache.set(file as object, base);
+  return { ...cloneMetaBase(base), runtimeImportName };
+}
+
+function computeTranspileMetaBase(file: File): TranspileMetaBase {
   const program = file.program;
   const imports: TranspileMeta["imports"] = [];
   const explicitExportNames: string[] = [];
@@ -460,14 +533,13 @@ export function computeTranspileMeta(
     }
   }
 
-  const runtimeImportName =
-    opts.target === "host" || opts.runtimeImport === null
-      ? null
-      : (opts.runtimeImport ?? DEFAULT_RUNTIME_IMPORT);
-
   const declaredNames = declaredNamesOf(program);
   // 自由写目标（带作用域链；不走 collectFreeAssignedNames 的共享缓存，见其文档）
-  const assignedFreeNames = collectFreeWriteTargets(program);
+  const writeScan = collectWriteScan(program, declaredNames);
+  const topLevelFnNames = topLevelFunctionNamesOfProgram(program);
+  const stableFnNames = writeScan.dynamicScope
+    ? []
+    : topLevelFnNames.filter((name) => !writeScan.written.has(name));
 
   return {
     imports,
@@ -475,11 +547,11 @@ export function computeTranspileMeta(
     explicitExportNames,
     exportStars,
     hasDefault,
-    topLevelFnNames: topLevelFunctionNamesOfProgram(program),
+    topLevelFnNames,
+    stableFnNames,
     declaredNames,
-    assignedFreeNames,
+    assignedFreeNames: writeScan.free,
     usesTopLevelThis: usesTopLevelThisOf(program),
     isEsm: isEsmProgram(program),
-    runtimeImportName,
   };
 }

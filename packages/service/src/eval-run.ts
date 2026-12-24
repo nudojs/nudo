@@ -8,19 +8,20 @@
  * evaluator run 缓存与缓存键指纹在 `eval-cache.ts`——两叶均不环入本模块；
  * 符号在此转出以保持既有导入面（`eval-run.ts` 是公开入口）。
  */
+import "./babel/register.ts";
 
 import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
 import { entryIsolationOf } from "@nudojs/core/internal";
 import { unsupportedRecordsOf, type UnsupportedSyntaxRecord } from "@nudojs/core/internal";
 import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname } from "node:path";
 import { pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
 import { evalAbsModuleGraph, type AbsGraphOptions, type AbsModuleLoadIssue } from "./abs-modules-graph.ts";
 import { applyMockModuleDirectives, applyMockModuleDirectivesFromSource } from "./mock-module.ts";
 import { mockScopeSelected, type FromMockError } from "./mock-abs.ts";
 import { defaultLoadModule, type LoadModule } from "./load-module.ts";
+import { runWithSharedSourceAstScope, sharedSourceAstFor } from "./analysis-source-ast.ts";
 import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { cjsObjectExportMemberNames } from "./analyzer-ast.ts";
 import { applyPureMarkers, pureFnNamesOfAst } from "./eval-pure.ts";
@@ -86,15 +87,17 @@ export type EvalRunResult = {
  */
 export type ComposedEvalModules = {
   modules: Record<string, AbsModuleExports>;
-  /** 模块图 cycle/depth/missing/missing-export（eval 权威） */
+  /** Module graph cycle/depth/missing/missing-export (eval authority) */
   issues: AbsModuleLoadIssue[];
-  /** @nudo:mock-module 应用失败（analyzer 映射 nudo:module-missing 诊断） */
+  /** @nudo:mock-module application failures (analyzer maps nudo:module-missing) */
   mockErrors: string[];
   /**
-   * 同上的**结构化**形态（name/fromPath/message/code）——inject 装配面
-   * （buildEvalInjection）消费；analyzer 面仍读 mockErrors（按 message 映射）。
+   * Same as above in structured form (name/fromPath/message/code) — consumed
+   * by injection assembly; analyzer reads mockErrors (message mapping).
    */
   mockModuleErrors: FromMockError[];
+  /** Env name list used to assemble this graph (for safe caller reuse). */
+  envNames: string[];
 };
 
 /**
@@ -122,6 +125,7 @@ export function composeEvalModules(
   } = {},
 ): ComposedEvalModules {
   const g = evalAbsModuleGraph(source, filePath, {
+    ...(opts.envNames && opts.envNames.length > 0 ? { envNames: opts.envNames } : {}),
     ...(opts.seedVars ? { seedVars: opts.seedVars } : {}),
     ...(opts.seedFns ? { seedFns: opts.seedFns } : {}),
     ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
@@ -142,6 +146,7 @@ export function composeEvalModules(
     issues: g.issues,
     mockErrors: mm.errors.map((e) => e.message),
     mockModuleErrors: mm.errors,
+    envNames: [...(opts.envNames ?? [])],
   };
 }
 
@@ -175,12 +180,17 @@ type EvalGraphScope = {
     composed: ComposedEvalModules;
   }>;
 };
-const evalGraphScope = new AsyncLocalStorage<EvalGraphScope>();
+let activeEvalGraphScope: EvalGraphScope | undefined;
 
-/** 进入一次分析的模块图作用域（analyzeFileUncached 包裹 UncachedInner；幂等）。 */
+/** 进入一次分析的模块图作用域（analyzeFileUncached 包裹 UncachedInner；同步幂等）。 */
 export function runWithEvalGraphScope<R>(body: () => R): R {
-  if (evalGraphScope.getStore() !== undefined) return body();
-  return evalGraphScope.run({ graphs: [] }, body);
+  if (activeEvalGraphScope !== undefined) return body();
+  activeEvalGraphScope = { graphs: [] };
+  try {
+    return body();
+  } finally {
+    activeEvalGraphScope = undefined;
+  }
 }
 
 /**
@@ -269,7 +279,9 @@ export function tryRunEval(
 ): EvalRunResult | undefined {
   // collector 作用域（幂等）：本入口安装 collector，先开作用域再装才能隔离；
   // 嵌套（checkSource / 宿主外层已开）零开销复用外层 store。
-  return runWithCollectorScope(() => {
+  // 同一同步执行内共享 raw/prepared AST 作用域：模块图预转换的根 AST 与
+  // Babel 共享 raw AST 可被后续根 runTranspiled 直接复用（不二次 parse/transform）。
+  return runWithSharedSourceAstScope(() => runWithCollectorScope(() => {
     const mode = opts.mode ?? "analyze";
     // env 维度 = 名字 + 项目级 path env 的**内容**（Bug 501：env 文件改了
     // 类型必须跟着变——只编码名字会让 memo 命中陈旧导出表）
@@ -334,7 +346,7 @@ export function tryRunEval(
         // 解析序：显式 composed → 本次分析作用域内的同输入图 → 跨分析 memo
         // → 现组；本次分析内首次解析到的图登记进作用域（同输入的后继调用
         // 复用，不再逐入口 recompose——见 EvalGraphScope 不变量）。
-        const scope = evalGraphScope.getStore();
+        const scope = activeEvalGraphScope;
         const scoped =
           scope === undefined
             ? undefined
@@ -386,7 +398,7 @@ export function tryRunEval(
           ast.program,
           source,
         );
-        const pureFns = pureFnNamesOfAst(ast);
+        const pureFns = source.includes("@nudo:pure") ? pureFnNamesOfAst(ast) : [];
         // Bug 274（service 侧剩余半边）：mock 与 env **分表传**。
         //
         // 此前 mock 被并进 `envGlobals` 一张表 ⇒ core 收到时**分不清哪些是
@@ -401,6 +413,7 @@ export function tryRunEval(
         const envGlobals = collectEnvGlobals(opts.envNames ?? []);
         const mocks = opts.mocks ?? {};
         // 模块装载期的 soft may-throw 由 `runTranspiled` 统一隔离（run.ts）。
+        const sharedRawAst = sharedSourceAstFor(source, filePath);
         const exports = runTranspiled(source, {
           modules: modules as never,
           maxLoopIters: opts.maxLoopIters,
@@ -415,6 +428,7 @@ export function tryRunEval(
           mocks: Object.keys(mocks).length ? mocks : undefined,
           lenientGlobals: opts.lenientGlobals,
           filename: filePath,
+          ...(sharedRawAst !== undefined ? { rawAst: sharedRawAst } : {}),
         });
         // 纯度标记落在**刚诞生的这个实例**上（Bug 462 + 分片 J 的 fresh
         // 语义）：memo 实例与 fresh 实例都带标记 ⇒ 标记与调用点解析到
@@ -468,7 +482,7 @@ export function tryRunEval(
       }
     }
     return out ?? undefined;
-  });
+  }));
 }
 
 /**

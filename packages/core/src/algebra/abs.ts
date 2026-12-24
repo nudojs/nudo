@@ -16,6 +16,8 @@ import {
 } from "./pred.ts";
 import { ProjectionBudget } from "./contract/projection-budget.ts";
 import { cloneFacets, type AbsFacetsFor } from "./key/facet-specs.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
+import { noteHeapWrite } from "./state/heap-barrier.ts";
 
 export type Confidence = "exact" | "path" | "widened" | "mock" | "partial" | "opaque";
 
@@ -56,13 +58,14 @@ export type Shape =
        */
       view?: "array";
     }
-  | { k: "arr"; element: Abs }
+  | { k: "arr"; element: Abs; readonly?: true }
   | {
       k: "tuple";
       elements: Abs[];
       rest?: Abs;
       /** 已删除下标（delete a[i] / 字面量空洞）：读值为 undefined，`in` 判定 false */
       holes?: number[];
+      readonly?: true;
     }
   | {
       k: "fn";
@@ -221,7 +224,9 @@ export type Abs = {
  *   exec/class/declare.ts `new <宿主值>`。
  */
 export function isAbsLike(v: unknown): v is Abs {
-  return typeof v === "object" && v !== null && "shape" in v && "conf" in v;
+  if (typeof v !== "object" || v === null) return false;
+  const a = v as { shape?: unknown; conf?: unknown };
+  return a.shape !== undefined && a.conf !== undefined;
 }
 
 /**
@@ -574,7 +579,9 @@ export function numVar(id: string, pred?: Pred, conf: Confidence = "path"): Abs 
 export function obj(
   slots: Record<string, { value: Abs; optional?: boolean }>,
 ): Abs {
-  return { shape: { k: "obj", slots }, conf: "exact" };
+  const a: Abs = { shape: { k: "obj", slots }, conf: "exact" };
+  noteHeapBorn(a);
+  return a;
 }
 
 /**
@@ -585,6 +592,7 @@ export function obj(
  */
 export function markArrayView(a: Abs): void {
   if (a.shape.k !== "obj") return;
+  noteHeapWrite(a);
   a.shape = { ...a.shape, view: "array" };
 }
 
@@ -690,12 +698,14 @@ export function abs(
   pred: Pred | undefined,
   conf: Confidence,
 ): Abs {
-  return {
+  const a: Abs = {
     shape,
     term,
     pred: pred && pred.op !== "true" ? pred : undefined,
     conf,
   };
+  noteHeapBorn(a);
+  return a;
 }
 
 export function isNumPrim(a: Abs): boolean {

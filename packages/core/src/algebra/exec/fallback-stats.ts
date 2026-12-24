@@ -7,6 +7,7 @@
  */
 import { createScopedSlot, registerCollectorScopeParticipant } from "../collector-scope.ts";
 import { isNudoThrow } from "../diagnostics/nudo-throw.ts";
+import { noteUnsupportedReason } from "../diagnostics/unsupported-reason-stats.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
 
 /**
@@ -162,7 +163,10 @@ export function noteEvalFallback(
   };
   if (f.reason === "internal") _fbInternal++;
   else if (f.reason === "module-throw") _fbModuleThrow++;
-  else if (f.reason.startsWith("unsupported:")) _fbUnsupported++;
+  else if (f.reason.startsWith("unsupported:")) {
+    _fbUnsupported++;
+    noteUnsupportedReason(f.reason, "fallback");
+  }
   const evalFallbackCollector = evalFallbackCollectorSlot.get();
   if (!evalFallbackCollector) return;
   try {

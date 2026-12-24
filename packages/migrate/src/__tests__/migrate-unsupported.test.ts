@@ -106,7 +106,7 @@ describe("migrate unsupported construct matrix", () => {
     }
   });
 
-  it("rejects JSX fixtures and explicit .jsx paths", () => {
+  it("rejects JSX fixtures and explicit .jsx paths without a supported toolchain", () => {
     const jsxFixture = copyFixture("unsupported-jsx");
     temps.push(jsxFixture);
     const plan = planMigration(["src"], { cwd: jsxFixture.root });
@@ -118,11 +118,31 @@ describe("migrate unsupported construct matrix", () => {
     const applied = applyMigration(["src"], { cwd: jsxFixture.root, write: true, verify: false });
     expect(applied.ok).toBe(false);
     expect(jsxFixture.exists("src/view.js")).toBe(false);
+    expect(jsxFixture.exists("src/view.jsx")).toBe(false);
 
     const jsxProject = makeModuleProject({ "src/widget.jsx": "export const x = <div/>;\n" });
     const jsxPlan = planMigration(["src/widget.jsx"], { cwd: jsxProject.root });
     expect(jsxPlan.ok).toBe(false);
     expect(jsxPlan.files[0]!.diagnostics.some((d) => d.code === MIGRATE_DIAG.unsupportedJsx)).toBe(true);
+
+    // A supported toolchain admits .tsx rewriting to .jsx (added fixtures cover
+    // the full rewrite); existing .jsx inputs are skipped non-blockingly.
+    const babelJsxProject = makeModuleProject({
+      "babel.config.json": JSON.stringify({ plugins: [] }),
+      "src/view.tsx": "export const view = <div/>;\n",
+    });
+    const babelPlan = planMigration(["src/view.tsx"], { cwd: babelJsxProject.root });
+    expect(babelPlan.ok).toBe(true);
+    expect(babelPlan.files[0]!.action).toBe("rewrite");
+    expect(babelPlan.files[0]!.target).toBe("src/view.jsx");
+    const babelApplied = applyMigration(["src/view.tsx"], {
+      cwd: babelJsxProject.root,
+      write: true,
+      verify: false,
+    });
+    expect(babelApplied.ok).toBe(true);
+    expect(babelJsxProject.exists("src/view.jsx")).toBe(true);
+    expect(babelJsxProject.exists("src/view.js")).toBe(false);
   });
 
   it("blocks the decorator fixture with zero writes", () => {
@@ -254,5 +274,40 @@ describe("migrate report-only warnings and product gate", () => {
     });
     expect(cjsInEsm.ok).toBe(false);
     expect(cjsInEsm.diagnostics.some((d) => d.code === MIGRATE_DIAG.moduleFormatMismatch)).toBe(true);
+
+    const jsxOk = runProductGate({
+      sourceDirectiveCount: 0,
+      generatedCode: "export function View() { return <div className=\"x\">{1 + 2}</div>; }\n",
+      targetAbs: project.abs("out.jsx"),
+      fileRel: "src/view.tsx",
+    });
+    expect(jsxOk.ok).toBe(true);
+
+    const jsxInJsTarget = runProductGate({
+      sourceDirectiveCount: 0,
+      generatedCode: "export function View() { return <div />; }\n",
+      targetAbs: project.abs("out.js"),
+      fileRel: "src/view.tsx",
+    });
+    expect(jsxInJsTarget.ok).toBe(false);
+    expect(jsxInJsTarget.diagnostics.some((d) => d.code === MIGRATE_DIAG.productSyntaxError)).toBe(true);
+
+    const residualTsInJsx = runProductGate({
+      sourceDirectiveCount: 0,
+      generatedCode: "export const view: number = 1;\nexport const el = <div />;\n",
+      targetAbs: project.abs("out.jsx"),
+      fileRel: "src/view.tsx",
+    });
+    expect(residualTsInJsx.ok).toBe(false);
+    expect(residualTsInJsx.diagnostics.some((d) => d.code === MIGRATE_DIAG.productSyntaxError)).toBe(true);
+
+    const jsxDirectiveMismatch = runProductGate({
+      sourceDirectiveCount: 1,
+      generatedCode: "export function View() { return <div />; }\n",
+      targetAbs: project.abs("out.jsx"),
+      fileRel: "src/view.tsx",
+    });
+    expect(jsxDirectiveMismatch.ok).toBe(false);
+    expect(jsxDirectiveMismatch.diagnostics.some((d) => d.code === MIGRATE_DIAG.directivesDropped)).toBe(true);
   });
 });

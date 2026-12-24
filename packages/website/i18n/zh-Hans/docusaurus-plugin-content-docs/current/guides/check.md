@@ -18,9 +18,9 @@ npx nudojs check path/to/file.js
 ```
 
 ```bash
-nudo check <path> [--watch|-w] [--json] [--quiet] [--verbose] [--abs]
+nudo check <path> [--watch|-w] [--isolated] [--json] [--quiet] [--summary] [--verbose] [--abs]
            [--from paths…] [--ignore-throws names] [--entry-throws error|warning|off]
-           [--profile adoption|strict]
+           [--profile adoption|near-strict|strict]
 ```
 
 ![check 校验 vs export 投影](/img/check-vs-export.svg)
@@ -44,35 +44,30 @@ nudo check user.js
 ```
 
 ```text
-nudo check  user.js
-FAILED
-  2 error · 0 warning · 2 info · 3 fn
-
+nudo check  user.js  FAILED  2 error · 0 warning · 2 info · 3 fn
 signatures
   getName(user: any) => any  throws TypeError
   subtract(a: any, b: any) => number  throws TypeError
   clamp(n: any, lo: any, hi: any) => any
-
 issues
   [ERROR L1 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   getName(user: any) => any    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → property 'name' on any (unconstrained value) → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   getName(user: any) => any    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → property 'name' on any (unconstrained value) → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L5 subtract] subtract (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   subtract(a: any, b: any) => number    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   subtract(a: any, b: any) => number    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [INFO L1] export 'getName' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
   [INFO L5] export 'subtract' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
-
 onboarding
-  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.
+  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write an adoption baseline config (L2 → warning)
-    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile adoption  preview the gate with L2 as warnings
+  nudo init — write a near-strict baseline config (unconstrained L2 → warning)
+  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file
+  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings
 ```
 
 `onboarding` 块只在整场运行「纯净」时打印——零 `@nudo:*` 指令、零 `nudo` 配置，且所有 error 都是 L2。它不改变退出码，出现任一指令或配置后即消失。
@@ -100,6 +95,8 @@ onboarding
 | `nudo:partial-result` | L1 | info | 结果 Abs 携带 `#partial` 置信 —— 仅观察 |
 | `nudo:contract-param-mismatch` | L1 | error | 手写契约参数名不在形式参数面上 |
 | `nudo:contract-conflict` | L1 | error | 手写契约合取不可满足 |
+| `nudo:contract-deprecated` | L1 | warning | 解析到的调用目标契约导出带 `.deprecated(reason?)` 或带 `deprecated` 的 escape marker —— 不挡门禁的逐调用提示；本地与包契约同口径 |
+| `nudo:contract-signature` | L1 / package | error | 被 pinned trust keys 要求的包契约签名缺失/被篡改/key 未知；执行前 fail-closed |
 | `nudo:contract-load` | L1 | error | 侧车文件加载失败（解析 / import / 路径解析错误） |
 | `nudo:contract-name-clash` | L1 | error | 侧车导出名与源码导出冲突，或 emit 会覆盖手写绑定（手写优先，跳过写入） |
 | `nudo:contract-cycle` | L1 | error | 侧车 `@nudo:import` 链成环 |
@@ -107,7 +104,7 @@ onboarding
 | `nudo:contract-drift` | L1 | warning | 固化 `@generated` 段 ≠ 今日重算契约（`nudo health` 亦上浮；不挡 exit） |
 | `nudo:contract-entry-only` | L1 | info | 导出无契约根且无调用点域（仅合成 `entry@`）—— 覆盖缺口，不是门禁失败 |
 | `nudo:contract-setter-only` | L1 | warning | 侧车契约指向只有 setter 的类访问器 —— setter 不是入口（getter 才是），该契约不会被执法；不挡 exit |
-| `nudo:dual-entry` | L1 | info | browser/node 双入口：调用点记录不跨文件 —— 分析只观察一个入口变体 |
+| `nudo:dual-entry` | L1 | info | browser/node 双入口：调用点记录不跨文件 —— 分析只观察一个入口变体。browser 入口可加 `/// @nudo:env web`，node 入口 `/// @nudo:env node`（或项目 `nudo.env`） |
 | `nudo:contract-emit-denied` | L1 | warning | `contract --emit` 目标在 `package.json#nudo.contract.emit` 允许列表之外 —— 跳过写入 |
 | `nudo:contract-multi-declarator` | L1 | warning | `@generated` 段被手工合并成多声明导出 —— 原样保留 |
 | `nudo:contract-not-projectable` | L1 | error | 组装侧车 round-trip 重解析失败 —— 不写任何文件（引擎债） |
@@ -121,7 +118,7 @@ onboarding
 | `nudo:unsupported-syntax` | 引擎 | warning | 声明使用了模型未覆盖的语法（`using` / `await using`、类 `accessor`、装饰器、合并的 `namespace` / `enum`）——该声明降级为 `unknown`，同级声明仍被分析。可用 `@nudo:skip => T` / `// @nudo:opaque => T` 逃生 |
 | `nudo:recursion-truncated` | 引擎 | info | 递归求值被截断 —— `reason: cycle`（同抽象实参在栈上；预算解不开）或 `depth`/`calls`（预算用尽） |
 | `nudo:loop-truncated` | 引擎 | info | 循环退出条件越过迭代预算仍具体真；循环状态拓宽（不是调用预算） |
-| `nudo:type-expansion-truncated` | 引擎 | info | 类型注解触及类型展开上限（递归类型展开到层数上限，或展开预算用尽）；越过上限的声明域放宽为 `any`（不是调用预算） |
+| `nudo:type-expansion-truncated` | 引擎 | info | 仅显式 TS 注解映射工具（Route A 分析面不发出）：类型注解触及类型展开上限（递归类型展开到层数上限，或展开预算用尽）；越过上限的声明域放宽为 `any`（不是调用预算） |
 | `nudo:fork-truncated` | 引擎 | info | 分支展开（`$fork`）预算用尽；结果拓宽 |
 | `nudo:host-effect-blocked` | 引擎 | info | 宿主副作用函数（`fetch` / 定时器等）分析期不真实执行 —— 结果拓宽为 `unknown#opaque`。用 `@nudo:mock` / `@nudo:env` 打桩 |
 | `nudo:internal` | 引擎 | error | 该文件的检查闸门**没能跑完**（引擎内部回落 —— 例如模块求值失败）⇒ 该文件的导出**无法被验证** ⇒ **fail-closed**：`nudo check` 以非零码退出、`nudo health` 报 `Result: FAIL`。与 `nudo:unsupported-syntax`（单个声明本地降级）、`nudo:opaque-result`（推断精度）都不是一回事 |
@@ -225,14 +222,16 @@ nudo check src/ --entry-throws off
 
 把这些持久化到 `package.json#nudo.check` —— 配置块见 [CLI 参考](../api/cli-reference.md#nudo-check)。
 
-### 门禁 profile：adoption 与 strict {#profiles-adoption-vs-strict}
+### 门禁 profile：near-strict、adoption 与 strict {#profiles-adoption-vs-strict}
 
 `--profile` 是**L2 命名档** —— 不是关掉门禁的方式：
 
 - `strict`（默认）—— L2 `entry-may-throw` 为 **error**。
-- `adoption` —— 迁移档：L2 入口 may-throw 降为 **warning**（exit 0），**L1 显式契约违例仍是 error**。adoption 绝不吞 L1。
+- `near-strict`（`nudo init` 写入）—— 有显式契约（侧车 `fn(...)`、`@nudo:contract` 或 `@nudo:throws`）的入口 L2 `entry-may-throw` 保持 **error**，未约束入口降为 **warning**（exit 0）；**L1 显式契约违例保持 error**，`nudo:module-throw` 保持 error。
+- `adoption` —— 迁移档：所有入口 L2 入口 may-throw 降为 **warning**（exit 0），**L1 显式契约违例仍是 error**。adoption 绝不吞 L1。
 
 ```bash
+nudo check src/ --profile near-strict
 nudo check src/ --profile adoption
 ```
 
@@ -242,7 +241,7 @@ nudo check src/ --profile adoption
 {
   "nudo": {
     "check": {
-      "profile": "adoption"
+      "profile": "near-strict"
     }
   }
 }
@@ -251,7 +250,7 @@ nudo check src/ --profile adoption
 L2 entry-throws 严重级按首个命中解析：
 
 1. CLI `--entry-throws` —— 显式值压过任何 profile
-2. CLI `--profile`（`adoption` → `warning`，`strict` → `error`）
+2. CLI `--profile`（`adoption` → `warning`，`near-strict` → `near-strict`，`strict` → `error`）
 3. `package.json#nudo.check.entryThrows`
 4. `package.json#nudo.check.profile`
 5. 默认 `strict`（`error`）
@@ -271,6 +270,7 @@ L2 entry-throws 严重级按首个命中解析：
 | `--watch` / `-w` | 变更时重跑（旗标，不是动词） |
 | `--json` | 机器可读签名 + 诊断（`CheckJson` / `CheckJsonMulti`） |
 | `--quiet` | 压制 signatures 表 —— issues + summary + 门禁退出码不变；干净文件只打一行摘要（大仓 CI 日志降噪） |
+| `--summary` | 面向 CI 日志与 agent 的紧凑成功/摘要输出：干净批次只打一行聚合摘要（文件数、状态、error/warning/info/函数计数）；带问题的批次只对受影响文件打紧凑 issues + summary（无 signatures 表），最后再打聚合摘要。单文件干净运行与 `--quiet` 的单行一致。`--json --summary` 输出紧凑的 `kind:"summary"` 文档而非完整 `CheckJson`/`CheckJsonMulti` 载荷。退出码不变；与 `--abs`、`--watch`、`--explain-unknown`、`--fix`、`--what-if` 互斥。`--gitlab` 机器输出不变，`--gha` 注解仍生效。与 `--quiet` 同时给出时 `--summary` 生效。紧凑 JSON 形状见 [CLI 参考](../api/cli-reference.md#nudo-check) |
 | `--verbose` | 展开 Abs 签名（term/pred/conf 细节） |
 | `--abs` | 逐函数代数面（shape + conf；`--generalize` 附加符号 term/pred α）——观察面，仍对 L1/L2 执法 |
 | `--fn <name>` | 搭配 `--abs`：限定单个函数 |
@@ -279,8 +279,9 @@ L2 entry-throws 严重级按首个命中解析：
 | `--from <paths…>` | 使用处文件注入调用记录 |
 | `--ignore-throws <names>` | 逗号分隔、可忽略的 L2 throws 类型 |
 | `--entry-throws error\|warning\|off` | L2 严重级别（默认 `error`） |
-| `--profile adoption\|strict` | 门禁档（默认 `strict`）；`adoption` ≡ L2 entry-throws `warning`，L1 仍 error —— 见[门禁 profile](./check.md#profiles-adoption-vs-strict) |
+| `--profile adoption\|near-strict\|strict` | 门禁档（默认 `strict`）；`near-strict` = 有契约入口 L2 error / 未约束入口 warning；`adoption` ≡ L2 entry-throws `warning`，L1 仍 error —— 见[门禁 profile](./check.md#profiles-adoption-vs-strict) |
 | `--capabilities strict\|trusted` | 不可信源码的能力档（默认 `strict`）：有副作用的宿主全局与 `node:` 模块被隐藏（`nudo:capability-denied`，值 `unknown`）；`trusted` 退回旧 `builtin-unknown` 面。不是 sandbox。 |
+| `--isolated` | 在 Node 权限模型的隔离子进程中执行本次检查（只读文件系统、禁止写盘/网络/子进程/addons，构建后的 CLI 同时禁止 worker，环境仅白名单，缓存关闭）。拒绝写盘/watch 旗标（`--fix`、`--write`、`--only`、`--dry-run`、`--gitlab`、`--watch`）。要求 Node 支持 `--allow-net`（Node 25+）；否则 fail-closed。宿主文件仍可读；请在无密钥的一次性 runner 上使用。 |
 | `--gha` | GitHub Actions 行内注解（`::error` / `::warning`）；`GITHUB_ACTIONS=true` 时自动开 |
 | `--gitlab` | stdout 输出 GitLab Code Quality JSON 数组 —— 重定向到 `gl-code-quality-report.json` |
 
@@ -293,7 +294,24 @@ L2 entry-throws 严重级按首个命中解析：
 
 ## CI 集成
 
-`nudo check` 是契约与入口 throws 的 CI 门禁 —— 与 `tsc --noEmit` 对齐，但 check **成功时仍打印 signatures**。`--abs` 仍是观察面，但 L1/L2 error 仍门禁。退出码：`0` = 无 error 级诊断，`1` = 任一 error 级诊断（L1 或未 ignore 的 L2）—— 完整表见 [CLI 参考](../api/cli-reference.md#nudo-check)。大仓可加 `--quiet` 让日志只留信号：压制 signatures 表（issues + summary + 门禁退出码不变；干净文件只打一行摘要）。
+`nudo check` 是契约与入口 throws 的 CI 门禁 —— 与 `tsc --noEmit` 对齐，但 check **成功时仍打印 signatures**。`--abs` 仍是观察面，但 L1/L2 error 仍门禁。退出码：`0` = 无 error 级诊断，`1` = 任一 error 级诊断（L1 或未 ignore 的 L2）—— 完整表见 [CLI 参考](../api/cli-reference.md#nudo-check)。大仓可加 `--quiet` 让日志只留信号：压制 signatures 表（issues + summary + 门禁退出码不变；干净文件只打一行摘要）。大型多文件 CI 批次或 agent 运行可用 `--summary`：干净批次整个运行只打**一行**聚合摘要；带问题的批次只对受影响文件打紧凑 issues/summary 报告（无 signatures 表），再打聚合摘要。`--json --summary` 为机器面提供同样的紧凑度。
+
+```bash
+# 干净批次 -> 一行聚合摘要
+nudo check src/ --summary
+#   nudo check  42 files  OK  0 error · 0 warning · 0 info · 57 fn
+
+# 失败批次 -> 受影响文件的紧凑报告 + 聚合摘要
+nudo check src/ --summary
+#   nudo check  src/utils.js  FAILED  1 error · 0 warning · 0 info · 1 fn
+#     ...
+#   issues
+#     ...
+#   nudo check  42 files  FAILED  1 error · 0 warning · 0 info · 57 fn
+
+# 紧凑机器摘要（kind:"summary"，仅保留受影响报告）
+nudo check src/ --json --summary
+```
 
 ### GitHub Actions
 
@@ -337,9 +355,10 @@ nudo check src/lib.js --json
 npx nudojs check packages/*/src
 ```
 
-**L2 渐进策略** —— L2（`nudo:entry-may-throw`）默认 error。在遗留 JS 上渐进采用？`--profile adoption` 只把入口 may-throw 降为 warning，L1 保持 error —— 语义、持久化与解析顺序见[门禁 profile](./check.md#profiles-adoption-vs-strict)：
+**L2 渐进策略** —— L2（`nudo:entry-may-throw`）默认 error。新包采用？`nudo init` 写入 `near-strict` 基线：未约束入口变为 warning，而有显式契约的入口保持 error。在遗留 JS 上，`--profile adoption` 只把入口 may-throw 降为 warning，L1 保持 error —— 语义、持久化与解析顺序见[门禁 profile](./check.md#profiles-adoption-vs-strict)：
 
 ```bash
+npx nudojs check . --profile near-strict
 npx nudojs check . --profile adoption
 ```
 

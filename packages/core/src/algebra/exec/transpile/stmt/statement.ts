@@ -116,12 +116,12 @@ import {
   bumpDestrTmpSeq,
   stmtEmitStateOf,
   internalTmpName,
-  expandAliasNames,
   thisCarrierOf,
 } from "../helpers.ts";
 import { UNDEF_LIT } from "../intrinsics.ts";
 import { quotedObjectKey } from "../../../format/codegen-escape.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
+import { hasUseStrictDirective } from "../../../format/code-text.ts";
 import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import {
   emitStmtWritebackRebinds,
@@ -137,6 +137,7 @@ import {
   genOuterFreeWriteNames,
   genFreeWriteWrap,
   genSuspendTail,
+  genLiveTail,
 } from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { paramNamesOf, transpileFnBodyStmts } from "./fn-body.ts";
@@ -145,6 +146,7 @@ import { bindTranspileStatement } from "./dispatch.ts";
 export { undefinedIsIntrinsicOf } from "./shared.ts";
 // Bug 174：形参默认值里的 `this` 判定（声明面与表达式面共用同一实现）
 import { asyncBodyPlan } from "../async-plan.ts";
+import { genBodyPlan } from "../gen-plan.ts";
 import { transpileBlockAsThunk } from "./block.ts";
 import { transpileClass } from "../class-emit.ts";
 import { emitExportNamedDeclaration, emitImportDeclaration } from "./module-stmt.ts";
@@ -257,7 +259,7 @@ function emitNamespace(
 export function transpileStatement(stmt: Statement, depth: number, opts: TranspileOptions): string {
   // BUG-282：用户类型谓词（`x is string`）的调用点收窄需要声明表——
   // typeGuardOf 的签名无 opts，按当前转译单元源码查表（parseSource 缓存）。
-  setTypePredicateSource(opts.source);
+  setTypePredicateSource(opts.source, opts.filename);
   const pad = indent(depth);
   // 语句级 `// @nudo:opaque => T`：不转译、不求值原语句，直接替换为声明值。
   const opaque = matchOpaqueOverride(stmt, opts);
@@ -685,6 +687,10 @@ function emitFunctionDeclarationInner(
   // 五个 facet 一次遍历（同节点 memo）；形参默认值面 = hasParamsThis
   const facets = getFnFacets(stmt);
   const hasThis = facets.hasThis || facets.hasParamsThis;
+  // 函数声明 strictness = 外层 strict ∨ 自身 "use strict" 指令；sloppy 源中
+  // 声明了指令的函数体必须按 strict 处理 this（`$rawThis(..., true)`），且
+  // 宿主 function 包装需补 strict 指令以保留 `.call(null)` 的 null 语义。
+  const fnStrict = opts.strictMode !== false || hasUseStrictDirective(stmt.body);
   // `arguments`：体/嵌套箭头引用（含参数默认值）时建独立 tuple 槽（strict 映射，见 $arguments）
   const hasArgs = facets.hasOwnArguments;
   // Bug 201：async 体的挂起可行性——体（含 await）且所有 await 都在
@@ -705,6 +711,17 @@ function emitFunctionDeclarationInner(
       ? asyncBodyPlan(stmt.body, opts.disableAsyncGen)
       : undefined;
   const asyncGen = asyncPlan !== undefined && asyncPlan.hasAwait && asyncPlan.allSafe;
+  // A1 步骤 4：生成器体真挂起可行性（宿主生成器 `function*` 发射裸 yield）。
+  const genLivePlan =
+    stmt.generator === true || stmt.async === true
+      ? genBodyPlan(stmt.body, opts.disableGenLive === true || opts.disableAsyncGen === true)
+      : undefined;
+  const genLive =
+    stmt.generator === true &&
+    stmt.async !== true &&
+    genLivePlan !== undefined &&
+    genLivePlan.hasYield &&
+    genLivePlan.allSafe;
   // Bug 1058：arguments 槽名（`__nudoArgs`）必须避开用户标识符——用户
   // 自己声明同名绑定时，生成的 `let __nudoArgs = …` 与之**重复词法
   // 声明** ⇒ 产物非法 JS ⇒ 整模块 fail-closed（导出全退化 unknown +
@@ -717,6 +734,7 @@ function emitFunctionDeclarationInner(
   const thisSlot = thisCarrierOf(opts);
   const fnOpts: TranspileOptions = {
     ...opts,
+    strictMode: fnStrict,
     // 函数体是新作用域：外层 const 别名（NaN 守卫）不进入（形参可同名遮蔽）
     nanAliases: undefined,
     inLoop: 0,
@@ -726,6 +744,7 @@ function emitFunctionDeclarationInner(
     // Bug 201：async 体的 await 发射 `yield`（真挂起点）；非 async 体
     // 必须归零（嵌套同步函数不是生成器——`yield` 会是语法错误）
     inAsyncBody: asyncGen,
+    inGenLive: genLive,
     ...(asyncGen && asyncPlan ? { asyncForAwaitGates: asyncPlan.forAwaitGates } : {}),
     ...(hasThis ? { thisParam: thisSlot } : {}),
     argsBinding: hasArgs ? argsSlot : undefined,
@@ -761,8 +780,9 @@ function emitFunctionDeclarationInner(
   // Bug 201：生成器路径（asyncGen）——宿主生成器**不自带** `this` /
   // `arguments`（生成器函数有自己的 this 绑定、无 arguments 绑定）⇒
   // 两个槽提到**宿主函数作用域**（生成器体闭包读它们，语义不变）。
+  const rawThisCall = fnStrict ? "$rawThis(this)" : "$rawThis(this, false)";
   const thisPrologue = hasThis
-    ? `${indent(depth + 2)}let ${thisSlot} = $rawThis(this);\n`
+    ? `${indent(depth + 2)}let ${thisSlot} = ${rawThisCall};\n`
     : "";
   // 真实 function 有宿主 arguments → 投成独立 tuple（不破坏下方 restBind）
   const argsPrologue = hasArgs
@@ -770,14 +790,18 @@ function emitFunctionDeclarationInner(
     : "";
   // 生成器路径：宿主函数作用域里的 this / arguments 捕获（生成器体内不再发）
   const genHoist = [
-    ...(hasThis ? [`${indent(depth + 1)}let ${thisSlot} = $rawThis(this);`] : []),
+    ...(hasThis ? [`${indent(depth + 1)}let ${thisSlot} = ${rawThisCall};`] : []),
     ...(hasArgs ? [`${indent(depth + 1)}let ${argsSlot} = $arguments(arguments);`] : []),
   ];
+  // sloppy 源里函数自身声明 "use strict"：宿主 function 包装必须同样 strict，
+  // 才能让 `.call(null)` / 裸调用的宿主 this 按 strict 规则进入 $rawThis。
+  const strictLine =
+    opts.strictMode === false && fnStrict ? `${indent(depth + 1)}"use strict";` : "";
   const bodyStmts =
     stmt.body.type === "BlockStatement"
       ? withImplicitReturn(
           stmt.body,
-          [...bindParams, ...(asyncGen ? [] : [thisPrologue, argsPrologue]), ...prologue, transpileFnBodyStmts(stmt.body.body, depth + 2, fnOpts, {
+          [...bindParams, ...(asyncGen || genLive ? [] : [thisPrologue, argsPrologue]), ...prologue, transpileFnBodyStmts(stmt.body.body, depth + 2, fnOpts, {
             // Bug 21：函数体 var 提升边界——参数模式名已绑定，不得提升
             skip: paramNamesOf(stmt.params as Node[]),
           })]
@@ -845,10 +869,29 @@ function emitFunctionDeclarationInner(
     // 折回（不写外层绑定的生成器产物逐字不变）。opts = 外层作用域
     //（快照/join 码在 thunk 里，名字解析到外层绑定 ⇒ aliasGroups 取外层集）。
     const freeNames = genOuterFreeWriteNames(stmt.body, paramNamesOf(stmt.params as Node[]), opts);
+    if (genLive) {
+      // A1 步骤 4 真挂起：体是宿主生成器，`yield` 原生挂起 ⇒ 无 eager 写穿，
+      // 不再需要 genFreeWriteWrap（自然更新活绑定）；仍传 capture/restore 钩子
+      // 记录挂起点快照（abrupt completion / for-of break 精确回滚）。
+      return [
+        kindStamp,
+        `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+        strictLine,
+        restBind,
+        ...genHoist,
+        `${indent(depth + 1)}return $gen(function* () {`,
+        bodySrc,
+        `${indent(depth + 1)}}${genLiveTail(freeNames, opts, stmt.async === true)});`,
+        `${pad}}`,
+      ]
+        .filter((l) => l !== "")
+        .join("\n");
+    }
     const genBody = genFreeWriteWrap(bodySrc, freeNames, indent(depth + 2), opts);
     return [
       kindStamp,
       `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+      strictLine,
       restBind,
       `${indent(depth + 1)}return $gen(() => {`,
       genBody,
@@ -869,6 +912,7 @@ function emitFunctionDeclarationInner(
       return [
         kindStamp,
         `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+        strictLine,
         restBind,
         ...genHoist,
         `${indent(depth + 1)}return $asyncGen(function* () {`,
@@ -882,6 +926,7 @@ function emitFunctionDeclarationInner(
     return [
       kindStamp,
       `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+      strictLine,
       restBind,
       `${indent(depth + 1)}return $async(() => {`,
       bodySrc,
@@ -894,6 +939,7 @@ function emitFunctionDeclarationInner(
   return [
     kindStamp,
     `${pad}${exportKw}function ${stmt.id.name}(${hostSig.join(", ")}) {`,
+    strictLine,
     restBind,
     bodySrc,
     `${pad}}`,
@@ -918,7 +964,9 @@ function emitReturnStatement(
   // kind:"ret" 处理：确定臂直抛 NudoReturn，抽象臂 exits.push 后兄弟
   // 臂/fall-through 继续探索）。
   const prefix =
-    (opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0 ? "$loopReturn" : "return";
+    (opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0 || opts.returnAsExit === true
+      ? "$loopReturn"
+      : "return";
   const markExpr = opts.tryMarkName ?? "$tryCurrentMark()";
   // return 表达式推导 hover：把返回值记到 **`return` 关键字起始位**
   // （不是 argument 起始位——后者与内部根标识符值读记录同键，
@@ -1234,7 +1282,7 @@ function emitIfStatement(
   // 无写时与原口径逐字相同）。issue #185 的异名事实集把该风险面扩大到了
   // 全部合取名，故单独收此跳过集（快照/join 仍只用 recvSet）。
   const narrowSkip = new Set<string>([...recvSet, ...collectForkBindingNamesForEmit([stmt.test], opts)]);
-  const names = expandAliasNames(recvSet, opts);
+  const names = [...recvSet];
   // 臂内不可追踪被调可能写本边界捕获的绑定（快照只覆盖 names）⇒ 局部降级。
   assertForkDynamicWritesSafe([consEmit, altEmit], names, opts);
   // 协议槽 = 普通名槽（不变）+ 访问器槽（仅经被调展开、且有可见访问器）。
@@ -1335,30 +1383,34 @@ function emitIfStatement(
           "alt",
           narrowSkip,
         );
-  const cons = forkArmThunkExpr(consNarrowed, 0, slots, padIn, opts);
-  // 缺 else：names 空时**省略** $fork 第三参（不得发裸 undefined 哨兵——
-  // 那是标识符，被遮蔽后会把 Abs 当 alternate 函数传进去）；有 fork 绑定时
-  // 需要真 alternate 参与 join，折 UNDEF_LIT。
-  const alt = names.length
-    ? forkArmThunkExpr(
-        altNarrowed === null
-          ? // BUG-335：缺 else 时 fall-through 臂必须接**取反的守卫事实**——
-            // 否则臂尾快照捕获的是测试前基线，join 回 `T | undefined`。
-            // 只接单守卫事实（合取/析取的否定不蕴含单项否定）。
-            narrowImplicitElseArmThunk(
-              `() => ${UNDEF_LIT}`,
-              guards,
-              tguard ? [tguard] : [],
-              names,
-            )
-          : altNarrowed,
-        1,
-        slots,
-        padIn,
-        opts,
-      )
-    : altNarrowed;
-  const altArg = alt === null ? "" : `, ${alt}`;
+  const consLazy =
+    slots.length === 0 && consNarrowed !== consRaw
+      ? `() => (${consNarrowed})()`
+      : consNarrowed;
+  const cons = forkArmThunkExpr(consLazy, 0, slots, padIn, opts);
+  // 缺 else：names 空且无隐式臂窄化时省略 $fork 第三参（不得发裸 undefined
+  // 哨兵）；有 fork 绑定或需在 fall-through 臂做堆槽原地窄化时发真 alternate。
+  const implicitBase = `() => ${UNDEF_LIT}`;
+  const altNarrowedLazy =
+    altNarrowed !== null && slots.length === 0 && altNarrowed !== altRaw
+      ? `() => (${altNarrowed})()`
+      : altNarrowed;
+  const implicitNarrowed =
+    altNarrowedLazy === null
+      ? narrowImplicitElseArmThunk(
+          implicitBase,
+          guards,
+          tguard ? [tguard] : [],
+          names,
+        )
+      : altNarrowedLazy;
+  const needsImplicitAlt = altNarrowed === null && implicitNarrowed !== implicitBase;
+  const altExpr = names.length
+    ? forkArmThunkExpr(implicitNarrowed, 1, slots, padIn, opts)
+    : needsImplicitAlt
+      ? implicitNarrowed
+      : altNarrowed;
+  const altArg = altExpr === null ? "" : `, ${altExpr}`;
   // Bug 135：fork 快照（__fk0_*）是**臂的基线**——基线必须取自**测试
   // 求值之后**。此前快照行排在 $fork(...) 之前，而测试表达式是 $fork 的
   // 第一实参（后求值）——于是测试里的副作用（f() 计数 / getter / 赋值 /

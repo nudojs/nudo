@@ -30,7 +30,7 @@ export type EvalMemberDiag = {
   column?: number;
   /** 调用点来源（provenance）：实参字面量 loc 优先，否则最近 $callNamed loc */
   origin?: { line: number; column: number };
-  /** 覆盖默认 no-method 码；C0.5 用 nudo:missing-slot */
+  /** 覆盖默认 no-method 码；C0.5 用 nudo:missing-slot；写 readonly 目标用 nudo:readonly-write */
   code?: string;
 };
 
@@ -45,25 +45,42 @@ registerCollectorScopeParticipant((body) => memberDiagCollectorSlot.runScoped(bo
  *  分析互不串台；无作用域 = fallback 模块级单变量/单表，行为同今日）。
  *  裸数组/裸 WeakMap 此前是模块级可变状态——await 窗口交错的另一轮分析
  *  会把上一轮的 loc 栈残值 / origin 标记错投到本轮诊断上。 */
-const callLocStackSlot = createScopedSlot<Array<{ line: number; column: number }>>(
+const callLocStackSlot = createScopedSlot<Array<readonly [number, number]>>(
   () => [],
 );
 registerCollectorScopeParticipant((body) => callLocStackSlot.runScoped(body));
 
-/** 实参 Abs → 字面量源位置（$callNamed 按 argLocs 打标） */
+/** 实参 Abs → 字面量源位置 `[line, column]`（$callNamed 按 argLocs 打标；
+ *  存原始元组避免每次调用为每个实参新分配 `{line,column}`，诊断读取时再转形）。 */
 const absOriginsSlot = createScopedSlot<
-  WeakMap<object, { line: number; column: number }>
+  WeakMap<object, readonly [number, number]>
 >(() => new WeakMap());
 registerCollectorScopeParticipant((body) => absOriginsSlot.runScoped(body));
 
 /** 给实参 Abs 打 provenance（调用点参数字面量） */
 export function tagAbsOrigin(a: Abs, loc: { line: number; column: number }): void {
-  if (a && typeof a === "object") absOriginsSlot.get().set(a, loc);
+  if (a && typeof a === "object") absOriginsSlot.get().set(a, [loc.line, loc.column]);
+}
+
+/** 批量实参 provenance：每次调用只取一次作用域 map（逐参 get 走 ALS 读）。 */
+export function tagAbsOrigins(
+  args: readonly Abs[],
+  locs: ReadonlyArray<readonly [number, number] | null | undefined>,
+): void {
+  const n = Math.min(args.length, locs.length);
+  if (n === 0) return;
+  const map = absOriginsSlot.get();
+  for (let i = 0; i < n; i++) {
+    const al = locs[i];
+    const a = args[i];
+    if (al && a && typeof a === "object") map.set(a, al);
+  }
 }
 
 export function getAbsOrigin(a: Abs | undefined): { line: number; column: number } | undefined {
   if (!a || typeof a !== "object") return undefined;
-  return absOriginsSlot.get().get(a);
+  const loc = absOriginsSlot.get().get(a);
+  return loc ? { line: loc[0], column: loc[1] } : undefined;
 }
 
 /** 返回先前 collector，便于嵌套调用 save/restore */
@@ -75,8 +92,9 @@ export function setMemberDiagCollector(
   return prev;
 }
 
-export function pushCallLoc(loc: { line: number; column: number }): void {
-  callLocStackSlot.get().push(loc);
+export function pushCallLoc(loc: { line: number; column: number } | readonly [number, number]): void {
+  const tuple: readonly [number, number] = "line" in loc ? [loc.line, loc.column] : loc;
+  callLocStackSlot.get().push(tuple);
 }
 
 export function popCallLoc(): void {
@@ -87,7 +105,10 @@ export function recordMemberDiag(d: EvalMemberDiag): void {
   const memberDiagCollector = memberDiagCollectorSlot.get();
   if (!memberDiagCollector) return;
   const callLocStack = callLocStackSlot.get();
-  const origin = d.origin ?? callLocStack[callLocStack.length - 1];
+  const stackTop = callLocStack[callLocStack.length - 1];
+  const rawOrigin =
+    d.origin ?? (stackTop ? { line: stackTop[0], column: stackTop[1] } : undefined);
+  const origin = rawOrigin;
   try {
     memberDiagCollector(origin ? { ...d, origin } : d);
   } catch {
@@ -478,6 +499,8 @@ export function definitelyUncallableMember(recv: Abs, name: string): boolean {
 import { AsyncLocalStorage } from "node:async_hooks";
 
 const evalMissingSlotAls = new AsyncLocalStorage<boolean>();
+/** Synchronous analysis entries use a plain stack (no AsyncContextFrame per file). */
+const evalMissingSlotSyncStack: boolean[] = [];
 let evalMissingSlotFallback = false;
 
 /** host（service analysisConfig）在 evaluator 前设置；默认 false */
@@ -487,12 +510,24 @@ export function setEvalMissingSlotEnabled(enabled: boolean): void {
 }
 
 export function isEvalMissingSlotEnabled(): boolean {
+  const sync = evalMissingSlotSyncStack[evalMissingSlotSyncStack.length - 1];
+  if (sync !== undefined) return sync;
   return evalMissingSlotAls.getStore() ?? evalMissingSlotFallback;
 }
 
 /** per-analysis 作用域：body 内 flag 隔离，结束后自动恢复外层值 */
 export function runWithEvalMissingSlot<T>(enabled: boolean, body: () => T): T {
   return evalMissingSlotAls.run(enabled, body);
+}
+
+/** Synchronous fast path for per-analysis isolation (body must stay synchronous). */
+export function runWithEvalMissingSlotSync<T>(enabled: boolean, body: () => T): T {
+  evalMissingSlotSyncStack.push(enabled);
+  try {
+    return body();
+  } finally {
+    evalMissingSlotSyncStack.pop();
+  }
 }
 
 /**

@@ -46,6 +46,13 @@ describe("ui paint (dx-color)", () => {
     expect(paintOne("  [error] a.js:1:1 boom")).toMatch(/^\x1b\[31m/);
     expect(paintOne("  ✓ 2 passed")).toMatch(/^\x1b\[32m/);
     expect(paintOne("  ⚠ uncovered: f")).toMatch(/^\x1b\[33m/);
+    // 单行报告头只给 OK/FAILED 状态着色，文件路径与计数保持素色
+    expect(paintOne("nudo check  a.js  FAILED  1 error · 0 warning · 0 info · 1 fn")).toBe(
+      "nudo check  a.js  \x1b[31mFAILED\x1b[0m  1 error · 0 warning · 0 info · 1 fn",
+    );
+    expect(paintOne("nudo check  a.js  OK  0 error · 0 warning · 0 info · 1 fn")).toBe(
+      "nudo check  a.js  \x1b[32mOK\x1b[0m  0 error · 0 warning · 0 info · 1 fn",
+    );
   });
 
   it("NO_COLOR 压过 FORCE_COLOR → 一律无色", async () => {

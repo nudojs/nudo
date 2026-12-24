@@ -25,8 +25,10 @@ const GROUPS: ReadonlyArray<{ heading: string; flags: readonly string[] }> = [
     heading: COMMON_HEADING,
     flags: [
       "--watch",
+      "--isolated",
       "--json",
       "--quiet",
+      "--summary",
       "--profile",
       "--entry-throws",
       "--ignore-throws",
@@ -35,7 +37,7 @@ const GROUPS: ReadonlyArray<{ heading: string; flags: readonly string[] }> = [
   },
   {
     heading: "Observation options:",
-    flags: ["--abs", "--fn", "--assume", "--generalize", "--verbose", "--from", "--explain-unknown"],
+    flags: ["--abs", "--fn", "--assume", "--generalize", "--verbose", "--from", "--explain-unknown", "--lint"],
   },
   { heading: "Fix options:", flags: ["--fix", "--only", "--write", "--dry-run"] },
   { heading: "CI options:", flags: ["--gha", "--gitlab"] },

@@ -188,6 +188,20 @@ describe("nudo:dual-entry diagnostic", () => {
     expect(d!.message).toContain("do not cross files");
   });
 
+  it("entryVariantIssueForFile suggestion points browser/node entries at @nudo:env web/node", () => {
+    const dir = tempPkg(DUAL, {
+      "browser.js": SRC,
+      "node.js": SRC,
+    });
+    const browser = entryVariantIssueForFile(join(dir, "browser.js"))!;
+    expect(browser.suggestion).toContain("records stay file-scoped");
+    expect(browser.suggestion).toContain("/// @nudo:env web");
+    expect(browser.suggestion).toContain("package.json#nudo.env");
+    const node = entryVariantIssueForFile(join(dir, "node.js"))!;
+    expect(node.suggestion).toContain("/// @nudo:env node");
+    expect(node.suggestion).toContain("package.json#nudo.env");
+  });
+
   it("fires on the other variant too (each side is only half the picture)", () => {
     const dir = tempPkg(DUAL, {
       "browser.js": SRC,

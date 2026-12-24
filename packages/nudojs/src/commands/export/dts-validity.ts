@@ -194,6 +194,30 @@ export function formatDtsInvalidLines(
   );
 }
 
+/**
+ * 闸门报告的 stderr 行：`judgeDtsValidity` 首次判定与磁盘缓存命中重放共用，
+ * 保证报告渲染单源（display 路径按当前调用 cwd 重算，不把机器路径写进缓存）。
+ */
+export function dtsValidityStderrLines(
+  report: DtsValidityReport,
+  sourcePath: string,
+  displayOf: (p: string) => string = (p) => p,
+  productLabel = "the nudo-inferred .d.ts",
+): string[] {
+  if ("ok" in report) {
+    if (report.ok) return [];
+    const gateFile = dtsValidityFileName(sourcePath);
+    return [
+      ...formatDtsInvalidLines(report, displayOf(gateFile)),
+      `fix: ${productLabel} does not compile under TypeScript strict mode and is not published; fix the declaration errors above, or pass --dts-gate off to publish it anyway`,
+    ];
+  }
+  if (report.skipped === DTS_GATE_SKIPPED.typescriptUnresolvable) {
+    return [`note: dts validity gate skipped — ${report.skipped}`];
+  }
+  return [];
+}
+
 /** 闸门裁决：报告（进 `--json` 的 `dtsValidity`）+ stderr 行 + 是否拦下发布。 */
 export type DtsGateVerdict = {
   report: DtsValidityReport;
@@ -229,22 +253,21 @@ export function judgeDtsValidity(
     };
   }
   if (ts === undefined) {
-    const reason = DTS_GATE_SKIPPED.typescriptUnresolvable;
+    const report: DtsValidityReport = {
+      skipped: DTS_GATE_SKIPPED.typescriptUnresolvable,
+      diagnostics: [],
+    };
     return {
-      report: { skipped: reason, diagnostics: [] },
-      stderrLines: [`note: dts validity gate skipped — ${reason}`],
+      report,
+      stderrLines: dtsValidityStderrLines(report, sourcePath, displayOf, productLabel),
       blocked: false,
     };
   }
   const gateFile = dtsValidityFileName(sourcePath);
   const report = checkDtsValidity(text, gateFile, ts);
-  if ("ok" in report && report.ok) return { report, stderrLines: [], blocked: false };
   return {
     report,
-    stderrLines: [
-      ...formatDtsInvalidLines(report, displayOf(gateFile)),
-      `fix: ${productLabel} does not compile under TypeScript strict mode and is not published; fix the declaration errors above, or pass --dts-gate off to publish it anyway`,
-    ],
-    blocked: true,
+    stderrLines: dtsValidityStderrLines(report, sourcePath, displayOf, productLabel),
+    blocked: "ok" in report && !report.ok,
   };
 }

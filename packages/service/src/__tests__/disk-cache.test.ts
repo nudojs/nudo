@@ -13,6 +13,11 @@ import {
   checkCacheKey,
   extractNudoImportSpecs,
   contractCacheKey,
+  testCacheKey,
+  healthCacheKey,
+  contractEmitCacheKey,
+  deriveCacheKey,
+  exportCacheKey,
   sha256Hex,
   relativizePath,
   ANALYSIS_ABI,
@@ -84,6 +89,15 @@ describe("B3 disk cache store", () => {
     const sideBase = checkCacheKey("/p/a.js", addSrc, { autoBind: true, projectDir: "/p", sidecarContent: "export const add = fn({ a: number() }, number());\n" });
     expect(checkCacheKey("/p/a.js", addSrc, { autoBind: true, projectDir: "/p", sidecarContent: "export const add = fn({ a: number().gt(0) }, number());\n" })).not.toBe(sideBase);
     expect(checkCacheKey("/p/a.js", addSrc, { autoBind: true, projectDir: "/p", sidecarContent: null })).not.toBe(sideBase);
+    const sidecar = "export const add = fn({ a: number() }, number());\n";
+    expect(
+      checkCacheKey("/p/a.js", addSrc, {
+        autoBind: true,
+        projectDir: "/p",
+        sidecarContent: sidecar,
+        sidecarSha256: sha256Hex(sidecar),
+      }),
+    ).toBe(sideBase);
     expect(sideBase).toHaveLength(64);
     expect(sha256Hex("x")).toHaveLength(64);
     expect(ANALYSIS_ABI).toMatch(/^nudo-check-cache-v\d+\+\d/);
@@ -125,6 +139,233 @@ describe("B3 disk cache atomic write", () => {
   });
 });
 
+describe("test cache key", () => {
+  it("sensitive to sidecar/deps/env/analysis config/autoBind/both-paths; name order stable", () => {
+    const src = "export function add(a, b) { return a + b; }\n";
+    const baseOpts = {
+      autoBind: true,
+      projectDir: "/p",
+      sidecarContent: "export const add = fn({ a: number() }, number());\n",
+      depContents: [{ path: "/p/dep.js", content: "export const x = 1;\n" }],
+      projectEnvNames: ["es"],
+      analysisCfg: {
+        mode: "exports",
+        evalMissingSlot: "off",
+        callSiteBudget: 3,
+        maxForks: 5000,
+        diagnostics: "default",
+      },
+    };
+    const base = testCacheKey("/p/a.js", src, baseOpts);
+    expect(base).toHaveLength(64);
+    expect(testCacheKey("/p/a.js", src + "\n", baseOpts)).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, sidecarContent: "different" }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        depContents: [{ path: "/p/dep.js", content: "export const x = 2;\n" }],
+      }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, projectEnvNames: ["node"] }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, autoBind: false }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
+      }),
+    ).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, mode: "all" },
+      }),
+    ).not.toBe(base);
+    const namesA = testCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      alsoSynthesizeCases: ["b", "a"],
+    });
+    const namesB = testCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      alsoSynthesizeCases: ["a", "b", "a"],
+    });
+    expect(namesA).toBe(namesB);
+    expect(namesA).not.toBe(base);
+    expect(
+      testCacheKey("/p/a.js", src, { ...baseOpts, alsoSynthesizeCases: true }),
+    ).not.toBe(namesA);
+
+    const healthBase = healthCacheKey("/p/a.js", src, baseOpts);
+    expect(healthBase).toHaveLength(64);
+    expect(healthBase).not.toBe(base);
+    expect(
+      healthCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
+      }),
+    ).not.toBe(healthBase);
+
+    const emitBase = contractEmitCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      mode: "update",
+      all: true,
+    });
+    expect(emitBase).toHaveLength(64);
+    expect(emitBase).not.toBe(healthBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, { ...baseOpts, mode: "add", all: true }),
+    ).not.toBe(emitBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, { ...baseOpts, mode: "update", all: false }),
+    ).not.toBe(emitBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        mode: "update",
+        fnNames: ["alpha"],
+      }),
+    ).not.toBe(emitBase);
+    expect(
+      contractEmitCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        mode: "update",
+        fnNames: ["alpha", "beta"],
+      }),
+    ).not.toBe(
+      contractEmitCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        mode: "update",
+        fnNames: ["beta", "alpha"],
+      }),
+    );
+
+    const deriveBase = deriveCacheKey("/p/a.js", src, {
+      autoBind: baseOpts.autoBind,
+      projectDir: baseOpts.projectDir,
+      sidecarSource: baseOpts.sidecarContent ?? undefined,
+      depContents: baseOpts.depContents,
+      projectEnvNames: baseOpts.projectEnvNames,
+      fnNames: ["alpha", "beta"],
+    });
+    expect(deriveBase).toHaveLength(64);
+    expect(deriveBase).not.toBe(emitBase);
+    expect(
+      deriveCacheKey("/p/a.js", src, {
+        autoBind: baseOpts.autoBind,
+        projectDir: baseOpts.projectDir,
+        sidecarSource: baseOpts.sidecarContent ?? undefined,
+        depContents: baseOpts.depContents,
+        projectEnvNames: baseOpts.projectEnvNames,
+        fnNames: ["beta", "alpha", "alpha"],
+      }),
+    ).toBe(deriveBase);
+    expect(
+      deriveCacheKey("/p/a.js", src, {
+        autoBind: baseOpts.autoBind,
+        projectDir: baseOpts.projectDir,
+        sidecarSource: baseOpts.sidecarContent ?? undefined,
+        depContents: baseOpts.depContents,
+        projectEnvNames: baseOpts.projectEnvNames,
+        fnNames: ["alpha"],
+      }),
+    ).not.toBe(deriveBase);
+    expect(
+      deriveCacheKey("/p/a.js", src, {
+        autoBind: false,
+        projectDir: baseOpts.projectDir,
+        sidecarSource: "different",
+        depContents: baseOpts.depContents,
+        projectEnvNames: baseOpts.projectEnvNames,
+        fnNames: ["alpha", "beta"],
+      }),
+    ).not.toBe(deriveBase);
+
+    const exportGuard = exportCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      format: "guard",
+      includeReturn: true,
+      dialect: "zod",
+    });
+    expect(exportGuard).toHaveLength(64);
+    expect(exportGuard).not.toBe(emitBase);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "guard",
+        includeReturn: false,
+        dialect: "zod",
+      }),
+    ).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "schema",
+        includeReturn: true,
+        dialect: "zod",
+      }),
+    ).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "guard",
+        includeReturn: true,
+        dialect: "zod",
+        brandRegistry: "./brands.js",
+      }),
+    ).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        analysisCfg: { ...baseOpts.analysisCfg, diagnostics: "errors" },
+        format: "guard",
+        includeReturn: true,
+        dialect: "zod",
+      }),
+    ).not.toBe(exportGuard);
+    const exportDts = exportCacheKey("/p/a.js", src, {
+      ...baseOpts,
+      format: "dts",
+      dtsAuthority: "auto",
+      dtsGate: true,
+      dtsGateEnv: "ts:5.0",
+    });
+    expect(exportDts).toHaveLength(64);
+    expect(exportDts).not.toBe(exportGuard);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "dts",
+        dtsAuthority: "nudo",
+        dtsGate: true,
+        dtsGateEnv: "ts:5.0",
+      }),
+    ).not.toBe(exportDts);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "dts",
+        dtsAuthority: "auto",
+        dtsGate: false,
+        dtsGateEnv: "ts:5.0",
+      }),
+    ).not.toBe(exportDts);
+    expect(
+      exportCacheKey("/p/a.js", src, {
+        ...baseOpts,
+        format: "dts",
+        dtsAuthority: "auto",
+        dtsGate: true,
+        dtsGateEnv: "ts:5.1",
+      }),
+    ).not.toBe(exportDts);
+  });
+});
+
 describe("B3 Phase B contract table cache", () => {
   it("contract key 源/sidecar/autoBind 敏感；无 sidecar 与 autoBind=false 同段；表 roundtrip", () => {
     const src = "export function add(a, b) { return a + b; }\n";
@@ -150,12 +391,21 @@ describe("B3 Phase B contract table cache", () => {
 describe("B3/B4 config", () => {
   it("diskCacheRoot / callSiteBudget / import specs / dep content key", () => {
     const prev = process.env.NUDO_CACHE_DIR;
+    const prevIsolated = process.env.NUDO_ISOLATED_CHILD;
     delete process.env.NUDO_CACHE_DIR;
+    delete process.env.NUDO_ISOLATED_CHILD;
     try {
       expect(diskCacheRoot({ cache: true }, "/proj")).toBe(join("/proj", ".nudo/cache"));
       expect(diskCacheRoot({ cache: false }, "/proj")).toBeUndefined();
       expect(diskCacheRoot({}, "/proj")).toBeUndefined();
-    } finally { if (prev !== undefined) process.env.NUDO_CACHE_DIR = prev; }
+      process.env.NUDO_ISOLATED_CHILD = "1";
+      expect(diskCacheRoot({ cache: true }, "/proj")).toBeUndefined();
+      expect(diskCacheRoot({ cache: ".nudo-cache" }, "/proj")).toBeUndefined();
+    } finally {
+      if (prev !== undefined) process.env.NUDO_CACHE_DIR = prev;
+      if (prevIsolated === undefined) delete process.env.NUDO_ISOLATED_CHILD;
+      else process.env.NUDO_ISOLATED_CHILD = prevIsolated;
+    }
     expect(analysisConfig(null).callSiteBudget).toBe(3);
     expect(analysisConfig({ analysis: { callSiteBudget: 10 } }).callSiteBudget).toBe(10);
     expect(analysisConfig({ analysis: { callSiteBudget: 0 } }).callSiteBudget).toBe(3);

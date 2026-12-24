@@ -49,13 +49,9 @@ npx nudojs check subtract.js
 ```
 
 ```text
-nudo check  subtract.js
-OK
-  0 error · 0 warning · 0 info · 1 fn
-
+nudo check  subtract.js  OK  0 error · 0 warning · 0 info · 1 fn
 signatures
   subtract(a: any, b: any) => number
-
 (no issues)
 ```
 
@@ -96,18 +92,14 @@ npx nudojs check pricing.js
 ```
 
 ```text
-nudo check  pricing.js
-FAILED
-  1 error · 0 warning · 0 info · 1 fn
-
+nudo check  pricing.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 signatures
   lineTotal(price: number, qty: number) => number
-
 issues
   [ERROR L6 lineTotal] lineTotal[price]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: price > 0
-      → use a value satisfying price > 0, or relax the precondition on price
+    actual:   0  #exact
+    expected: price > 0
+    → use a value satisfying price > 0, or relax the precondition on price
 ```
 
 `if` guards are **not** refinements. Obligations come from the sidecar / `@nudo:contract`. See [Contracts](./contract.md) and [nudo check](./check.md).

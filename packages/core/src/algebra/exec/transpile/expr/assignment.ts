@@ -142,14 +142,13 @@ export function transpileAssignmentExpr(
          * 也照样走一次 $set：只读访问器假抛 TypeError（门禁假红）、带 setter
          * 的属性 setter 被多调一次。
          *
-         * 修法：写回下沉到**写入臂**内，「保留原值」臂只返回读值；写回根
-         * 进 fork 绑定集（extraBindingNames）——臂内写经 fork 绑定-join
-         * 协议收口（两臂都跑时不得让后跑臂覆盖先跑臂的写）。
+         * Phase 3：写回在写入臂内就地发生（$set 保持 Abs 身份），保留臂的
+         * 槽窄化也原地落 obj 槽（heap transaction 基线/回滚/合并隔离），
+         * 不再需要把根绑定放进 fork 绑定集。
          */
         const memberFork = (
           targetSrc: string,
           targetNode: Node,
-          rootName: string | null,
           writeArm: (val: string) => string,
           /** BUG-292：保留原值臂把「该臂事实」写回成员槽（单层静态键 +
            *  可重绑根）——`o.a ??= 5` 的非 nullish 臂成立 `o.a` 非 nullish，
@@ -160,17 +159,18 @@ export function transpileAssignmentExpr(
             alwaysNodes: [] as Array<Node | null | undefined>,
             alwaysSrc: targetSrc,
             leftNode: targetNode,
-            ...(rootName ? { extraBindingNames: [rootName] } : {}),
           };
-          // 保留原值臂（不触发原生 [[Set]]）只做**类型面**写回：重建根 Abs
-          // 的槽值（$removeMemberNullish / $removeMemberFalsy 不派发 setter /
-          // 不读 getter）。`||=` 的保留臂是「左值真值」事实 ⇒ 非 falsy；
-          // `??=` 的是「非 nullish」事实。
+          // 保留原值臂（不触发原生 [[Set]]）只做**类型面**就地槽窄化：
+          // $removeMemberNullish / $removeMemberFalsy 不派发 setter / 不读
+          // getter；inPlace 版直接改 obj 槽（与 predicates-typeguard 同源），
+          // 不重绑根绑定 → 不再需要 extraBindingNames/fork 根槽。堆提交/回滚
+          // /臂间合并由 $fork 的 heap transaction 负责。`||=` 的保留臂是
+          // 「左值真值」事实 ⇒ 非 falsy；`??=` 的是「非 nullish」事实。
           const keepOf = (valSrc: string): string =>
             keepNarrow
               ? op === "||="
-                ? `((${keepNarrow.root} = $removeMemberFalsy($removeFalsy(${keepNarrow.root}), ${JSON.stringify(keepNarrow.key)})), ${valSrc})`
-                : `((${keepNarrow.root} = $removeMemberNullish(${keepNarrow.root}, ${JSON.stringify(keepNarrow.key)})), ${valSrc})`
+                ? `($removeMemberFalsy(${keepNarrow.root}, ${JSON.stringify(keepNarrow.key)}, true), ${valSrc})`
+                : `($removeMemberNullish(${keepNarrow.root}, ${JSON.stringify(keepNarrow.key)}, true), ${valSrc})`
               : valSrc;
           if (op === "||=") {
             // truthy → 保留原值（**不写**）；falsy → 写 right。保留臂读到的
@@ -229,12 +229,16 @@ export function transpileAssignmentExpr(
           };
           const path = memberPathOf(m, opts);
           if (path) {
-            const rootName = writeBackRootName(m, opts);
             // BUG-292：单层静态键 + 可重绑根才可做类型面槽写回（嵌套路径的
             // 末层持有者不是根绑定；计算键无法转成 $removeMemberNullish 的
-            // 静态 key 参数）。
+            // 静态 key 参数）。`&&=` 的保留臂是 falsy 原值，无「只留 falsy」
+            // 算子可作类型面精化（保留整域是 sound 上界），不参与。
             let keepNarrow: { root: string; key: string } | undefined;
-            if (path.rootRebindable && path.layers.length === 1) {
+            if (
+              (op === "||=" || op === "??=") &&
+              path.rootRebindable &&
+              path.layers.length === 1
+            ) {
               const layer = path.layers[0]!;
               if (layer.keyConst) {
                 try {
@@ -248,7 +252,6 @@ export function transpileAssignmentExpr(
             return memberFork(
               readPathSrc(path),
               expr.left as unknown as Node,
-              rootName,
               // 表达式值 = 写入的值；$set 返回容器不是 JS 语义
               // Bug 190：写回只落**末层**（中间层是访问器时不得写回根——
               // 原生写的是 getter 返回的对象，绝不对访问器层做 [[Set]]）。
@@ -271,7 +274,6 @@ export function transpileAssignmentExpr(
               return memberFork(
                 `$get(${obj}, ${key})`,
                 expr.left as unknown as Node,
-                null,
                 (val) => `((${assignV}) => (($set(${obj}, ${key}, ${assignV})), ${assignV}))(${val})`,
               );
             }
@@ -529,28 +531,4 @@ export function transpileAssignmentExpr(
       );
     }
   }
-}
-
-/**
- * 成员路径**写回根**的自由变量名——逻辑赋值的写入臂在臂内改写根绑定，
- * 根必须进 fork 绑定集（fork 绑定-join 协议）才不会被另一臂的写覆盖。
- *
- * `this` 根取 transpile 的 this 形参名；`arguments` 根取 argsBinding；
- * 普通标识符取其名；不可重绑的根（调用结果 / new 表达式）返回 null。
- */
-function writeBackRootName(
-  m: { object: Node; property: Node; computed: boolean },
-  opts: TranspileOptions,
-): string | null {
-  let cur: Node = m as unknown as Node;
-  while (cur.type === "MemberExpression") {
-    cur = (cur as unknown as { object: Node }).object;
-  }
-  if (cur.type === "Identifier") {
-    const name = (cur as unknown as { name: string }).name;
-    if (name === "arguments") return opts.argsBinding ?? null;
-    return name;
-  }
-  if (cur.type === "ThisExpression") return opts.thisParam ?? null;
-  return null;
 }

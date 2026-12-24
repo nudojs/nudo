@@ -9,6 +9,9 @@ import { markClassValue, classNameOfValue } from "../class-mark.ts";
 import { setPropFlags } from "../builtins/invariants.ts";
 import { ERROR_CTOR_NAMES } from "../diagnostics/error-names.ts";
 import { createScopedStateSlot } from "../collector-scope.ts";
+import { noteHeapWrite } from "./heap-barrier.ts";
+import { markHeapShared } from "./heap-birth.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
 
 // 类值身份标记在 class-mark.ts（algebra 叶子）；此处 re-export 维持既有 import 面
 export { markClassValue, classNameOfValue };
@@ -166,6 +169,7 @@ const classSpecByValue = new WeakMap<object, EvalClassSpec>();
 
 /** 类规格挂到类值 / 实例 brand 上（`$class` / `$new` / `$super` 建值处） */
 export function attachClassSpec(v: Abs, spec: EvalClassSpec): Abs {
+  noteHeapWrite(v);
   classSpecByValue.set(v as object, spec);
   return v;
 }
@@ -182,6 +186,17 @@ export function carryClassSpec(from: Abs, to: Abs): Abs {
   if (spec !== undefined) classSpecByValue.set(to as object, spec);
   return to;
 }
+
+registerHeapSideCodec({
+  name: "class-spec",
+  capture(target) {
+    return classSpecByValue.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) classSpecByValue.delete(target as object);
+    else classSpecByValue.set(target as object, state as EvalClassSpec);
+  },
+});
 
 /**
  * 注册表槽位。
@@ -499,9 +514,23 @@ export function fnProtoOf(fnAbs: Abs): Abs {
     // 原生是 []，缺标记则引擎发布 ["constructor"]）。
     setPropFlags(p, "constructor", { enumerable: false, writable: true, configurable: true });
     fnProtoObjs.add(p as object);
+    // 缓存对象跨臂恒同一身份：首次读若发生在 fork 臂内，出生序号会被当
+    // arm-private（跳过基线/回滚/合并）⇒ 臂内写泄漏到兄弟臂 / 基线。标记
+    // 共享后 heap transaction 始终按共享节点跟踪。
+    markHeapShared(p as object);
     fnProtos.set(fnAbs, p);
   }
   return p;
+}
+
+/** fn Abs 的显式 prototype 槽（宿主函数 facade / 条件写合并后的 optional 槽） */
+export function fnPrototypeSlotOf(
+  fnAbs: Abs,
+): { value: Abs; optional?: boolean } | undefined {
+  const s = fnAbs.shape;
+  if (s.k !== "fn" || !s.slots) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(s.slots, "prototype")) return undefined;
+  return s.slots["prototype"];
 }
 
 /**
@@ -556,6 +585,34 @@ export function classChainHasJsonUserFace(name: string): boolean {
   }
   return false;
 }
+
+/**
+ * Array-subclass prototype method bridge marker (Bug 186 / BUG-188): the
+ * bridge slots are written onto a class prototype brand on first construction.
+ * The marker is a side table too: arm rollback restores the prototype slots, so
+ * the marker must roll back with them (otherwise a sibling arm skips the
+ * bridge and loses array methods). Registered as a heap side codec below.
+ */
+const arraySubclassBridged = new WeakSet<object>();
+
+export function isArraySubclassBridged(proto: object): boolean {
+  return arraySubclassBridged.has(proto);
+}
+
+export function markArraySubclassBridged(proto: object): void {
+  arraySubclassBridged.add(proto);
+}
+
+registerHeapSideCodec({
+  name: "array-subclass-bridged",
+  capture(target) {
+    return arraySubclassBridged.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) arraySubclassBridged.delete(target as object);
+    else arraySubclassBridged.add(target as object);
+  },
+});
 
 export function clearBClasses(): void {
   const state = classStateSlot.get();

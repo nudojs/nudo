@@ -13,7 +13,7 @@ import { readFileSync, statSync, readdirSync, type Dirent } from "node:fs";
 import { join, resolve } from "node:path";
 import { collectCallRecords } from "./analyzer-orchestrate-calls.ts";
 import { shouldAnalyzeFile } from "./analysis-scope.ts";
-import { isNudoTargetPath } from "./target-path.ts";
+import { isNudoTargetPathWithToolchain } from "./target-path.ts";
 import type { CallRecord } from "./evaluator/call-record.ts";
 
 /** 采集结果：记录 + 路径错误（两者必须分开呈现）。 */
@@ -40,7 +40,7 @@ function collectSiteFiles(dir: string, out: string[]): string[] {
     if (e.isDirectory()) {
       if (SKIP_DIRS.has(e.name)) continue;
       collectSiteFiles(p, out);
-    } else if (e.isFile() && isNudoTargetPath(p)) {
+    } else if (e.isFile() && isNudoTargetPathWithToolchain(p)) {
       out.push(p);
     }
   }

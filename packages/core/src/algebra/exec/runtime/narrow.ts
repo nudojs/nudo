@@ -19,7 +19,7 @@
  * runtime.ts 只做转出）；新增 narrow 算子放这里，不要回填 async.ts。
  */
 import type { Abs, Shape } from "../../abs.ts";
-import { abs, bool, boolLit, isNumPrim, numLit, strLit, isAbsLike, withProvenance, provenanceOf, type Provenance } from "../../abs.ts";
+import { abs, bool, boolLit, isNumPrim, numLit, strLit, isAbsLike, unknown, withProvenance, provenanceOf, type Provenance } from "../../abs.ts";
 import { lit, termEquals } from "../../term.ts";
 import { pTrue, and, ne, implies, REL_COMPLEMENT_OPS, type Pred, type PrimName } from "../../pred.ts";
 import { migrateNullProto, markKeySetOpenAbs, type ObjShape } from "../../objects.ts";
@@ -30,6 +30,8 @@ import { leqAbs } from "../../leq.ts";
 import { isNullishLitAbs, definitelyNotNullishShape, typeofName } from "../../surface.ts";
 import { currentExecPhi } from "../../state/phi.ts";
 import { getEvalClass } from "../../state/class-registry.ts";
+import { noteHeapBorn } from "../../state/heap-birth.ts";
+import { noteHeapWrite } from "../../state/heap-barrier.ts";
 
 /**
  * BUG-354：局部声明（`let x: T = init`）的**声明域播种**。
@@ -78,7 +80,10 @@ function filterSumMembers(a: Abs, step: (m: Abs) => Abs | null): Abs {
     kept.push(r);
   }
   if (!changed || kept.length === 0) return a;
-  return kept.length === 1 ? kept[0]! : { ...a, shape: { k: "sum" as const, members: kept } };
+  if (kept.length === 1) return kept[0]!;
+  const out: Abs = { ...a, shape: { k: "sum" as const, members: kept } };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -175,21 +180,28 @@ export function $removeFalsy(a: Abs): Abs {
  * 缺毋假，与 $get 缺席读同口径）。全剪空 → 原样；单成员剪余塌缩（与
  * $narrowMemberEq 同口径）。
  */
-export function $removeMemberNullish(a: Abs, key: string): Abs {
-  return removeMemberTruthy(a, key, {
-    definitelyEmpty: definitelyNullishAbs,
-    narrowValue: (value) => {
-      if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
-        const members = (value.shape as { members: Abs[] }).members;
-        const kept = members.filter((x) => !isNullishLitAbs(x));
-        if (kept.length > 0 && kept.length < members.length) {
-          return kept.length === 1 ? kept[0]! : { ...value, shape: { k: "sum" as const, members: kept } };
-        }
-      }
-      return value;
-    },
-  });
+export function $removeMemberNullish(a: Abs, key: string, inPlace = false): Abs {
+  return inPlace
+    ? removeMemberTruthyInPlace(a, key, NULLISH_MEMBER_STRATEGY)
+    : removeMemberTruthy(a, key, NULLISH_MEMBER_STRATEGY);
 }
+
+const NULLISH_MEMBER_STRATEGY: MemberTruthyStrategy = {
+  definitelyEmpty: definitelyNullishAbs,
+  narrowValue: (value) => {
+    if (!definitelyNotNullishShape(value.shape) && value.shape.k === "sum") {
+      const members = (value.shape as { members: Abs[] }).members;
+      const kept = members.filter((x) => !isNullishLitAbs(x));
+      if (kept.length > 0 && kept.length < members.length) {
+        if (kept.length === 1) return kept[0]!;
+        const out: Abs = { ...value, shape: { k: "sum" as const, members: kept } };
+        noteHeapBorn(out);
+        return out;
+      }
+    }
+    return value;
+  },
+};
 
 /**
  * 成员真值守卫臂剪影的**真值**版：`$removeFalsy` 的槽内对应物。`if (o.p)` /
@@ -200,9 +212,16 @@ export function $removeMemberNullish(a: Abs, key: string): Abs {
  * ⇒ 剪除。保守臂（假值 = 左值 falsy）没有对应的「只留 falsy」算子：保留整个
  * 左值域是 sound 上界。
  */
-export function $removeMemberFalsy(a: Abs, key: string): Abs {
-  return removeMemberTruthy(a, key, { definitelyEmpty: definitelyFalsyAbs, narrowValue: $removeFalsy });
+export function $removeMemberFalsy(a: Abs, key: string, inPlace = false): Abs {
+  return inPlace
+    ? removeMemberTruthyInPlace(a, key, FALSY_MEMBER_STRATEGY)
+    : removeMemberTruthy(a, key, FALSY_MEMBER_STRATEGY);
 }
+
+const FALSY_MEMBER_STRATEGY: MemberTruthyStrategy = {
+  definitelyEmpty: definitelyFalsyAbs,
+  narrowValue: $removeFalsy,
+};
 
 /** 槽值真值守卫的剪除口径：`$removeMemberNullish`（非 nullish）与 `$removeMemberFalsy`（非 falsy）共用一份容器分发。 */
 type MemberTruthyStrategy = {
@@ -221,6 +240,7 @@ function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs 
       if (r.kind === "keep") return m;
       const sh = m.shape as ObjShape;
       const next: Abs = { ...m, shape: { ...sh, slots: { ...sh.slots, [key]: r.slot } } };
+      noteHeapBorn(next);
       // 重建产生新 Abs 身份 → 迁移侧表（getter / propFlags / nullProto），
       // 否则守卫后对同对象其它键的 getter 读退化为缺席槽 undefined（$set 同口径）
       migrateAccessors(m, next);
@@ -236,10 +256,71 @@ function removeMemberTruthy(a: Abs, key: string, st: MemberTruthyStrategy): Abs 
   // 槽值整体为假的槽在单 obj 上无「臂不可达」可表 → 保守原样（与 #118 口径一致）
   if (r.kind !== "refine") return a;
   const next: Abs = { ...a, shape: { ...a.shape, slots: { ...slots, [key]: r.slot } } };
+  noteHeapBorn(next);
   migrateAccessors(a, next);
   migrateInvariants(a, next);
   migrateNullProto(a, next);
   return next;
+}
+
+/** 原地版：单 obj 数据槽 refine 或 sum 成员逐成员落回（经堆事务跟踪）；
+ * 别名共享同一实际对象值，守卫事实对别名同样成立。
+ *
+ * sum 分支**不改 root shape**（不把 sum 换成剪余后的单 Abs）：root 与兄弟臂
+ * 的成员写（`$set` 就地改成员槽）是 heap transaction 的两个独立目标，root
+ * 形状替换会在合并且先于子目标时拿到未合并的基线成员（丢窄化）。逐成员
+ * 原地更新让每个成员自己成为事务目标，两臂的成员视图正常 join。被剪除
+ * （臂不可达）的成员以保留成员的同键槽/unknown 占位——不引入新值域，只保证
+ * 该键读不再落确定 falsy/nullish。 */
+function removeMemberTruthyInPlace(a: Abs, key: string, st: MemberTruthyStrategy): Abs {
+  if (!isAbsLike(a)) return a;
+  if (a.shape.k === "sum") {
+    const members = (a.shape as { members: Abs[] }).members;
+    const actions = members.map((m) => memberSlotTruthyRefine(m, key, st));
+    if (!actions.some((r) => r.kind !== "keep")) return a;
+    // 全剪空 = 臂不可达 ⇒ 保守原样（与 filterSumMembers 空集同口径）
+    const firstKept = actions.findIndex((r) => r.kind !== "prune");
+    if (firstKept < 0) return a;
+    // 剪除成员的占位槽：取首个保留成员的同键槽值（refine 用其槽；keep 用
+    // 其现有数据槽），都没有（open/index/getter/缺槽）时用 unknown——旧
+    // out-of-place 路径剪掉该成员后读到的正是保留成员的 unknown。
+    let template: Abs | undefined;
+    for (let i = 0; i < members.length && template === undefined; i++) {
+      const act = actions[i]!;
+      if (act.kind === "prune") continue;
+      if (act.kind === "refine") {
+        template = act.slot.value;
+        break;
+      }
+      const m = members[i]!;
+      if (m.shape.k !== "obj") continue;
+      if (accessorTable.get(m)?.get(key)?.get) continue;
+      const slot = (m.shape as ObjShape).slots[key];
+      if (slot !== undefined && !st.definitelyEmpty(slot.value)) template = slot.value;
+    }
+    const placeholder = template ?? unknown;
+    for (let i = 0; i < members.length; i++) {
+      const act = actions[i]!;
+      if (act.kind === "keep") continue;
+      const m = members[i]!;
+      if (m.shape.k !== "obj") continue;
+      noteHeapWrite(m);
+      const sh = m.shape as ObjShape;
+      sh.slots = {
+        ...sh.slots,
+        [key]: act.kind === "refine" ? act.slot : { value: placeholder },
+      };
+    }
+    return a;
+  }
+  if (a.shape.k !== "obj") return a;
+  const slots = a.shape.slots;
+  if (!Object.prototype.hasOwnProperty.call(slots, key)) return a;
+  const r = memberSlotTruthyRefine(a, key, st);
+  if (r.kind !== "refine") return a;
+  noteHeapWrite(a);
+  slots[key] = r.slot as (typeof slots)[string];
+  return a;
 }
 
 /** 槽值整体确定 nullish（nullish lit / 全 nullish-lit 成员的 sum） */
@@ -566,6 +647,7 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
       if (r.kind !== "refine") return a;
       const sh = a.shape as ObjShape;
       const next: Abs = { ...a, shape: { ...sh, slots: { ...sh.slots, [memberKey]: r.slot } } };
+      noteHeapBorn(next);
       migrateAccessors(a, next);
       migrateInvariants(a, next);
       migrateNullProto(a, next);
@@ -577,6 +659,7 @@ export function $narrowTypeOf(a: Abs, typeOf: string, keep: boolean, memberKey?:
       if (r.kind === "keep") return m;
       const sh = m.shape as ObjShape;
       const next: Abs = { ...m, shape: { ...sh, slots: { ...sh.slots, [memberKey]: r.slot } } };
+      noteHeapBorn(next);
       migrateAccessors(m, next);
       migrateInvariants(m, next);
       migrateNullProto(m, next);
@@ -642,7 +725,9 @@ export function $refineRel(a: Abs, op: "gt" | "ge" | "lt" | "le", k: number | Ab
     if (!bt) return a;
     const rel = { op, a: a.term, b: bt } as Pred;
     const pred = a.pred && a.pred.op !== "true" ? and(a.pred, rel) : rel;
-    return { ...a, pred };
+    const out: Abs = { ...a, pred };
+    noteHeapBorn(out);
+    return out;
   }
   return refineAbsForRelTrue(a, op, k);
 }
@@ -685,7 +770,9 @@ export function $refineNotNaN(a: Abs): Abs {
   if (!isAbsLike(a) || !a.term || a.term.op === "lit") return a;
   const fact = ne(a.term, lit(NaN));
   const pred = a.pred && a.pred.op !== "true" ? and(a.pred, fact) : fact;
-  return { ...a, pred };
+  const out: Abs = { ...a, pred };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -805,14 +892,23 @@ export function $narrowMemberEq(
         v.term !== undefined
           ? { ...v, pred: and(v.pred ?? pTrue, { op: "eq", a: v.term, b: litTerm }) }
           : { ...v, term: litTerm, pred: pTrue };
-      return {
+      noteHeapBorn(value2);
+      const item: Abs = {
         ...m,
         shape: { ...sh, slots: { ...slots, [key]: { ...slot, value: value2 } } },
-      } as Abs;
+      };
+      noteHeapBorn(item);
+      return item;
     });
-    return refined.length === 1 ? refined[0]! : { ...a, shape: { k: "sum" as const, members: refined } };
+    if (refined.length === 1) return refined[0]!;
+    const out: Abs = { ...a, shape: { k: "sum" as const, members: refined } };
+    noteHeapBorn(out);
+    return out;
   }
-  return kept.length === 1 ? kept[0]! : { ...a, shape: { k: "sum" as const, members: kept } };
+  if (kept.length === 1) return kept[0]!;
+  const out: Abs = { ...a, shape: { k: "sum" as const, members: kept } };
+  noteHeapBorn(out);
+  return out;
 }
 
 /** typeof 结果 → 可健全表示的 prim shape（string/number/boolean/bigint/symbol） */

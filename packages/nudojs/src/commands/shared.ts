@@ -10,12 +10,7 @@ import {
   statSync,
 } from "node:fs";
 import { resolve, dirname, relative, join, basename, sep, isAbsolute } from "node:path";
-import {
-  stripGeneratedCaseDirectives,
-  blankGeneratedCaseDirectives,
-  insertGeneratedCaseDirectives,
-  type EmitResult,
-} from "@nudojs/service/emit";
+import type { EmitResult } from "@nudojs/service/emit";
 import {
   analyzeFileAsync,
   buildModuleGraph,
@@ -23,7 +18,7 @@ import {
   topoSortDirty,
   collectCallRecords,
   normalizeRealPath,
-  isNudoTargetPath,
+  isNudoTargetPathWithToolchain,
   isWatchRelevantPath,
   isSidecarPath,
   isProjectConfigPath,
@@ -190,9 +185,62 @@ export function diffPathOf(p: string): { path: string; outside: boolean } {
  * `findProjectConfig` 自带目录链 memo）。
  */
 export function diskCacheSignConfigError(files: readonly string[]): string | null {
+  // Isolated check children deliberately drop NUDO_CACHE_KEY and disable all
+  // disk cache layers; the signing key is not required when no cache is used.
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return null;
   const seen = new Set<string>();
+  const seenDirs = new Set<string>();
   for (const f of files) {
-    const proj = findProjectConfig(dirname(f));
+    const dir = dirname(f);
+    const dirKey = resolve(dir);
+    if (seenDirs.has(dirKey)) continue;
+    seenDirs.add(dirKey);
+    const proj = findProjectConfig(dir);
+    if (!proj?.projectDir) continue;
+    if (seen.has(proj.projectDir)) continue;
+    seen.add(proj.projectDir);
+    const st = diskCacheSignState(proj.config);
+    if (st.kind === "error") return st.message;
+  }
+  return null;
+}
+
+/**
+ * 缓存所属项目配置（sign 预检与缓存解析同口径）：目标可为文件或目录；
+ * 包契约路径位于 `node_modules` 时从 `node_modules` 外沿（消费者项目）查找，
+ * 不把依赖包自带的 `package.json#nudo` 当缓存配置所有者。
+ */
+function cacheProjectConfigForTarget(targetPath: string): ReturnType<typeof findProjectConfig> {
+  const abs = resolve(targetPath);
+  let dir: string;
+  try {
+    dir = statSync(abs).isDirectory() ? abs : dirname(abs);
+  } catch {
+    dir = dirname(abs);
+  }
+  const norm = dir.replace(/\\/g, "/");
+  const marker = "/node_modules/";
+  const idx = norm.indexOf(marker);
+  if (idx >= 0) {
+    dir = resolve(norm.slice(0, idx) || "/");
+  } else if (norm.endsWith("/node_modules")) {
+    dir = resolve(norm.slice(0, -"/node_modules".length) || "/");
+  }
+  return findProjectConfig(dir);
+}
+
+/**
+ * `nudo.cache.sign` 预检（目录 / 包契约 / 包治理面）：按每个目标的缓存所属
+ * 项目检查签名配置；支持包目录、`package.json`、显式 `*.nudo.js` 与
+ * `node_modules` 内包契约（消费者项目为所有者）。
+ */
+export function diskCacheSignConfigErrorForTargets(
+  targets: readonly string[],
+): string | null {
+  if (process.env.NUDO_ISOLATED_CHILD === "1") return null;
+  const seen = new Set<string>();
+  for (const target of targets) {
+    const proj = cacheProjectConfigForTarget(target);
     if (!proj?.projectDir) continue;
     if (seen.has(proj.projectDir)) continue;
     seen.add(proj.projectDir);
@@ -347,6 +395,7 @@ async function emitWithFinalCoordinates(
   baseAnalysis: AnalysisResult,
   from: CallRecord[] | undefined,
   wiring: Awaited<ReturnType<typeof emitWiringOf>>,
+  insertGeneratedCaseDirectives: typeof import("@nudojs/service/emit")["insertGeneratedCaseDirectives"],
 ): Promise<EmitResult> {
   // 重建阶段（update 链）：按见证身份逐条重建，手写 case 只挡同名（BUG-119）。
   const insertOpts = { ...wiring, rebuildGenerated: true };
@@ -378,6 +427,8 @@ export async function reemitUpdate(
   removedWitnesses: string[];
 }> {
   const wiring = await emitWiringOf(filePath);
+  const { stripGeneratedCaseDirectives, blankGeneratedCaseDirectives, insertGeneratedCaseDirectives } =
+    await import("@nudojs/service/emit");
   // BUG-019：**不得在剥离后的坐标系上产出落盘文本**。
   //
   // 旧实现 `分析(剥离源) → 插入(剥离源)`：见证名里的行号来自**剥离坐标系**
@@ -416,6 +467,7 @@ export async function reemitUpdate(
     baseAnalysis,
     from,
     wiring,
+    insertGeneratedCaseDirectives,
   );
   // BUG-119：净删除 = 被剥离且写回后**不再存在**的生成态见证（按身份逐条配对）。
   const removedWitnesses = netRemovedWitnesses(
@@ -914,7 +966,7 @@ export function startWatch(
         }
         continue;
       }
-      if (isNudoTargetPath(cf)) {
+      if (isNudoTargetPathWithToolchain(cf)) {
         for (const d of computeDirtySet(graph.dependents, cf)) dirtyUnion.add(stablePathKey(d));
         continue;
       }

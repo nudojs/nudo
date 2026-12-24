@@ -250,12 +250,12 @@ parser ──▶ core
 **信任边界**：`nudo check` / `nudo test`（以及 LSP / vite 插件的分析路径）
 等价于「在本机执行目标代码」。
 
-- **不要**对 untrusted 代码运行 nudo（陌生 npm 包、用户提交、未经审查的 PR）。
-- CI 上只分析**可信仓库**。
+- **默认流程不要**对 untrusted 代码运行 nudo（陌生 npm 包、用户提交、未经审查的 PR）。
+- `nudo check --isolated` 提供 opt-in 子进程隔离（Node 权限模型：只读文件系统、禁写盘/网络/子进程/addons/WASI/inspector/FFI；构建后的 CLI 同时禁 worker；仅传白名单环境、磁盘缓存关闭；`--fix`/`--write`/`--only`/`--dry-run`/`--gitlab`/`--watch` 拒绝组合）。它仍会执行目标代码与侧车 JS，宿主文件只读仍可读（不是隐藏秘密的监牢），也不替代容器/一次性 runner 的进程外隔离；在无密钥的一次性 runner 上作为额外防线使用。
+- CI 上只分析**可信仓库**；不可信 PR 需要反馈时用无密钥一次性 runner + `--isolated`，或只做不执行代码的审查。
 - 侧车契约与 mock 也是普通 JS，同属信任边界之内——它们不是声明式数据。
 
-这不是沙箱声明：Nudo **没有**隔离求值进程。预算（`MAX_CALL_DEPTH` /
-`MAX_TOTAL_CALLS` / forks 截断）只防失控分析，**不构成安全边界**。
+`--capabilities` 不是沙箱；无 `--isolated` 时 Nudo **没有**隔离求值进程。预算（`MAX_CALL_DEPTH` / `MAX_TOTAL_CALLS` / forks 截断）只防失控分析，**不构成安全边界**。
 
 ## 不变量（跨产品）
 

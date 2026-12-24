@@ -6,6 +6,7 @@
  * 环与超深结构发合法的截断标记；不存在旧渲染器回落。
  */
 import {
+  conjAtoms,
   extStateOf,
   isMapAbs,
   isSetAbs,
@@ -33,6 +34,7 @@ export { WELL_KNOWN_SYMBOLS };
 import { isHiddenInternalSlot } from "./internal-slot.ts";
 import {
   isDeclaredAnyAbs,
+  normalizeProjectionTupleHoles,
   optionalSlotPrototypeCollision,
   publishesDeclaredAnyAbs,
 } from "./semantic/decisions.ts";
@@ -121,7 +123,12 @@ export type DtsType =
     }
   | {
       kind: "overloads";
-      arms: Array<{ paramTypes: DtsType[]; returnType: DtsType }>;
+      arms: Array<{
+        paramTypes: DtsType[];
+        returnType: DtsType;
+        optionalParams?: boolean[];
+        restIndex?: number;
+      }>;
     }
   | { kind: "union"; members: DtsType[] };
 
@@ -191,6 +198,12 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
   const hasPublicIndex = Object.entries(slots).some(
     ([k, s]) => CANONICAL_INDEX.test(k) && s.internal !== true,
   );
+  // 集合迭代器（collectionIteratorAbs）把元素域承载在 next 函数 facets
+  // （本体 genElements 仍是长度未知代表元专用位，不能混用）；无本体
+  // genElements 时优先读它，再回落数字槽。
+  const nextGenElements = slots["next"]?.value?.facets?.genElements;
+  const nextCarried =
+    nextGenElements && nextGenElements.length > 0 ? nextGenElements : undefined;
   const iteratorEvidence =
     genBrand !== undefined ||
     a.facets?.genElements !== undefined ||
@@ -199,8 +212,9 @@ function iteratorDtsType(a: Abs, opts: DtsTypeOpts): DtsType | undefined {
     asyncIterSlot !== undefined;
   if (!iteratorEvidence) return undefined;
 
-  const elems: Abs[] = a.facets?.genElements ? [...a.facets.genElements] : [];
-  if (!a.facets?.genElements) {
+  const carriedElems = a.facets?.genElements ?? nextCarried;
+  const elems: Abs[] = carriedElems ? [...carriedElems] : [];
+  if (!carriedElems) {
     for (const [k, slot] of Object.entries(slots)) {
       if (!CANONICAL_INDEX.test(k)) continue;
       elems.push(slot.value);
@@ -324,6 +338,13 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
     }
     return { kind: "template", parts };
   }
+  // P1.2.8：契约 `string().startsWith("on")` / `.endsWith(".md")` → 模板字面量
+  // 类型（`` `on${string}` `` / `` `${string}.md` ``）；两者并存取交集（不合并为
+  // 单个模板——前缀与后缀可重叠，合并会排除合法短串）。
+  if (a.shape.k === "prim" && a.shape.type === "string" && a.pred !== undefined) {
+    const patternType = stringPatternDtsType(a);
+    if (patternType !== undefined) return patternType;
+  }
   if (a.term?.op === "lit") {
     const v = a.term.value;
     if (v === null) return { kind: "literal", text: "null" };
@@ -357,17 +378,26 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       return {
         kind: "array",
         element,
-        ...(opts.readonlyValues || isFrozen(a) ? { readonly: true } : {}),
+        ...(opts.readonlyValues || isFrozen(a) || a.shape.readonly === true
+          ? { readonly: true }
+          : {}),
       };
     }
     case "tuple": {
-      const elements = a.shape.elements.map((el) => dtsTypeOfAbs(el, opts));
+      const holes = new Set(
+        normalizeProjectionTupleHoles(a.shape.holes, a.shape.elements.length),
+      );
+      const elements: DtsType[] = a.shape.elements.map((el, i) =>
+        holes.has(i) ? { kind: "literal", text: "undefined" } : dtsTypeOfAbs(el, opts),
+      );
       const rest = a.shape.rest ? dtsTypeOfAbs(a.shape.rest, opts) : undefined;
       return {
         kind: "tuple",
         elements,
         ...(rest ? { rest } : {}),
-        ...(opts.readonlyValues || isFrozen(a) ? { readonly: true } : {}),
+        ...(opts.readonlyValues || isFrozen(a) || a.shape.readonly === true
+          ? { readonly: true }
+          : {}),
       };
     }
     case "eff": {
@@ -410,9 +440,21 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
     }
     case "fn": {
       if (a.shape.overloads !== undefined && a.shape.overloads.length > 0) {
+        const paramNames = a.shape.params ?? [];
+        const restIndex = paramNames.findIndex((p) => p.startsWith("..."));
+        const optionalParams = a.shape.optionalParams;
         const arms = a.shape.overloads.map((arm) => ({
-          paramTypes: arm.paramTypes.map((pt) => dtsTypeOfAbs(pt, opts)),
+          paramTypes: arm.paramTypes.map((pt, i) => {
+            const t = dtsTypeOfAbs(pt, opts);
+            return i === restIndex && pt.shape.k !== "arr"
+              ? { kind: "array" as const, element: t }
+              : t;
+          }),
           returnType: dtsTypeOfAbs(arm.returnType, opts),
+          ...(optionalParams !== undefined
+            ? { optionalParams: [...optionalParams] }
+            : {}),
+          ...(restIndex >= 0 ? { restIndex } : {}),
         }));
         return { kind: "overloads", arms };
       }
@@ -421,16 +463,19 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
       for (let i = 0; i < names.length; i++) {
         const raw = names[i] ?? `arg${i}`;
         const isRest = raw.startsWith("...");
+        const optionalMarked = a.shape.optionalParams?.[i] === true;
+        const displayRaw =
+          optionalMarked && !isRest && !raw.endsWith("?") ? `${raw}?` : raw;
         const pt = a.shape.paramTypes?.[i];
         if (pt) {
           const t = dtsTypeOfAbs(pt, opts);
           params.push({
-            name: sanitizeFnParam(raw, i),
+            name: sanitizeFnParam(displayRaw, i),
             type: isRest && pt.shape.k !== "arr" ? { kind: "array", element: t } : t,
           });
         } else {
           params.push({
-            name: sanitizeFnParam(raw, i),
+            name: sanitizeFnParam(displayRaw, i),
             type: isRest ? { kind: "array", element: { kind: "unknown" } } : { kind: "unknown" },
           });
         }
@@ -514,6 +559,19 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
         const s = objectSlotOf(a, k, slot, opts);
         if (s === null) continue;
         slots.push(s);
+      }
+      // TS2411: an optional property (`T | undefined`) is not assignable to a
+      // string/number index signature unless undefined is part of the index
+      // value. Keep the exact contract by intersecting the declared slots with
+      // the index signature instead of weakening the index value type.
+      if (index !== undefined && slots.some((s) => s.optional === true)) {
+        return {
+          kind: "intersection",
+          members: [
+            { kind: "object", slots },
+            { kind: "object", slots: [], index },
+          ],
+        };
       }
       return { kind: "object", slots, ...(index ? { index } : {}) };
     }
@@ -642,6 +700,49 @@ function objectSlotOf(
   return { key: formatObjectKey(k), type: t, ...flags };
 }
 
+/** P1.2.8：契约字符串前缀/后缀谓词 → 模板字面量类型（不合并前缀+后缀）。 */
+function stringPatternDtsType(a: Abs): DtsType | undefined {
+  const self = a.term;
+  const pred = a.pred;
+  if (self === undefined || pred === undefined) return undefined;
+  const prefixes: string[] = [];
+  const suffixes: string[] = [];
+  for (const p of conjAtoms(pred)) {
+    if (p.op === "startsWith" && termEquals(p.t, self) && p.prefix.length > 0) {
+      prefixes.push(p.prefix);
+    } else if (p.op === "endsWith" && termEquals(p.t, self) && p.suffix.length > 0) {
+      suffixes.push(p.suffix);
+    }
+  }
+  if (prefixes.length === 0 && suffixes.length === 0) return undefined;
+  const stringPrim: DtsType = { kind: "prim", name: "string" };
+  const members: DtsType[] = [];
+  for (const prefix of prunePatterns(prefixes, true)) {
+    members.push({
+      kind: "template",
+      parts: [{ fixed: escapeTemplateTypeFixed(prefix) }, { type: stringPrim }],
+    });
+  }
+  for (const suffix of prunePatterns(suffixes, false)) {
+    members.push({
+      kind: "template",
+      parts: [{ type: stringPrim }, { fixed: escapeTemplateTypeFixed(suffix) }],
+    });
+  }
+  return members.length === 1 ? members[0]! : { kind: "intersection", members };
+}
+
+/** 去重并按紧度剪枝：前缀组保留互不为前缀的值（更长即更紧），后缀组镜像。 */
+function prunePatterns(values: readonly string[], prefix: boolean): string[] {
+  const uniq = [...new Set(values)].sort((x, y) => y.length - x.length);
+  const kept: string[] = [];
+  for (const v of uniq) {
+    const subsumed = kept.some((k) => (prefix ? k.startsWith(v) : k.endsWith(v)));
+    if (!subsumed) kept.push(v);
+  }
+  return kept;
+}
+
 /** 契约字面量槽（`eq(self, lit(v))` / and / or）→ 字面量类型。 */
 function contractLiteralDtsType(a: Abs): DtsType | undefined {
   if (a.shape.k === "sum") {
@@ -766,18 +867,19 @@ export function renderDtsType(t: DtsType): string {
     }
     case "tuple": {
       // 类型面没有「空位」写法：hole 位与显式 undefined 同形（不把内部 hole
-      // 标记写进公开声明）。
+      // 标记写进公开声明）。hole 位在 dtsTypeOfAbs 已归一成 literal undefined。
       const parts = t.elements.map((el) => renderDtsType(el));
       if (t.rest) {
-        const restText =
-          t.rest.kind === "array"
-            ? renderDtsType(t.rest)
-            : t.rest.kind === "union" ||
-                t.rest.kind === "fn" ||
-                t.rest.kind === "intersection"
-              ? `(${renderDtsType(t.rest)})[]`
-              : `${renderDtsType(t.rest)}[]`;
-        parts.push(`...${restText}`);
+        // Abs tuple rest 槽是**元素域**（`[A, ...B[]]` ⇒ elements:[A], rest:B）
+        // ⇒ 与 core formatShape / 运行时校验面同一口径：渲染 `...B[]`。
+        // 若 B 本身是数组类型，仍要再追加一层 `[]`（`[A, ...B[][]]`）。
+        const restText = renderDtsType(t.rest);
+        const wrap =
+          t.rest.kind === "union" ||
+          t.rest.kind === "fn" ||
+          t.rest.kind === "intersection" ||
+          (t.rest.kind === "array" && t.rest.readonly === true);
+        parts.push(`...${wrap ? `(${restText})` : restText}[]`);
       }
       return `${t.readonly ? "readonly " : ""}[${parts.join(", ")}]`;
     }
@@ -831,10 +933,16 @@ export function renderDtsType(t: DtsType): string {
       return `(${params.join(", ")}) => ${renderDtsType(t.returnType)}`;
     }
     case "overloads": {
-      const arms = t.arms.map(
-        (a) =>
-          `(${a.paramTypes.map((p, i) => `a${i}: ${renderDtsType(p)}`).join(", ")}): ${renderDtsType(a.returnType)}`,
-      );
+      const arms = t.arms.map((a) => {
+        const params = a.paramTypes
+          .map((p, i) => {
+            const isRest = a.restIndex === i;
+            const optional = !isRest && a.optionalParams?.[i] === true;
+            return `${isRest ? "..." : ""}a${i}${optional ? "?" : ""}: ${renderDtsType(p)}`;
+          })
+          .join(", ");
+        return `(${params}): ${renderDtsType(a.returnType)}`;
+      });
       return `{ ${arms.join("; ")} }`;
     }
     case "union": {

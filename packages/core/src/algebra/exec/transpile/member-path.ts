@@ -449,6 +449,93 @@ function ife(lines: string[]): string {
 }
 
 /**
+ * 宿主全局构造器（`prototype` 为不可写自有属性）：`Array.prototype = {}`
+ * 原生 strict 定抛 TypeError。此前单层根重绑三元表达式在 `$rebindable`
+ * 假分支直接跳过 `$set` ⇒ 构造器 prototype 写被静默吞掉（假 exact ok）。
+ * 这些名字的 prototype 赋值必须先执行 `$set`（交付 TypeError / 宿主全局
+ * 写门），再只在可重绑时写回根。
+ */
+const HOST_GLOBAL_PROTOTYPE_ROOTS: ReadonlySet<string> = new Set([
+  "Object",
+  "Function",
+  "Array",
+  "Number",
+  "Boolean",
+  "String",
+  "Symbol",
+  "BigInt",
+  "Date",
+  "Promise",
+  "RegExp",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "WeakRef",
+  "FinalizationRegistry",
+  "Error",
+  "AggregateError",
+  "EvalError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "TypeError",
+  "URIError",
+  "ArrayBuffer",
+  "SharedArrayBuffer",
+  "DataView",
+  "Int8Array",
+  "Uint8Array",
+  "Uint8ClampedArray",
+  "Int16Array",
+  "Uint16Array",
+  "Int32Array",
+  "Uint32Array",
+  "BigInt64Array",
+  "BigUint64Array",
+  "Float16Array",
+  "Float32Array",
+  "Float64Array",
+  "Iterator",
+  "URL",
+  "URLSearchParams",
+  "DOMException",
+  "AbortController",
+  "AbortSignal",
+  "Event",
+  "EventTarget",
+  "TextEncoder",
+  "TextDecoder",
+  "parseInt",
+  "parseFloat",
+  "isNaN",
+  "isFinite",
+  "encodeURI",
+  "decodeURI",
+  "encodeURIComponent",
+  "decodeURIComponent",
+  "eval",
+  "setTimeout",
+  "setInterval",
+  "clearTimeout",
+  "clearInterval",
+  "setImmediate",
+  "clearImmediate",
+  "queueMicrotask",
+  "structuredClone",
+  "atob",
+  "btoa",
+  "fetch",
+  "Buffer",
+  "require",
+]);
+
+function isHostGlobalRootWrite(p: MemberPath): boolean {
+  if (!HOST_GLOBAL_PROTOTYPE_ROOTS.has(p.rootTarget)) return false;
+  return p.layers.length === 1;
+}
+
+/**
  * 成员路径**写入**的自包含 IIFE（表达式位）。
  *
  * - 引用（根 + 各层键 + 中间层取值）先求值，RHS 后求值（原生顺序，Bug 136）；
@@ -485,10 +572,18 @@ function memberWriteIfeImpl(
   if (plan.n === 1) {
     // 单层：原生 [[Set]] 就在根上（可重绑根 = 写回根出新根）
     if (p.rootRebindable) {
-      // B1：根是**自由标识符**（宿主全局）时持宿主值——`$set(host)` fail-closed
-      // 返回原值（自赋值 no-op），但**宿主函数**会返回 facade Abs ⇒ 写进
-      // globalThis。`$rebindable` 判据精确：Abs / 局部宿主函数可重绑，全局恒等值不可。
-      lines.push(`${p.rootTarget} = $rebindable(${JSON.stringify(p.rootTarget)}, ${p.rootTarget}) ? ${plan.write(t.val)} : ${p.rootTarget};`);
+      if (isHostGlobalRootWrite(p)) {
+        // 宿主全局函数 / 构造器写：先执行 $set（不可写 prototype → strict
+        // TypeError；冻结/密封门；sloppy 静默），不可重绑时根保持原值。
+        // 不能在三元里短路跳过 $set，否则原生必抛被吞成假 exact。
+        lines.push(`const ${t.res} = ${plan.write(t.val)};`);
+        lines.push(`${p.rootTarget} = $rebindable(${JSON.stringify(p.rootTarget)}, ${p.rootTarget}) ? ${t.res} : ${p.rootTarget};`);
+      } else {
+        // B1：根是**自由标识符**（宿主全局）时持宿主值——`$set(host)` fail-closed
+        // 返回原值（自赋值 no-op），但**宿主函数**会返回 facade Abs ⇒ 写进
+        // globalThis。`$rebindable` 判据精确：Abs / 局部宿主函数可重绑，全局恒等值不可。
+        lines.push(`${p.rootTarget} = $rebindable(${JSON.stringify(p.rootTarget)}, ${p.rootTarget}) ? ${plan.write(t.val)} : ${p.rootTarget};`);
+      }
     } else {
       lines.push(`${plan.write(t.val)};`);
     }

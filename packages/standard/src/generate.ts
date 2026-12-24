@@ -8,9 +8,14 @@
  */
 import { formatShape, type Abs, type LiteralValue } from "@nudojs/core";
 import {
+  PROJECTION_BRAND_HELPER,
+  PROJECTION_REGISTRY_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeProjectionEntry,
+  isSupportedProjectionBrand,
+  projectionBrandRegistryImport,
   walkProjectionAbs,
+  type ProjectionObjMeta,
   type ProjectionObjSlot,
   type ProjectionSupportIssue,
   type ProjectionVisitors,
@@ -26,8 +31,18 @@ import type {
 type RenderState = {
   fns: string[];
   counter: number;
+  needsBrandHelper: boolean;
+  needsRegistryBrand: boolean;
+  brandRegistry: boolean;
   visitors: ProjectionVisitors<string>;
 };
+
+function nonEmptyRegistrySpecifier(brandRegistry: string): string {
+  if (brandRegistry.trim().length === 0) {
+    throw new TypeError("standard brandRegistry must be a non-empty module specifier");
+  }
+  return brandRegistry;
+}
 
 function json(v: string | number | boolean): string {
   return JSON.stringify(v);
@@ -85,12 +100,13 @@ function renderLiteral(value: LiteralValue, a: Abs, state: RenderState): string 
 
 function renderObject(
   slots: readonly ProjectionObjSlot<string>[],
-  _meta: { open: boolean },
+  meta: ProjectionObjMeta<string>,
   state: RenderState,
 ): string {
   // Structural semantics: every plain object shape validates declared own
   // slots and allows extra own keys. `meta.open` is analysis-only key-set
-  // completeness, not runtime exclusivity.
+  // completeness, not runtime exclusivity. `meta.index` validates every own
+  // enumerable string key's value (declared slots included).
   const body: string[] = [
     `if (v === null || typeof v !== "object" || Array.isArray(v)) return __issue(path, "object", __kind(v));`,
   ];
@@ -112,14 +128,24 @@ function renderObject(
       body.push(`}`);
     }
   }
+  if (meta.index !== undefined) {
+    const indexChecker = meta.index.value;
+    body.push(`for (const key of Object.keys(v)) {`);
+    body.push(`  const r = ${indexChecker}(v[key], path.concat([key]));`);
+    body.push(`  if (r !== null) return r;`);
+    body.push(`}`);
+  }
   body.push(`return null;`);
   return addChecker(state, body);
 }
 
-function makeRenderState(): RenderState {
+function makeRenderState(brandRegistry: boolean): RenderState {
   const state = {
     fns: [],
     counter: 0,
+    needsBrandHelper: false,
+    needsRegistryBrand: false,
+    brandRegistry,
     visitors: undefined as unknown as ProjectionVisitors<string>,
   } as RenderState;
   state.visitors = {
@@ -140,8 +166,9 @@ function makeRenderState(): RenderState {
         `}`,
         `return null;`,
       ]),
-    tuple: (_a, elements, rest, hasRest) => {
+    tuple: (_a, elements, rest, hasRest, holes) => {
       const n = elements.length;
+      const holeSet = new Set(holes);
       const body: string[] = [];
       const expected = `tuple of length ${hasRest ? ">= " : ""}${n}`;
       if (hasRest) {
@@ -153,12 +180,19 @@ function makeRenderState(): RenderState {
           `if (!Array.isArray(v) || v.length !== ${n}) return __issue(path, ${json(expected)}, Array.isArray(v) ? "array length " + v.length : __kind(v));`,
         );
       }
-      elements.forEach((checker, i) => {
+      for (let i = 0; i < n; i++) {
+        if (holeSet.has(i)) {
+          body.push(
+            `if (${i} in v) return __issue(path.concat([${i}]), "array hole", __kind(v[${i}]));`,
+          );
+          continue;
+        }
+        const checker = elements[i]!;
         body.push(`{`);
         body.push(`  const r = ${checker}(v[${i}], path.concat([${i}]));`);
         body.push(`  if (r !== null) return r;`);
         body.push(`}`);
-      });
+      }
       if (rest !== undefined) {
         body.push(`for (let i = ${n}; i < v.length; i++) {`);
         body.push(`  const r = ${rest}(v[i], path.concat([i]));`);
@@ -178,13 +212,42 @@ function makeRenderState(): RenderState {
       return addChecker(state, body);
     },
     obj: (_a, slots, meta) => renderObject(slots, meta, state),
+    fn: () =>
+      addChecker(state, [
+        `if (typeof v !== "function") return __issue(path, "function", __kind(v));`,
+        `return null;`,
+      ]),
+    brand: (a, name) => {
+      const supported = isSupportedProjectionBrand(name);
+      if (supported) state.needsBrandHelper = true;
+      else state.needsRegistryBrand = true;
+      const check = supported ? `__isBrand(v, ${json(name)})` : `__isRegistryBrand(v, ${json(name)})`;
+      return addChecker(state, [
+        `if (!${check}) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `return null;`,
+      ]);
+    },
+    eff: (a, kind) => {
+      state.needsBrandHelper = true;
+      const check =
+        kind === "promise" ? `__isBrand(v, "Promise")` : `__isGenerator(v)`;
+      return addChecker(state, [
+        `if (!${check}) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `return null;`,
+      ]);
+    },
   };
   return state;
 }
 
 function renderAbs(a: Abs, entry: string, state: RenderState): string {
   const issues: ProjectionSupportIssue[] = [];
-  const rendered = walkProjectionAbs(a, "standard", { entry, issues }, state.visitors);
+  const rendered = walkProjectionAbs(
+    a,
+    "standard",
+    { entry, issues, ...(state.brandRegistry ? { brandRegistry: true } : {}) },
+    state.visitors,
+  );
   // Unreachable for entries that passed analyzeProjectionEntry; stay fail-closed.
   if (rendered !== undefined) return rendered;
   return addChecker(state, [`return __issue(path, "unsupported", __kind(v));`]);
@@ -343,6 +406,30 @@ function buildUnsupportedEntry(
   };
 }
 
+const STANDARD_SCHEMA_TYPES = [
+  "export type StandardPathSegment = { readonly key: PropertyKey };",
+  "",
+  "export type StandardIssue = {",
+  "  readonly message: string;",
+  "  readonly path?: ReadonlyArray<PropertyKey | StandardPathSegment> | undefined;",
+  "};",
+  "",
+  "export type StandardResult<Output = unknown> =",
+  "  | { readonly value: Output }",
+  "  | { readonly issues: ReadonlyArray<StandardIssue> };",
+  "",
+  "export interface StandardSchemaV1<Input = unknown, Output = Input> {",
+  '  readonly "~standard": {',
+  "    readonly version: 1;",
+  "    readonly vendor: string;",
+  "    readonly validate: (",
+  "      value: unknown,",
+  "    ) => StandardResult<Output> | Promise<StandardResult<Output>>;",
+  "    readonly types?: { readonly input: Input; readonly output: Output } | undefined;",
+  "  };",
+  "}",
+].join("\n");
+
 const PREAMBLE = [
   "function __kind(v) {",
   '  if (v === null) return "null";',
@@ -359,18 +446,23 @@ export function projectStandard(
   options: StandardOptions = {},
 ): StandardProjection {
   const includeReturn = options.includeReturn !== false;
+  const brandRegistry =
+    options.brandRegistry === undefined
+      ? undefined
+      : nonEmptyRegistrySpecifier(options.brandRegistry);
+  const supportOptions = brandRegistry === undefined ? {} : { brandRegistry: true };
   const diagnostics: StandardDiagnostic[] = [];
   const usedIdents = new Set<string>();
   const entryCode: string[][] = [];
   const reports: StandardEntryReport[] = [];
-  const state = makeRenderState();
+  const state = makeRenderState(brandRegistry !== undefined);
 
   for (const entry of entries) {
     const name = typeof entry.name === "string" ? entry.name : "<unnamed>";
     const ident = allocateProjectionIdent(name, usedIdents);
     const before = diagnostics.length;
     const issues: ProjectionSupportIssue[] = [];
-    const ok = analyzeProjectionEntry(entry, includeReturn, issues);
+    const ok = analyzeProjectionEntry(entry, includeReturn, issues, supportOptions);
     for (const issue of issues) {
       diagnostics.push({
         code: issue.code === "invalid-entry" ? "standard-invalid-entry" : "standard-unsupported",
@@ -394,10 +486,28 @@ export function projectStandard(
       header.push(`// - [${d.code}] ${d.entry} ${d.path}: ${d.message.replace(/\s+/g, " ")}`);
     }
   }
-  const parts: string[] = [header.join("\n"), PREAMBLE];
+  const headerText = header.join("\n");
+  const parts: string[] = [headerText];
+  if (state.needsRegistryBrand) parts.push(projectionBrandRegistryImport(brandRegistry!));
+  parts.push(PREAMBLE);
+  if (state.needsBrandHelper) parts.push(PROJECTION_BRAND_HELPER);
+  if (state.needsRegistryBrand) parts.push(PROJECTION_REGISTRY_BRAND_HELPER);
   if (state.fns.length > 0) parts.push(state.fns.join("\n"));
   for (const lines of entryCode) parts.push(lines.join("\n"));
   const code = parts.join("\n\n") + "\n";
 
-  return { code, diagnostics, entries: reports };
+  const declParts: string[] = [
+    headerText,
+    STANDARD_SCHEMA_TYPES,
+  ];
+  for (const report of reports) {
+    const declLines = [`export declare const ${report.args}: StandardSchemaV1;`];
+    if (report.return !== undefined) {
+      declLines.push(`export declare const ${report.return}: StandardSchemaV1;`);
+    }
+    declParts.push(declLines.join("\n"));
+  }
+  const declaration = declParts.join("\n\n") + "\n";
+
+  return { code, declaration, diagnostics, entries: reports };
 }

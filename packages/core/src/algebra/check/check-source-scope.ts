@@ -116,12 +116,16 @@ export function makeCheckSourceScope(
       };
       callOpts = {
         ...opts,
-        loadModule: guardLoadModule(cachedLoad, (failure) => {
-          const key = `${failure.path}\0${failure.code}`;
-          if (loadFailureKeys.has(key)) return;
-          loadFailureKeys.add(key);
-          loadReadFailures.push(failure);
-        }),
+        loadModule: guardLoadModule(
+          cachedLoad,
+          (failure) => {
+            const key = `${failure.path}\0${failure.code}`;
+            if (loadFailureKeys.has(key)) return;
+            loadFailureKeys.add(key);
+            loadReadFailures.push(failure);
+          },
+          raw,
+        ),
       };
       // 推测性读：**仅**指纹用（ambient 侧车探测）。不经降级闸 ⇒ 读失败不记
       // 入分析错误；失败仍让指纹标 readError ⇒ 键不可信、禁 memo（错误轮与
@@ -215,8 +219,11 @@ export function makeCheckSourceScope(
 
     const issues: CheckIssue[] = [];
     const signatures: NudoSig[] = [];
-    // 单次 parse：语义索引 / generalize / analyzeFn / scan 共用
-    const file = parse(source);
+    // 单次 parse：语义索引 / generalize / analyzeFn / scan 共用。
+    // Callers that already parsed with the same parse policy (CLI check's
+    // injection assembly) pass `parsedFile` to avoid a second Babel parse;
+    // standalone callers keep the original no-filename parse semantics.
+    const file = opts.parsedFile ?? parse(source);
     // ADR 0001 阶段 3：索引是唯一入口面（登记序 = 签名序）。下游
     // （scanLiteralCalls / scanCaseInconsistency）的形参是可变数组类型 ⇒
     // 传副本，索引缓存里的那张表不外流。导出事实与类入口名在执法循环处
@@ -280,6 +287,21 @@ export function makeCheckSourceScope(
           ...takeRefineDiagsSince(refineSince),
           ...takeContractDiagsSince(contractSince),
         ]);
+        if (
+          opts.emitContractEntryOnly &&
+          diagIssues.some((i) => i.code === DIAG.contractLoad)
+        ) {
+          // Bad/unloadable sidecar: a contract root exists on disk, so the
+          // "no contract root" entry-only info must not accompany the error.
+          for (let i = report.issues.length - 1; i >= 0; i--) {
+            if (report.issues[i]?.code === DIAG.contractEntryOnly) report.issues.splice(i, 1);
+          }
+          const errors = report.issues.filter((i) => i.severity === "error").length;
+          const warnings = report.issues.filter((i) => i.severity === "warning").length;
+          const infos = report.issues.filter((i) => i.severity === "info").length;
+          report.ok = errors === 0;
+          report.summary = { ...report.summary, errors, warnings, infos };
+        }
         // Bug 499：依赖不可读（EACCES/EIO/…）——降级为一条明确诊断，不再
         // 让异常炸穿整轮 check。诊断码沿用既有的 nudo:module-missing（依赖
         // 「不可用」），但消息写明**读失败**的事实与 errno（不得谎报

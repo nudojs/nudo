@@ -15,7 +15,9 @@ import {
 } from "../directive-scan.ts";
 import { hashSource } from "./hash-source.ts";
 import { stableAnalyzeKeySource } from "./stable-source-key.ts";
-import { parseSource } from "../parse-source.ts";
+import { filenameParseVariant, parseSource } from "../parse-source.ts";
+import { getSourceRecord } from "./source-record.ts";
+import { BoundedLruMap } from "./lru-map.ts";
 import { normPath, resolveDepPath, resolveSidecarBase, sidecarPathOf, stablePathKey, stablePathKeyGraph } from "../contract/sidecar-path.ts";
 
 // 单一定义在 sidecar-path.ts（leaf）；此处 re-export 维持公共导出面稳定
@@ -54,22 +56,26 @@ export type LoadDepsFingerprint = {
 };
 
 /**
- * ABS-18：watch **轮内**的依赖指纹 memo（默认关闭）。
+ * 轮内依赖指纹 memo（默认不开；service `analyzeFile` 与 CLI watch 显式开启）。
  *
- * watch 的增量/全量轮是「顺序分析、轮内不写盘」（`--fix` 与 `--watch` 互斥），
- * 同一轮里 `analyzeFile` 与注入复用键会对同一个入口各算一次依赖指纹——每次都是
- * 一次磁盘 BFS（实测 14–25ms/文件）。开一个轮内 memo 把同一 (入口, loader,
- * 稳定源码) 的指纹只算一次，轮末丢弃。
+ * 同一分析窗口里 `analysisFileCacheKey` / `computeFnDepSegment` / 调用点扫描会对
+ * 同一个入口各算一次依赖指纹——每次都是一次完整 BFS。开启后把同一
+ * (入口, loader, 稳定源码) 的指纹只算一次，窗口结束丢弃。
  *
  * 纪律：
- * - **默认不开启**（`undefined`）⇒ 一次性 CLI / LSP / 所有既有调用方逐字节不变；
- * - 只有宿主显式 `beginDepFingerprintEpoch()` / `endDepFingerprintEpoch()` 期间生效；
- *   轮内写盘（如将来出现）必须由宿主先 end 再 begin；
+ * - 未调用 `beginDepFingerprintEpoch()` 的调用方每次现算；
+ * - `begin/end` 可按栈嵌套：`analyzeFile` 开内层窗口时保留 CLI watch 外层 memo；
+ * - 窗口内写盘（如将来出现）必须由宿主先 end 再 begin；
  * - 只缓存 `opts === undefined` 的调用：带 `ambientAllowed` / `ambientLoadModule`
  *   的指纹由闭包语义决定（checkSource 的推测性 sidecar 探测），不能按文件身份共享；
  * - 返回对象按**只读**使用（`contents` / `paths` 数组不得原地修改）。
  */
 let depFpEpoch: Map<string, LoadDepsFingerprint> | null = null;
+/** 哨兵：Map.get 无法区分 miss 与已缓存的 undefined（文件缺失探测很常见）。 */
+const EPOCH_UNDEFINED = Symbol("nudo.depFingerprintEpoch.undefined");
+let depFpEpochMemo: Map<unknown, unknown> | null = null;
+const depFpEpochStack: Array<Map<string, LoadDepsFingerprint> | null> = [];
+const depFpEpochMemoStack: Array<Map<unknown, unknown> | null> = [];
 const depFpLoaderIds = new WeakMap<object, number>();
 let depFpLoaderSeq = 0;
 
@@ -82,14 +88,58 @@ function depFpLoaderId(fn: (spec: string, fromFile: string) => string | undefine
   return id;
 }
 
-/** 开启轮内依赖指纹 memo（watch 宿主在每轮开始前调用）。 */
+/** 开启轮内依赖指纹 memo；嵌套调用复用当前 epoch（同一无写入窗口共享结果）。 */
 export function beginDepFingerprintEpoch(): void {
-  depFpEpoch = new Map();
+  depFpEpochStack.push(depFpEpoch);
+  depFpEpochMemoStack.push(depFpEpochMemo);
+  if (depFpEpoch === null) {
+    depFpEpoch = new Map();
+    depFpEpochMemo = new Map();
+  }
 }
 
-/** 关闭并丢弃轮内 memo（watch 宿主在每轮结束后调用；异常路径也必须调）。 */
+/** 关闭当前 epoch 并恢复外层（最外层 end 丢弃 memo）。 */
 export function endDepFingerprintEpoch(): void {
-  depFpEpoch = null;
+  depFpEpoch = depFpEpochStack.length > 0 ? depFpEpochStack.pop() ?? null : null;
+  depFpEpochMemo =
+    depFpEpochMemoStack.length > 0 ? depFpEpochMemoStack.pop() ?? null : null;
+}
+
+/**
+ * Read-only memo for path/stat/config/package-resolution facts validated inside
+ * the current dependency-fingerprint epoch. Without an active epoch the compute
+ * runs every time (correctness for mutable test/LSP/watch callers). Callers must
+ * only cache facts derived from sources that are not written during the epoch.
+ */
+export function memoizeDepFingerprintEpoch<T>(
+  key: string | object,
+  compute: () => T,
+): T {
+  const memo = depFpEpochMemo;
+  if (memo === null) return compute();
+  const hit = memo.get(key);
+  if (hit !== undefined) {
+    return (hit === EPOCH_UNDEFINED ? undefined : hit) as T;
+  }
+  const value = compute();
+  memo.set(key, value === undefined ? EPOCH_UNDEFINED : value);
+  return value;
+}
+
+/** True inside a read-only dependency-fingerprint batch epoch. */
+export function hasDepFingerprintEpoch(): boolean {
+  return depFpEpochMemo !== null;
+}
+
+/** Read a value cached in the current read-only epoch without computing it. */
+export function peekDepFingerprintEpoch<T>(
+  key: string | object,
+): { hit: true; value: T } | { hit: false } {
+  const memo = depFpEpochMemo;
+  if (memo === null) return { hit: false };
+  const hit = memo.get(key);
+  if (hit === undefined) return { hit: false };
+  return { hit: true, value: (hit === EPOCH_UNDEFINED ? undefined : hit) as T };
 }
 
 /** 防病态图；seen 已防环，此上限只限制遍历量 */
@@ -261,44 +311,115 @@ function mayHaveModuleSpec(source: string): boolean {
 }
 
 /**
+ * Cheap gate before the AST fallback: only sources containing spec forms the
+ * three regexes cannot cover need a Babel parse (template literals, side-effect
+ * imports, require.resolve, non-literal require/import, or a `from` token not
+ * directly followed by a string literal). Standard `from "x"` / `require("x")`
+ * / `import("x")` source is fully covered by the regex union above.
+ */
+const AST_SPEC_IMPORT_RE = /\bimport\b/g;
+const AST_SPEC_REQUIRE_RE = /\brequire\b/g;
+const AST_SPEC_FROM_RE = /\bfrom\b/g;
+const AST_SPEC_REQUIRE_RESOLVE_RE = /\brequire\s*\.\s*resolve\b/;
+const AST_SPEC_DYNAMIC_IMPORT_LITERAL_RE = /^\s*\(\s*["']/;
+const AST_SPEC_STATIC_FROM_RE = /\bfrom\s*["']/;
+
+function astSpecsNeeded(source: string): boolean {
+  if (!mayHaveModuleSpec(source)) return false;
+  if (AST_SPEC_REQUIRE_RESOLVE_RE.test(source)) return true;
+  AST_SPEC_IMPORT_RE.lastIndex = 0;
+  for (let m = AST_SPEC_IMPORT_RE.exec(source); m !== null; m = AST_SPEC_IMPORT_RE.exec(source)) {
+    const rest = source.slice(m.index + 6);
+    if (/^\s*\(/.test(rest)) {
+      // Dynamic import: only directly quoted literals are covered by the
+      // regex union; template/expression forms still need the AST fallback.
+      if (!AST_SPEC_DYNAMIC_IMPORT_LITERAL_RE.test(rest)) return true;
+      continue;
+    }
+    if (/^\s*["']/.test(rest)) return true;
+    // Static import/export-from forms must carry a directly quoted `from`
+    // specifier; anything else (comments, malformed tokens, import.meta) is
+    // handled conservatively by the AST fallback.
+    if (/^\s*\./.test(rest)) continue;
+    const stmtEnd = rest.search(/[;\n]/);
+    const head = stmtEnd >= 0 ? rest.slice(0, stmtEnd) : rest;
+    if (!AST_SPEC_STATIC_FROM_RE.test(head)) return true;
+  }
+  AST_SPEC_REQUIRE_RE.lastIndex = 0;
+  for (let m = AST_SPEC_REQUIRE_RE.exec(source); m !== null; m = AST_SPEC_REQUIRE_RE.exec(source)) {
+    const rest = source.slice(m.index + 7);
+    if (!/^\s*\(\s*["']/.test(rest)) return true;
+  }
+  AST_SPEC_FROM_RE.lastIndex = 0;
+  for (let m = AST_SPEC_FROM_RE.exec(source); m !== null; m = AST_SPEC_FROM_RE.exec(source)) {
+    const rest = source.slice(m.index + 4);
+    if (!/^\s*["']/.test(rest)) return true;
+  }
+  return false;
+}
+
+/**
  * All string module specs that analysis may resolve through loadModule.
  *
  * 正则**过近似**（可能命中注释里的假 import）**且**在两类形态上**欠近似**
  * （仅副作用 import / 模板字符串 require）⇒ 正则集**并**AST 集（Bug 452）：
  * 并集只可能比现状**多**（more misses），不会比现状**少**（never a stale hit）。
  */
-export function extractAllLoadSpecs(source: string, filename?: string): string[] {
+const EXTRACT_SPECS_FACT_PREFIX = "key:extractAllLoadSpecs:v1:";
+
+const SPEC_FROM_RE = /\bfrom\s*['"]([^'"]+)['"]/g;
+const SPEC_REQUIRE_RE = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+const SPEC_DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+
+function computeExtractAllLoadSpecs(source: string, filename?: string): string[] {
   const specs = new Set<string>();
-  for (const imp of extractNudoImports(source, filename)) specs.add(imp.spec);
-  // @nudo:env 路径模板（/// @nudo:env ./custom.env.ts）与
-  // @nudo:mock-module "mod" from "./mock.js" 的 from 路径会改变分析结果。
-  // 命名 env（es/node/web）不是 loadModule 可解析文件，只收 path-like。
-  // D5=F1：env / mock-module 文法在 directive-scan 单源，此处只消费。
-  const isPathLikeSpec = (spec: string): boolean =>
-    spec.startsWith("./") ||
-    spec.startsWith("../") ||
-    spec.startsWith("/") ||
-    /\.(ts|js|mjs|cjs|tsx|jsx)$/.test(spec);
-  for (const name of extractFileEnvNames(source, filename)) {
-    if (isPathLikeSpec(name)) specs.add(name);
+  // Directive scanners parse comment/string masks and body ranges. Plain
+  // modules without any `@nudo:` marker cannot contribute directives; skip
+  // those scans and avoid source-fact churn on the common path.
+  if (/@nudo\s*:/.test(source)) {
+    for (const imp of extractNudoImports(source, filename)) specs.add(imp.spec);
+    // @nudo:env 路径模板（/// @nudo:env ./custom.env.ts）与
+    // @nudo:mock-module "mod" from "./mock.js" 的 from 路径会改变分析结果。
+    // 命名 env（es/node/web）不是 loadModule 可解析文件，只收 path-like。
+    // D5=F1：env / mock-module 文法在 directive-scan 单源，此处只消费。
+    const isPathLikeSpec = (spec: string): boolean =>
+      spec.startsWith("./") ||
+      spec.startsWith("../") ||
+      spec.startsWith("/") ||
+      /\.(ts|js|mjs|cjs|tsx|jsx)$/.test(spec);
+    for (const name of extractFileEnvNames(source, filename)) {
+      if (isPathLikeSpec(name)) specs.add(name);
+    }
+    for (const rec of extractMockModuleRecords(source, filename)) {
+      if (rec.fromPath) specs.add(rec.fromPath);
+    }
   }
-  for (const rec of extractMockModuleRecords(source, filename)) {
-    if (rec.fromPath) specs.add(rec.fromPath);
-  }
-  const patterns = [
-    /\bfrom\s*['"]([^'"]+)['"]/g,
-    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ];
-  for (const re of patterns) {
+  for (const re of [SPEC_FROM_RE, SPEC_REQUIRE_RE, SPEC_DYNAMIC_IMPORT_RE]) {
+    re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(source))) specs.add(m[1]!);
   }
   // Bug 452：AST 侧补齐正则漏掉的形态（仅副作用 import / 模板字符串 require）
-  if (mayHaveModuleSpec(source)) {
+  if (astSpecsNeeded(source)) {
     for (const spec of astLoadSpecs(source, filename)) specs.add(spec);
   }
   return [...specs];
+}
+
+export function extractAllLoadSpecs(source: string, filename?: string): string[] {
+  const record = getSourceRecord(source);
+  const key = `${EXTRACT_SPECS_FACT_PREFIX}${filenameParseVariant(filename)}`;
+  return record.getFact(
+    key,
+    (r) => computeExtractAllLoadSpecs(r.source, filename),
+    {
+      sizeBytes: (specs) => {
+        let bytes = 64;
+        for (const spec of specs) bytes += spec.length * 2 + 16;
+        return bytes;
+      },
+    },
+  );
 }
 
 /**
@@ -306,6 +427,7 @@ export function extractAllLoadSpecs(source: string, filename?: string): string[]
  * 多算的 dep 只带来额外 miss，绝不产生陈旧命中。LSP 隐式依赖登记共用。
  */
 export function sidecarSpecsOf(source: string): string[] {
+  if (!source.includes(".nudo.")) return [];
   return extractAllLoadSpecs(source).filter(
     (spec) =>
       (spec.startsWith(".") || spec.startsWith("/")) &&
@@ -313,8 +435,128 @@ export function sidecarSpecsOf(source: string): string[] {
   );
 }
 
+// ---------------------------------------------------------------------------
+// 项目级依赖图节点缓存（默认启用；仅注册为磁盘等价的 loader 参与）
+// ---------------------------------------------------------------------------
+//
+// 只缓存**磁盘可验证的文件事实**：解析后的真实路径 + stat(mtimeMs,size) +
+// 源码 + 分析稳定投影/哈希 + 依赖说明符边。不缓存指纹结果、不跨越 loader 语义：
+// - 只有显式注册为磁盘等价（`registerDiskLoadModule`）的 loader 才参与
+//   （service `defaultLoadModule` 注册；自定义 buffer loader 默认不注册 ⇒
+//   走逐次装载，fail-closed）。
+// - 每次使用缓存内容前必须重新 `resolve(spec, from)` 并比对 path/mtime/size；
+//   解析失败/抛错/不匹配/缺失 → 回退实际 loader 的既有路径（readerr/trunc/
+//   miss 语义逐字节不变）。
+// - 宿主 `evictAnalysisCachesForFiles` / `clearAnalysisSessionCaches` 必须同步
+//   调用 `evictDepGraphFiles` / `clearDepGraphCache`（同 size+同 mtime 编辑的
+//   已知残余缺口与 absModuleCache 同口径，由显式逐出兜底）。
+// - 内容/说明符边缓存均有界 LRU；截断结果仍由调用方 fail-open，本层不缓存
+//   最终指纹/诊断。
+
+export type DiskModuleResolve = {
+  path: string;
+  mtimeMs: number;
+  size: number;
+};
+
+export type DiskLoadModuleHooks = {
+  /** 与注册 loader 完全同口径的解析（无内容读取）：miss → undefined；真实读/stat 故障照抛。 */
+  resolve(spec: string, fromFile: string): DiskModuleResolve | undefined;
+};
+
+type RegisteredDiskHooks = {
+  id: number;
+  resolve: DiskLoadModuleHooks["resolve"];
+};
+
+type GraphContentEntry = {
+  path: string;
+  stablePath: string;
+  mtimeMs: number;
+  size: number;
+  source: string;
+  stable: string;
+  stableHash: string;
+};
+
+type GraphSpecsEntry = {
+  source: string;
+  filename: string | undefined;
+  specs: string[];
+};
+
+const diskHooksByLoader = new WeakMap<object, RegisteredDiskHooks>();
+let nextDiskHooksId = 1;
+
+/** 注册「磁盘等价 loader」的解析验证钩子（internal：service 默认 loader / 测试桩）。 */
+export function registerDiskLoadModule(loader: object, hooks: DiskLoadModuleHooks): void {
+  diskHooksByLoader.set(loader, {
+    id: nextDiskHooksId++,
+    resolve: hooks.resolve.bind(hooks),
+  });
+}
+
+/**
+ * 为与已注册 loader 内容严格等价的包装器共享同一图分区（如带计数的
+ * `defaultLoadModule` 包装器）；不改变 loader 契约，仅复用注册信息。
+ */
+export function registerDiskLoadModuleAlias(alias: object, base: object): void {
+  const h = diskHooksByLoader.get(base);
+  if (h !== undefined) diskHooksByLoader.set(alias, h);
+}
+
+const DEP_GRAPH_MAX_FILES = 512;
+const DEP_GRAPH_MAX_SPECS = 512;
+const depGraphFiles = new BoundedLruMap<GraphContentEntry>(DEP_GRAPH_MAX_FILES);
+const depGraphSpecs = new BoundedLruMap<GraphSpecsEntry>(DEP_GRAPH_MAX_SPECS);
+
+const depGraphStats = {
+  contentHits: 0,
+  contentMisses: 0,
+  contentStores: 0,
+  resolveMisses: 0,
+  resolveErrors: 0,
+  specHits: 0,
+  specMisses: 0,
+  evicted: 0,
+};
+
+export function getDepGraphStats(): typeof depGraphStats {
+  return { ...depGraphStats };
+}
+
+export function clearDepGraphCache(): void {
+  depGraphFiles.clear();
+  depGraphSpecs.clear();
+}
+
+/** 按变更文件定向逐出内容节点（路径统一 stablePathKey；specs 以内容源相等校验无需逐出）。 */
+export function evictDepGraphFiles(files: string[]): number {
+  if (files.length === 0) return 0;
+  const targets = new Set(files.map(stablePathKey));
+  let n = 0;
+  for (const [key, entry] of depGraphFiles.entries()) {
+    if (targets.has(entry.stablePath)) {
+      depGraphFiles.delete(key);
+      n++;
+    }
+  }
+  depGraphStats.evicted += n;
+  return n;
+}
+
+function diskHooksFor(loader: object | undefined): RegisteredDiskHooks | undefined {
+  return loader === undefined ? undefined : diskHooksByLoader.get(loader);
+}
+
 /** 单次装载尝试：miss（undefined）与读错误（throw）必须区分（#135）。 */
-type LoadAttempt = { src: string | undefined; err: boolean };
+type LoadAttempt = {
+  src: string | undefined;
+  err: boolean;
+  /** 图缓存命中时随内容携带的分析稳定投影/哈希（仅内部优化，不改变取值）。 */
+  stable?: string;
+  stableHash?: string;
+};
 
 /**
  * 指纹遍历对 load I/O 错误 fail-safe：读失败的内容当 miss（过近似，绝不
@@ -367,6 +609,80 @@ export function loadModuleDepsFingerprint(
    * 不翻转。返回的 content 也是 `contents` 的口径（磁盘缓存键同源）。
    */
   const stableContent = (src: string): string => stableAnalyzeKeySource(src);
+  // 依赖图节点缓存：只对注册为磁盘等价的 loader 生效；未注册/自定义 loader
+  // 走原 tryLoadDeps 路径。图命中仍需 resolve 复核。
+  const mainLoaderIdentity = (opts?.loaderIdentity ?? loadModule) as object;
+  const mainHooks = diskHooksFor(mainLoaderIdentity);
+  const ambientLoader = opts?.ambientLoadModule ?? loadModule;
+  const ambientHooks =
+    opts?.ambientLoadModule === undefined || opts?.ambientLoaderIdentity !== undefined
+      ? diskHooksFor(
+          (opts?.ambientLoadModule !== undefined
+            ? opts.ambientLoaderIdentity
+            : mainLoaderIdentity) as object | undefined,
+        )
+      : undefined;
+  /** 依赖说明符边：按源内容 + 文件名同源缓存；内容源引用相等校验防哈希碰撞。 */
+  const specsOf = (src: string, filename?: string): string[] => {
+    const key = `${hashSource(src)}\0${filename ?? ""}`;
+    const hit = depGraphSpecs.get(key);
+    if (hit !== undefined && hit.source === src && hit.filename === filename) {
+      depGraphStats.specHits++;
+      return hit.specs;
+    }
+    depGraphStats.specMisses++;
+    const specs = extractAllLoadSpecs(src, filename);
+    depGraphSpecs.set(key, { source: src, filename, specs });
+    return specs;
+  };
+  /** 图缓存装载：resolve 复核 path/mtime/size；miss/错误/未注册均回退实际 loader。 */
+  const graphAttempt = (
+    actualLoader: (spec: string, from: string) => string | undefined,
+    hooks: RegisteredDiskHooks | undefined,
+    spec: string,
+    from: string,
+  ): LoadAttempt => {
+    if (hooks === undefined) return tryLoadDeps(actualLoader, spec, from);
+    let resolved: DiskModuleResolve | undefined;
+    try {
+      resolved = hooks.resolve(spec, from);
+    } catch {
+      depGraphStats.resolveErrors++;
+      return tryLoadDeps(actualLoader, spec, from);
+    }
+    if (resolved === undefined) {
+      depGraphStats.resolveMisses++;
+      return { src: undefined, err: false };
+    }
+    const spath = stablePathKey(resolved.path);
+    const key = `${hooks.id}\0${spath}`;
+    const hit = depGraphFiles.get(key);
+    if (
+      hit !== undefined &&
+      hit.path === resolved.path &&
+      hit.mtimeMs === resolved.mtimeMs &&
+      hit.size === resolved.size
+    ) {
+      depGraphStats.contentHits++;
+      return { src: hit.source, err: false, stable: hit.stable, stableHash: hit.stableHash };
+    }
+    depGraphStats.contentMisses++;
+    const a = tryLoadDeps(actualLoader, spec, from);
+    if (a.err || a.src === undefined) return a;
+    const stable = stableContent(a.src);
+    const stableHash = hashSource(stable);
+    depGraphFiles.set(key, {
+      path: resolved.path,
+      stablePath: spath,
+      mtimeMs: resolved.mtimeMs,
+      size: resolved.size,
+      source: a.src,
+      stable,
+      stableHash,
+    });
+    depGraphStats.contentStores++;
+    return { src: a.src, err: false, stable, stableHash };
+  };
   // ABS-18：轮内 memo（见上方 epoch 说明）。
   const epoch = depFpEpoch;
   // loader 身份：包装器（per-call guard / cache）用调用方给的底层 loader 身份，
@@ -411,7 +727,7 @@ export function loadModuleDepsFingerprint(
   let readError = false;
   /** 统一装载口：任何 throw 都让本轮指纹不可信（readerr: 前缀，禁 memo） */
   const load = (spec: string, from: string): LoadAttempt => {
-    const a = tryLoadDeps(loadModule, spec, from);
+    const a = graphAttempt(loadModule, mainHooks, spec, from);
     if (a.err) readError = true;
     return a;
   };
@@ -421,20 +737,40 @@ export function loadModuleDepsFingerprint(
    * 但调用方可给它**未经降级闸**的 loader ⇒ 失败不升级成分析错误（Bug 1124）。
    */
   const ambientLoad = (spec: string, from: string): LoadAttempt => {
-    const fn = opts?.ambientLoadModule ?? loadModule;
-    const a = tryLoadDeps(fn, spec, from);
+    const a = graphAttempt(ambientLoader, ambientHooks, spec, from);
     if (a.err) readError = true;
     return a;
   };
   /** ambient 绑定资格（缺省 = 允许） */
   const ambientAllowed = opts?.ambientAllowed;
+  const pkgContractResolver = (
+    loadModule as unknown as {
+      packageContract?: {
+        fingerprintForSpec?: (spec: string, fromFile: string) => string | undefined;
+        contentsForSpec?: (
+          spec: string,
+          fromFile: string,
+        ) => Array<{ path: string; content: string }> | undefined;
+      };
+    }
+  ).packageContract;
+  const notePackageContractFp = (spec: string, from: string): void => {
+    if (!pkgContractResolver?.fingerprintForSpec) return;
+    if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) return;
+    try {
+      const fp = pkgContractResolver.fingerprintForSpec(spec, from);
+      if (fp !== undefined) parts.push(`pkgcontract:${spec}=${fp}`);
+    } catch {
+      parts.push(`pkgcontract:${spec}=error`);
+    }
+  };
   /**
    * 同源探测口（见下方 BFS 的 real）：只读内容，throw 当作「不是它」。走**推测性**
    * loader（调用方给了就用）——候选是「可能不是它」的读：读失败不得记成依赖
    * 不可读（依赖源码已在手，读不出来的候选不可能是它）。
    */
   const probe = (spec: string, from: string): string | undefined =>
-    tryLoadDeps(opts?.ambientLoadModule ?? loadModule, spec, from).src;
+    graphAttempt(ambientLoader, ambientHooks, spec, from).src;
   /**
    * 根自身也可能是说明符拼出的虚拟路径（跨文件被调方当 generalize 入口时，
    * `fromFile` 是 `lib.js`，源码在手）⇒ 与队列节点同一判据：与源码同源的 TS
@@ -451,9 +787,9 @@ export function loadModuleDepsFingerprint(
   const rootMatters =
     ambientAllowed === undefined ||
     ambientAllowed(rootSidecar) ||
-    extractAllLoadSpecs(source, fromFile).length > 0;
+    specsOf(source, fromFile).length > 0;
   const rootFile = rootMatters ? resolveSidecarBase(fromFile, source, probe) : fromFile;
-  for (const spec of extractAllLoadSpecs(source, rootFile)) queue.push({ spec, from: rootFile });
+  for (const spec of specsOf(source, rootFile)) queue.push({ spec, from: rootFile });
 
   const finish = (): LoadDepsFingerprint => {
     parts.sort();
@@ -506,8 +842,8 @@ export function loadModuleDepsFingerprint(
     }
     seen.add(sidecarPath);
     n++;
-    const stableSidecar = stableContent(sidecarSrc);
-    parts.push(`sidecar:${sidecarPath}=${hashSource(stableSidecar)}`);
+    const stableSidecar = root.stable ?? stableContent(sidecarSrc);
+    parts.push(`sidecar:${sidecarPath}=${root.stableHash ?? hashSource(stableSidecar)}`);
     paths.push(sidecarPath);
     contents.push({ path: sidecarPath, content: stableSidecar });
     const sidecarQueue: Array<{ spec: string; from: string }> = sidecarSpecsOf(
@@ -523,15 +859,20 @@ export function loadModuleDepsFingerprint(
       if (seen.has(path)) continue;
       seen.add(path);
       n++;
-      const src = ambientLoad(cur.spec, cur.from).src;
+      const sidecarAttempt = ambientLoad(cur.spec, cur.from);
+      const src = sidecarAttempt.src;
       // 同主 BFS 的 real：TS 侧车里 `./util.nudo.js` 形态的兄弟侧车可能由宿主
       // 改写回 `util.nudo.ts` 才命中。探测走 ambientLoad 的同一 loader。
       const real = src === undefined
         ? path
-        : resolveSidecarBase(path, src, (s, f) =>
-          tryLoadDeps(opts?.ambientLoadModule ?? loadModule, s, f).src);
-      const stableSrc = src === undefined ? undefined : stableContent(src);
-      parts.push(`sidecar:${real}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
+        : resolveSidecarBase(path, src, probe);
+      const stableSrc = src === undefined
+        ? undefined
+        : (sidecarAttempt.stable ?? stableContent(src));
+      const srcHash = stableSrc === undefined
+        ? undefined
+        : (sidecarAttempt.stableHash ?? hashSource(stableSrc));
+      parts.push(`sidecar:${real}=${srcHash === undefined ? "miss" : srcHash}`);
       paths.push(real);
       contents.push({ path: real, content: stableSrc ?? null });
       if (src === undefined) continue;
@@ -548,11 +889,13 @@ export function loadModuleDepsFingerprint(
       break;
     }
     const cur = queue.shift()!;
+    notePackageContractFp(cur.spec, cur.from);
     const path = resolveDepPath(cur.from, cur.spec);
     if (seen.has(path)) continue;
     seen.add(path);
     n++;
-    const src = load(cur.spec, cur.from).src;
+    const depAttempt = load(cur.spec, cur.from);
+    const src = depAttempt.src;
     // 依赖的真实文件（TS 工程的 `./lib.js` 由宿主改写回 `lib.ts` 才命中，说明符
     // 拼出的 path 是虚拟路径）：后续跳、侧车闭包与逐出索引都按它——与
     // contract.ts 的侧车基址同一判据，否则被调方旁边的 `lib.nudo.ts` 不进指纹，
@@ -562,12 +905,61 @@ export function loadModuleDepsFingerprint(
     // 候选读失败不升级成 readError（依赖源码已在手，读不出的候选不可能是它，
     // 分析面也不看它）。
     const real = src === undefined ? path : resolveSidecarBase(path, src, probe);
-    const stableSrc = src === undefined ? undefined : stableContent(src);
-    parts.push(`${real}=${stableSrc === undefined ? "miss" : hashSource(stableSrc)}`);
+    if (src === undefined) {
+      // Manifest-declared package contracts are the authority for bare imports;
+      // record their actual files (manifest + contract closure) as dependency
+      // content so cache keys/epoch memos stay valid and no bare miss disables
+      // disk caching for every consumer file.
+      let pkgFiles: Array<{ path: string; content: string }> | undefined;
+      if (
+        pkgContractResolver?.contentsForSpec &&
+        !cur.spec.startsWith(".") &&
+        !cur.spec.startsWith("/") &&
+        !cur.spec.startsWith("node:")
+      ) {
+        try {
+          pkgFiles = pkgContractResolver.contentsForSpec(cur.spec, cur.from);
+        } catch {
+          pkgFiles = undefined;
+        }
+      }
+      if (pkgFiles !== undefined && pkgFiles.length > 0) {
+        for (const file of pkgFiles) {
+          if (n >= MAX_LOAD_DEP_NODES) {
+            truncated = true;
+            break;
+          }
+          const pkgPath = stablePathKey(file.path);
+          if (seen.has(pkgPath)) continue;
+          seen.add(pkgPath);
+          n++;
+          const stable = memoizeDepFingerprintEpoch(
+            `pkgcontract-stable:${pkgPath}`,
+            () => stableContent(file.content),
+          );
+          const pkgHash = memoizeDepFingerprintEpoch(
+            `pkgcontract-hash:${pkgPath}`,
+            () => hashSource(stable),
+          );
+          parts.push(`${pkgPath}=${pkgHash}`);
+          paths.push(pkgPath);
+          contents.push({ path: pkgPath, content: stable });
+        }
+        if (n >= MAX_LOAD_DEP_NODES) truncated = true;
+        continue;
+      }
+    }
+    const stableSrc = src === undefined
+      ? undefined
+      : (depAttempt.stable ?? stableContent(src));
+    const srcHash = stableSrc === undefined
+      ? undefined
+      : (depAttempt.stableHash ?? hashSource(stableSrc));
+    parts.push(`${real}=${srcHash === undefined ? "miss" : srcHash}`);
     paths.push(real);
     contents.push({ path: real, content: stableSrc ?? null });
     if (src === undefined) continue;
-    for (const next of extractAllLoadSpecs(src, real)) {
+    for (const next of specsOf(src, real)) {
       const nextPath = resolveDepPath(real, next);
       if (!seen.has(nextPath)) queue.push({ spec: next, from: real });
     }

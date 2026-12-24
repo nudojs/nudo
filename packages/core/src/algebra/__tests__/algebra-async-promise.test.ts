@@ -1977,8 +1977,24 @@ describe("生成器对象的自有可枚举面为空", () => {
 
 
 
-  it.todo("原生 g[0] 恒 undefined —— 需解除族 01「数字下标读（历史口径）」结论");
-  it.todo("原生 \"0\" in g 恒 false —— 同上（数字下标槽仍在自有面）");
+  it("原生 g[0] 恒 undefined（数值下标属性不存在；负控制：解构仍消费 yield）", () => {
+    expect(
+      val(`export function f() { ${GEN} return gi[0]; }`),
+    ).toEqual({ ok: true, value: undefined });
+    expect(
+      val(`export function f() { ${GEN} const [a] = gi; return a; }`),
+    ).toEqual({ ok: true, value: 1 });
+  });
+  it("原生 \"0\" in g 恒 false（数字下标槽是内部存储，不是自有属性；负控制：\"next\" in g 仍 true）", () => {
+    expect(val(`export function f() { ${GEN} return "0" in gi; }`)).toEqual({
+      ok: true,
+      value: false,
+    });
+    expect(val(`export function f() { ${GEN} return "next" in gi; }`)).toEqual({
+      ok: true,
+      value: true,
+    });
+  });
 });
 
 describe("（S18）：投影面不发布 internal 槽", () => {

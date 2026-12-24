@@ -8,8 +8,9 @@
 import { parseSource as parse } from "../parse-source.ts";
 import { foldRequireSpecArg } from "../exec/transpile.ts";
 import { resolveDepPath } from "../key/load-deps-fp.ts";
+import { VISITOR_KEYS } from "./ast-keys.ts";
 import { guardLoadModule } from "../load-guard.ts";
-import { localNamedExports } from "./scan-named-exports.ts";
+import { hasLocalNamedExport } from "./scan-named-exports.ts";
 import { getFileFact, topLevelBindings } from "./file-facts.ts";
 
 // ---------------------------------------------------------------------------
@@ -233,11 +234,20 @@ function blockDeclNames(stmt: Record<string, unknown>, out: Set<string>): void {
 /**
  * 函数体里的 `var` 声明名（**函数作用域**：跨嵌套块可见，但不进嵌套函数）。
  */
+function collectVarNamesChild(val: unknown, out: Set<string>): void {
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) collectVarNames(val[i], out);
+  } else if (val && typeof val === "object") {
+    collectVarNames(val, out);
+  }
+}
+
 function collectVarNames(node: unknown, out: Set<string>): void {
   if (!node || typeof node !== "object") return;
   const obj = node as Record<string, unknown>;
-  if (isFunctionNode(obj.type as string | undefined)) return; // 嵌套函数有自己的作用域
-  if (obj.type === "VariableDeclaration") {
+  const type = obj.type as string | undefined;
+  if (isFunctionNode(type)) return; // 嵌套函数有自己的作用域
+  if (type === "VariableDeclaration") {
     const kind = obj.kind as string | undefined;
     if (kind === "var") {
       for (const d of (obj.declarations as Array<Record<string, unknown>> | undefined) ?? []) {
@@ -245,11 +255,20 @@ function collectVarNames(node: unknown, out: Set<string>): void {
       }
     }
   }
-  for (const key of Object.keys(obj)) {
+  const listed = type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      const key = listed[i]!;
+      if (key === "loc" || key === "start" || key === "end" || key === "leadingComments") continue;
+      collectVarNamesChild(obj[key], out);
+    }
+  }
+  for (const key in obj) {
     if (key === "loc" || key === "start" || key === "end" || key === "leadingComments") continue;
-    const val = obj[key];
-    if (Array.isArray(val)) val.forEach((x) => collectVarNames(x, out));
-    else if (val && typeof val === "object") collectVarNames(val, out);
+    if (listed?.includes(key) === true) continue;
+    collectVarNamesChild(obj[key], out);
   }
 }
 
@@ -800,6 +819,8 @@ function classBindingOf(
   exportName: string,
   fromFile: string | undefined,
 ): ClassBinding | undefined {
+  // No `class` keyword anywhere ⇒ no local class declaration to bind/export.
+  if (!source.includes("class")) return undefined;
   let file: ReturnType<typeof parse>;
   try {
     file = parse(source);
@@ -979,6 +1000,28 @@ function dynamicImportSpec(node: Record<string, unknown>): string | undefined {
  * `sub/b.js` → `./c.js` 的目标是 `sub/c.js`，不是与 `a.js` 同目录的 `c.js`。
  */
 /** 沿 re-export 链解析 fn 的定义源（导出测试 / 侧车基址用） */
+type LoaderWithResolvePath = {
+  resolvePath?: (spec: string, fromFile: string) => string | undefined;
+};
+
+/** Host loader path resolver (capability on loadModule); falls back to virtual path rule. */
+function resolveExternalFile(
+  load: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  spec: string,
+  fromFile: string,
+): string {
+  const resolvePath = (load as unknown as LoaderWithResolvePath | undefined)?.resolvePath;
+  if (resolvePath) {
+    try {
+      const hit = resolvePath(spec, fromFile);
+      if (hit) return hit;
+    } catch {
+      /* fall through to pure virtual path */
+    }
+  }
+  return resolveDepPath(fromFile, spec);
+}
+
 export function resolveExportSource(
   modSrc: string,
   fnName: string,
@@ -986,6 +1029,8 @@ export function resolveExportSource(
   depth = 0,
   baseFromFile = "",
   modFromFile = "",
+  resolveFromPath: (spec: string, fromFile: string) => string = (spec, fromFile) =>
+    resolveDepPath(fromFile, spec),
 ): { source: string; fromFile: string } {
   const here = (): { source: string; fromFile: string } => ({
     source: modSrc,
@@ -1000,7 +1045,7 @@ export function resolveExportSource(
     // ⇒ 再导出链从不再往下跳 ⇒ 被再导出的函数的契约静默失效（假绿）。
     // ESM 规则：未导出的本地绑定对模块导出表没有任何影响（星号导出只排除
     // 本地**已导出**的名字）⇒ 判据改用导出名集合（localNamedExports）。
-    if (localNamedExports(modSrc).has(fnName)) return here();
+    if (hasLocalNamedExport(modSrc, fnName)) return here();
     file = parse(modSrc);
   } catch {
     // 解析失败 → fail-closed（不跟进再导出链），与旧判据同口径
@@ -1056,7 +1101,7 @@ export function resolveExportSource(
   const hopFrom = modFromFile || baseFromFile;
   const next = hopFrom ? loadSpecFrom(nextSpec, hopFrom) : undefined;
   if (!next) return here();
-  const nextFromFile = hopFrom ? resolveDepPath(hopFrom, nextSpec) : "";
+  const nextFromFile = hopFrom ? resolveFromPath(nextSpec, hopFrom) : "";
   return resolveExportSource(
     next,
     nextFnName,
@@ -1064,6 +1109,7 @@ export function resolveExportSource(
     depth + 1,
     baseFromFile,
     nextFromFile,
+    resolveFromPath,
   );
 }
 
@@ -1105,6 +1151,21 @@ const STMT_CONTAINER = new Set([
  * 作用域链（Bug 1106 / 1107）：进入**开作用域**的节点时把子作用域 id 前插到
  * 链首 ⇒ 回调能拿到「当前词法作用域链」（内层 → 外层，末尾是模块作用域）。
  */
+function walkStatementsChild(
+  val: unknown,
+  onStmt: (obj: Record<string, unknown> & { type?: string }, chain: ScopeChain) => void,
+  chain: ScopeChain,
+): void {
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      const x = val[i];
+      if (x && typeof x === "object") walkStatements(x, onStmt, chain);
+    }
+  } else if (val && typeof val === "object") {
+    walkStatements(val, onStmt, chain);
+  }
+}
+
 function walkStatements(
   n: unknown,
   onStmt: (obj: Record<string, unknown> & { type?: string }, chain: ScopeChain) => void,
@@ -1112,14 +1173,22 @@ function walkStatements(
 ): void {
   if (!n || typeof n !== "object") return;
   const obj = n as Record<string, unknown> & { type?: string };
-  if (typeof obj.type === "string") onStmt(obj, chain);
-  if (!STMT_CONTAINER.has(String(obj.type))) return;
+  const type = obj.type;
+  if (typeof type === "string") onStmt(obj, chain);
+  if (!STMT_CONTAINER.has(String(type))) return;
   const childChain = scopeChainChild(chain, obj);
-  for (const key of Object.keys(obj)) {
+  const listed = type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      walkStatementsChild(obj[listed[i]!], onStmt, childChain);
+    }
+  }
+  for (const key in obj) {
     if (key === "loc" || key === "start" || key === "end" || key === "leadingComments") continue;
-    const val = obj[key];
-    if (Array.isArray(val)) val.forEach((x) => walkStatements(x, onStmt, childChain));
-    else if (val && typeof val === "object") walkStatements(val, onStmt, childChain);
+    if (listed?.includes(key) === true) continue;
+    walkStatementsChild(obj[key], onStmt, childChain);
   }
 }
 
@@ -1218,15 +1287,41 @@ export function collectCallResolvers(
    * 按缺依赖处理；check 面另有 nudo:module-missing 诊断收口可见性）。
    */
   const loadGuarded = load ? guardLoadModule(load) : undefined;
+  type ExternalLoader = {
+    loadExternalModule?: (spec: string, fromFile: string) => string | undefined;
+  };
+  const externalLoad = (load as unknown as ExternalLoader | undefined)?.loadExternalModule;
   const loadSpecFrom = (spec: string, from: string): string | undefined => {
     if (!loadGuarded) return undefined;
     const key = from + "\0" + spec;
-    if (!modCache.has(key)) modCache.set(key, loadGuarded(spec, from));
+    if (!modCache.has(key)) {
+      let hit = loadGuarded(spec, from);
+      if (
+        hit === undefined &&
+        externalLoad &&
+        !spec.startsWith(".") &&
+        !spec.startsWith("/") &&
+        !spec.startsWith("node:")
+      ) {
+        try {
+          hit = externalLoad(spec, from);
+        } catch {
+          hit = undefined;
+        }
+      }
+      modCache.set(key, hit);
+    }
     return modCache.get(key);
   };
-  /** import spec → 被引模块的虚拟路径（contract 侧车解析基；无 fromFile 时不可得） */
-  const extFromFile = (spec: string): string | undefined =>
-    fromFile ? resolveDepPath(fromFile, spec) : undefined;
+  /** import spec → 被引模块路径（host loader resolvePath 优先；无 fromFile 时不可得） */
+  const extFromFileCache = new Map<string, string | undefined>();
+  const extFromFile = (spec: string): string | undefined => {
+    if (!fromFile) return undefined;
+    if (extFromFileCache.has(spec)) return extFromFileCache.get(spec);
+    const resolved = resolveExternalFile(load, spec, fromFile);
+    extFromFileCache.set(spec, resolved);
+    return resolved;
+  };
   /** 当前走查节点所属作用域的帧（`visit` 每轮更新；`bindExternal` 用它落外部绑定） */
   let currentFrame: ScopeFrame | undefined = moduleFrame;
   /**
@@ -1308,7 +1403,15 @@ export function collectCallResolvers(
     }
   };
   const bindExternal = (local: string, modSrc: string, fnName: string, spec: string): void => {
-    const r = resolveExportSource(modSrc, fnName, loadSpecFrom, 0, fromFile, extFromFile(spec) ?? "");
+    const r = resolveExportSource(
+      modSrc,
+      fnName,
+      loadSpecFrom,
+      0,
+      fromFile,
+      extFromFile(spec) ?? "",
+      (s, f) => resolveExternalFile(load, s, f),
+    );
     const ref: ExternalFnRef = {
       source: r.source,
       fnName,

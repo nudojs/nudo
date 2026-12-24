@@ -7,7 +7,9 @@ import {
   num,
   number,
   shape,
+  str,
   string,
+  undefAbs,
   union,
   array,
   type Abs,
@@ -135,6 +137,78 @@ describe("guard runtime — arrays, tuples, optional/nullish", () => {
     expect(mod.isFReturn([1, "a", 3])).toBe(false);
   });
 
+  it("supports tuple holes: sparse passes while explicit undefined, present values, and dense tuples fail", async () => {
+    const holesAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([manualEntry(holesAbs, holesAbs)]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadGuard(projection.code);
+    const isF = mod.isF as (...args: unknown[]) => boolean;
+    const isFReturn = mod.isFReturn as (value: unknown) => boolean;
+    const validateF = mod.validateF as (...args: unknown[]) => {
+      ok: boolean;
+      path?: string;
+      expected?: string;
+      actual?: string;
+    };
+    expect(isF([1, , 3])).toBe(true);
+    expect(isF([1, undefined, 3])).toBe(false);
+    expect(isF([1, 2, 3])).toBe(false);
+    expect(isF([1, , 3, 4])).toBe(false);
+    expect(isF([1, "x", 3])).toBe(false);
+    expect(validateF([1, undefined, 3])).toMatchObject({
+      ok: false,
+      path: "args[0][1]",
+      expected: "array hole",
+      actual: "undefined",
+    });
+    expect(validateF([1, 2, 3])).toMatchObject({
+      ok: false,
+      path: "args[0][1]",
+      expected: "array hole",
+      actual: "number",
+    });
+    expect(isFReturn([1, , 3])).toBe(true);
+    expect(isFReturn([1, undefined, 3])).toBe(false);
+    expect(isFReturn([1, 2, 3])).toBe(false);
+
+    const restAbs = abs(
+      { k: "tuple", elements: [num(), undefAbs(), num()], rest: num(), holes: [1] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const rest = projectGuard([manualEntry(restAbs, restAbs, "rest")]);
+    expect(rest.diagnostics).toEqual([]);
+    const restMod = await loadGuard(rest.code);
+    const isRest = restMod.isRest as (...args: unknown[]) => boolean;
+    expect(isRest([1, , 3])).toBe(true);
+    expect(isRest([1, , 3, 4, 5])).toBe(true);
+    expect(isRest([1, undefined, 3])).toBe(false);
+    expect(isRest([1, 2, 3])).toBe(false);
+    expect(isRest([1, , 3, "x"])).toBe(false);
+    expect(isRest([1, , 3, , 5])).toBe(false);
+
+    const denseAbs = abs(
+      { k: "tuple", elements: [num(), num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const dense = projectGuard([manualEntry(denseAbs, denseAbs, "dense")]);
+    expect(dense.diagnostics).toEqual([]);
+    const denseMod = await loadGuard(dense.code);
+    const isDense = denseMod.isDense as (...args: unknown[]) => boolean;
+    expect(isDense([1, 2])).toBe(true);
+    expect(isDense([1, undefined])).toBe(false);
+    expect(isDense([1, "x"])).toBe(false);
+  });
+
   it("admits omitted/undefined optional params and nullable return values, rejects required gaps", async () => {
     const optional = await projectionFor(
       `export function f(x) { return x; }`,
@@ -180,6 +254,32 @@ describe("guard runtime — arrays, tuples, optional/nullish", () => {
     expect(mod.isF()).toBe(true);
     expect(mod.isF(1, 2, 3)).toBe(true);
     expect(mod.isF(1, "x")).toBe(false);
+  });
+
+  it("validates restArgs signature entries as the collected argument array plus element domain", async () => {
+    const sem: EntrySemantics = {
+      name: "f",
+      signatureKind: "restArgs",
+      params: [
+        { name: "args", abs: abs({ k: "arr", element: num() }, undefined, undefined, "exact"), optional: false, rest: true, route: "degraded" },
+      ],
+      returnAbs: num(),
+      returnRoute: "degraded",
+    };
+    const projection = projectGuard([sem]);
+    expect(projection.diagnostics).toEqual([]);
+    expect(projection.entries[0]?.ok).toBe(true);
+    const mod = await loadGuard(projection.code);
+    const isF = mod.isF as (...args: unknown[]) => boolean;
+    const isFReturn = mod.isFReturn as (value: unknown) => boolean;
+    expect(isF()).toBe(true);
+    expect(isF(1, 2, 3)).toBe(true);
+    expect(isF(NaN)).toBe(true);
+    expect(isF("x")).toBe(false);
+    expect(isF(1, "x")).toBe(false);
+    expect(isF([1])).toBe(false);
+    expect(isFReturn(1)).toBe(true);
+    expect(isFReturn("1")).toBe(false);
   });
 });
 
@@ -256,5 +356,236 @@ describe("guard runtime — plain objects", () => {
     expect(nonEmptyMod.isNonEmptyClosed({ extra: true })).toBe(false);
     expect(nonEmptyMod.isNonEmptyClosed(null)).toBe(false);
     expect(nonEmptyMod.isNonEmptyClosed([])).toBe(false);
+  });
+});
+
+describe("guard runtime — standard runtime brands", () => {
+  const brandAbs = (name: string): Abs =>
+    abs(
+      { k: "brand", name, shape: abs({ k: "obj", slots: {} }, undefined, undefined, "exact") },
+      undefined,
+      undefined,
+      "exact",
+    );
+
+  const cases: ReadonlyArray<{ name: string; sample: () => unknown }> = [
+    { name: "Date", sample: () => new Date() },
+    { name: "RegExp", sample: () => /x/ },
+    { name: "Map", sample: () => new Map() },
+    { name: "Set", sample: () => new Set() },
+    { name: "WeakMap", sample: () => new WeakMap() },
+    { name: "WeakSet", sample: () => new WeakSet() },
+    { name: "ArrayBuffer", sample: () => new ArrayBuffer(8) },
+    { name: "SharedArrayBuffer", sample: () => new SharedArrayBuffer(8) },
+    { name: "DataView", sample: () => new DataView(new ArrayBuffer(8)) },
+    { name: "Int8Array", sample: () => new Int8Array(1) },
+    { name: "Uint8Array", sample: () => new Uint8Array(1) },
+    { name: "Uint8ClampedArray", sample: () => new Uint8ClampedArray(1) },
+    { name: "Int16Array", sample: () => new Int16Array(1) },
+    { name: "Uint16Array", sample: () => new Uint16Array(1) },
+    { name: "Int32Array", sample: () => new Int32Array(1) },
+    { name: "Uint32Array", sample: () => new Uint32Array(1) },
+    { name: "Float16Array", sample: () => new Float16Array(1) },
+    { name: "Float32Array", sample: () => new Float32Array(1) },
+    { name: "Float64Array", sample: () => new Float64Array(1) },
+    { name: "BigInt64Array", sample: () => new BigInt64Array(1) },
+    { name: "BigUint64Array", sample: () => new BigUint64Array(1) },
+    { name: "Error", sample: () => new Error("boom") },
+    { name: "EvalError", sample: () => new EvalError("boom") },
+    { name: "RangeError", sample: () => new RangeError("boom") },
+    { name: "ReferenceError", sample: () => new ReferenceError("boom") },
+    { name: "SyntaxError", sample: () => new SyntaxError("boom") },
+    { name: "TypeError", sample: () => new TypeError("boom") },
+    { name: "URIError", sample: () => new URIError("boom") },
+    { name: "AggregateError", sample: () => new AggregateError([], "boom") },
+    { name: "Promise", sample: () => Promise.resolve(1) },
+    { name: "URL", sample: () => new URL("https://example.com") },
+    { name: "URLSearchParams", sample: () => new URLSearchParams("a=1") },
+    { name: "TextEncoder", sample: () => new TextEncoder() },
+    { name: "TextDecoder", sample: () => new TextDecoder() },
+  ];
+
+  it("accepts real instances and rejects plain objects and wrong values for every supported brand", async () => {
+    const active = cases.filter(
+      (c) => typeof (globalThis as Record<string, unknown>)[c.name] === "function",
+    );
+    const entries = active.map((c) => manualEntry(brandAbs(c.name), brandAbs(c.name), c.name));
+    const projection = projectGuard(entries);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    for (const c of active) {
+      const ident = projection.entries.find((e) => e.name === c.name)!.ident;
+      const is = mod[`is${ident}`] as (v: unknown) => boolean;
+      const isReturn = mod[`is${ident}Return`] as (v: unknown) => boolean;
+      const sample = c.sample();
+      expect(is(sample), `${c.name} accepts instance`).toBe(true);
+      expect(isReturn(sample), `${c.name} return accepts instance`).toBe(true);
+      expect(is({}), `${c.name} rejects plain object`).toBe(false);
+      expect(isReturn({}), `${c.name} return rejects plain object`).toBe(false);
+      expect(is(null), `${c.name} rejects null`).toBe(false);
+      expect(is("x"), `${c.name} rejects wrong value`).toBe(false);
+    }
+  });
+
+  it("distinguishes sibling brands and supports the Error constructor chain", async () => {
+    const names: Array<[name: string, entryName: string]> = [
+      ["Map", "mapBrand"],
+      ["Set", "setBrand"],
+      ["Date", "dateBrand"],
+      ["RegExp", "regexpBrand"],
+      ["Error", "errorBrand"],
+      ["TypeError", "typeErrorBrand"],
+    ];
+    const projection = projectGuard(
+      names.map(([name, entryName]) => manualEntry(brandAbs(name), num(), entryName)),
+    );
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isMapBrand(new Map())).toBe(true);
+    expect(mod.isMapBrand(new Set())).toBe(false);
+    expect(mod.isMapBrand({})).toBe(false);
+    expect(mod.isSetBrand(new Set())).toBe(true);
+    expect(mod.isSetBrand(new Map())).toBe(false);
+    expect(mod.isDateBrand(new Date())).toBe(true);
+    expect(mod.isDateBrand({})).toBe(false);
+    expect(mod.isRegexpBrand(/x/)).toBe(true);
+    expect(mod.isRegexpBrand(new Date())).toBe(false);
+    expect(mod.isErrorBrand(new Error("x"))).toBe(true);
+    expect(mod.isErrorBrand(new TypeError("x"))).toBe(true);
+    expect(mod.isErrorBrand({ name: "Error", message: "x" })).toBe(false);
+    expect(mod.isTypeErrorBrand(new TypeError("x"))).toBe(true);
+    expect(mod.isTypeErrorBrand(new Error("x"))).toBe(false);
+    expect(mod.isTypeErrorBrand({ name: "TypeError", message: "x" })).toBe(false);
+  });
+});
+
+describe("guard runtime — index signatures, fn, eff", () => {
+  it("validates declared slots and every own enumerable index value, including nested values", async () => {
+    const indexObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: num() } },
+        index: { key: str(), value: num() },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedValue = abs(
+      { k: "obj", slots: { n: { value: num() } } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const nestedObj = abs(
+      {
+        k: "obj",
+        slots: { id: { value: nestedValue } },
+        index: { key: str(), value: nestedValue },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const fromWriteObj = abs(
+      {
+        k: "obj",
+        slots: {},
+        index: { key: str(), value: num(), fromWrite: true },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([
+      manualEntry(indexObj, num(), "map"),
+      manualEntry(nestedObj, num(), "nested"),
+      manualEntry(fromWriteObj, num(), "fromWrite"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isMap({ id: 1 })).toBe(true);
+    expect(mod.isMap({ id: 1, a: 2 })).toBe(true);
+    expect(mod.isMap({ id: 1, a: "x" })).toBe(false);
+    expect(mod.isMap({ id: "x" })).toBe(false);
+    expect(mod.isMap({ a: 1 })).toBe(false);
+    expect(mod.isMap(null)).toBe(false);
+    expect(mod.isMap([1])).toBe(false);
+    const failed = (mod.validateMap as (v: unknown) => { ok: boolean; path?: string })({
+      id: 1,
+      a: "x",
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.path).toBe("args[0].a");
+
+    expect(mod.isNested({ id: { n: 0 }, a: { n: 1 }, b: { n: 2 } })).toBe(true);
+    expect(mod.isNested({ id: { n: 0 }, a: { n: "x" } })).toBe(false);
+    expect(mod.isNested({ id: { n: 0 }, a: {} })).toBe(false);
+
+    expect(mod.isFromWrite({ a: 1 })).toBe(true);
+    expect(mod.isFromWrite({ a: "x" })).toBe(false);
+  });
+
+  it("validates fn shapes as callable containers only (including ctor/slots)", async () => {
+    const unknownAbs = abs({ k: "unknown" }, undefined, undefined, "exact");
+    const fnAbs = abs(
+      {
+        k: "fn",
+        params: ["x"],
+        paramTypes: [unknownAbs],
+        returnType: unknownAbs,
+        ctor: true,
+        slots: { tag: { value: num() } },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([manualEntry(fnAbs, num(), "cb")]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isCb(() => 1)).toBe(true);
+    expect(mod.isCb(function named() {})).toBe(true);
+    expect(mod.isCb(class C {})).toBe(true);
+    expect(mod.isCb({})).toBe(false);
+    expect(mod.isCb(1)).toBe(false);
+    expect(mod.isCb(null)).toBe(false);
+  });
+
+  it("validates promise and generator effects as containers only", async () => {
+    const promiseAbs = abs(
+      { k: "eff", eff: "promise", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const generatorAbs = abs(
+      { k: "eff", eff: "generator", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const projection = projectGuard([
+      manualEntry(promiseAbs, num(), "promise"),
+      manualEntry(generatorAbs, num(), "gen"),
+    ]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isPromise(Promise.resolve(1))).toBe(true);
+    expect(mod.isPromise(Promise.resolve("inner-not-validated"))).toBe(true);
+    expect(mod.isPromise({ then() {} })).toBe(false);
+    expect(mod.isPromise(1)).toBe(false);
+
+    const gen = (function* () {
+      yield "x";
+    })();
+    const asyncGen = (async function* () {
+      yield 1;
+    })();
+    expect(mod.isGen(gen)).toBe(true);
+    expect(mod.isGen(asyncGen)).toBe(true);
+    expect(mod.isGen(function* () {})).toBe(false);
+    expect(mod.isGen({})).toBe(false);
+    expect(mod.isGen({ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} })).toBe(false);
   });
 });

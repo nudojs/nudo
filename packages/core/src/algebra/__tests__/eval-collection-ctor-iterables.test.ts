@@ -247,6 +247,30 @@ describe("声明式迭代协议面的元素域", () => {
     ).toBe("string");
   });
 
+  it("纯 `Iterator<T>` / `AsyncIterator<T>` 不保证 `[Symbol.iterator]`：spread 保留元素域但记 may TypeError", () => {
+    for (const typeText of ["Iterator<number>", "AsyncIterator<number>", "AsyncIterableIterator<number>"]) {
+      const r = evalSrc(`export function f(xs) { return [...xs]; }`, "f", [declared(typeText)]);
+      expect(r.value, typeText).toBe("number[]");
+      expect(r.effects, typeText).toContain("TypeError");
+    }
+    for (const typeText of ["Iterable<number>", "IterableIterator<number>"]) {
+      const r = evalSrc(`export function f(xs) { return [...xs]; }`, "f", [declared(typeText)]);
+      expect(r.value, typeText).toBe("number[]");
+      expect(r.effects, typeText).not.toContain("TypeError");
+    }
+  });
+
+  it("Array.from(Iterable<T>) 元素域取声明实参，不是 `unknown | T`", () => {
+    const xs = declared("Iterable<number>");
+    expect(shapeOf(call(`export function f(xs) { return Array.from(xs); }`, "f", [xs]))).toBe(
+      "number[]",
+    );
+    const strs = declared("Iterable<string>");
+    expect(
+      shapeOf(call(`export function f(xs) { return Array.from(xs, (s) => s.length); }`, "f", [strs])),
+    ).toBe("number[]");
+  });
+
   it("`for await` 同源：`AsyncIterable<number>` 的元素域是 number（返回位与 spread）", () => {
     const xs = declared("AsyncIterable<number>");
     expect(

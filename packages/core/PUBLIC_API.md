@@ -70,10 +70,10 @@ changing the signature of any row below is **major**.
 | `MockHelper`, `stub`, `spy`, `mock` | value/type | test mock helpers | **public** |
 | `stripTypes` | value | AST TS-stripping helper | **public** |
 | `StripOptions` | type | `stripTypes` options: diagnostic report flags, relative-specifier / type-only re-export hooks, `exportAssignment`, merged-enum flags | **public** |
-| `ConstraintBuilder`, `number`, `string`, `boolean`, `litC()` (sidecar key `lit()`), `andC()` (sidecar key `and()`), `shape()`, `union()`, `bind()`/`ref()`/`rel()` (contract-internal binders — ABS-01), … | value/type | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11) | **public** |
-| `NudoConstraint`, `instantiateConstraint`, `checkArg`, `checkCall`, `BinderTable`, `collectBinders`, `collectUnboundRefs`, `resolveRefChain` | value/type | contract checking (binder scope = one constraint tree; unbound refs fail closed) | **public** |
+| `ConstraintBuilder`, `number`, `string`, `boolean`, `litC()` (sidecar key `lit()`), `andC()` (sidecar key `and()`), `shape()`, `union()`, `overloads()`, `tuple()`, `brand()`, `eff()`, `record()`, `keySet()`, `indexed()`, `mapped()`, `template()`, `when()`, `klass()`, `bind()`/`ref()`/`rel()` (contract-internal binders — ABS-01), … | value/type | `@nudo:contract` builder grammar (structural conjunction: shape∧shape / array∧array / union∧union / fn∧fn — ABS-11; P1 shapes: tuple / brand / eff / record index / readonly field; function optional/rest and overload sets; structural macros expanding to ordinary IR; `TEMPLATE_EXPANSION_CAP = 256`; `klass(name, instance, ctor?, statics?, { extends: Base })` is an export-root class contract: lowers to a class-value brand plus the approved `ctorSig` Abs facet (constructor params; constructed instance = `brand(name, instance)`); instance methods may use implicit `ref("This")`, static `ref("This")` is rejected; single inheritance via `{ extends: Base }` (P2.14) merges base instance/static members at load with `leqAbs` override validation, inherits the base constructor when `ctor` is omitted, and makes dts emit `declare class D extends B`; mixins/multiple inheritance are rejected; class instances/methods also remain expressible via `brand` + `shape` + `fn` + `bind`/`ref`) | **public** |
+| `NudoConstraint`, `NudoKlassConstraint`, `klassEffectiveInstanceConstraint`, `klassEffectiveInstanceFields`, `klassEffectiveStatics`, `klassInstanceBrandConstraint`, `klassMemberConstraintOf`, `klassThisBinders`, `instantiateConstraint`, `checkArg`, `checkCall`, `BinderTable`, `collectBinders`, `collectUnboundRefs`, `resolveRefChain` | value/type | contract checking + class-contract helpers (binder scope = one constraint tree; unbound refs fail closed) | **public** |
 | `buildUnknownExplanations`, `formatUnknownExplanations`, `AnalysisExplanation`, `UnknownReason` | value/type | unknown / any origin explanation (observation-only side channel — ABS-02) | **public** |
-| `contractTierOf`, `effectiveContract`, `EffectiveContract`, `ContractTierInfo` | value/type | contract tiers | **public** |
+| `contractTierOf`, `effectiveContract`, `EffectiveContract`, `EffectiveContractOpts`, `ContractTierInfo`, `PackageContractLookup`, `PackageContractResolver` | value/type | contract tiers + host package-contract resolver capability (`loadModule.packageContract`; P2 dependency `*.nudo.js` bindings, positional params); `RefineResolveOpts.allowNodeModulesImports` is the explicit trusted-package option (default false) | **public** |
 | `refineAbsForRelTrue`, `extractRefinesFromSource` | value | refinement gate | **public** |
 | `listFnDirectiveScopes`, `findFnDirectiveScope`, `fnDirectiveCommentLines`, `FnDirectiveScope` | value/type | G2 directive scope binding (nearest AST Function, incl. nested / class method) | **public** |
 | `extractFileEnvNames`, `extractMockModuleRecords`, `extractNudoImportRecords`, `scanCaseTags`, `scanContractSegments`, `scanThrowsDecl`, `scanBudgetDecl`, `parseEnvPayload`, `parseMockModulePayload`, `parseNudoImportPayload`, `CaseTag`, `MockModuleRecord`, `NudoImportRecord` | value/type | single-source `@nudo:` directive grammar (see `docs/design/directive-scope.md`) | **public** |
@@ -89,6 +89,7 @@ changing the signature of any row below is **major**.
 | `foldStaticStringExpr`, `foldRequireSpecArg` | static folding helpers | **public** |
 | `$add`…`$pow`, `$eq`…`$ge`, `$neg`/`$not`/`$typeof`, `$join` | operator runtime | **public** |
 | `$fork`, `$for`, `$whileSeq`, `$switch`, `$nullishTest` | control-flow lowering | **public** |
+| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub` | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | **public (experimental)** |
 | `$arr`, `$idx`, `$idxSet`, `$len`, `$arrMutContainer`, `$copy`, `fillTuple`, `$arrWithHoles`, `$arguments`, `isArrMutator` | array runtime | **public** |
 | `$obj`, `$get`, `$set`, `$del`, `$spread`, `$objRest`, `$arrRest`, `$concat`, `$elems`, `$tpl` | object / member runtime | **public** |
 | `$fnVal`, `$rawThis`, `$lit`, `asAbsVal`, `$classExpr`, `$instanceof`, `$in` | value / class runtime | **public** |
@@ -100,7 +101,15 @@ changing the signature of any row below is **major**.
 
 `./exec` is a **published, frozen surface**: its export names are pinned in
 `public-api.snapshot.json` (§5) and generated code imports the `$op` runtime
-from it by name. It does **not** re-export may-throw / member-diag collectors;
+from it by name. **Single experimental exception:** the five Phase 4
+cell-prototype helpers in the `$cell*` row above (`cellPrototype` /
+`NUDO_CELL_PROTOTYPE=1`, default off) are pinned only so accidental additions
+or removals are visible; they carry **no stability promise**, default generated
+output never references them, and they may be renamed or removed with a
+changeset/snapshot update until a formal Phase 4 decision. Cross-face support
+and diagnostic conventions live in
+[`docs/design/projection-support-matrix.md`](../../docs/design/projection-support-matrix.md).
+It does **not** re-export may-throw / member-diag collectors;
 those live on `./internal`.
 
 ## 3. Internal — `@nudojs/core/internal`

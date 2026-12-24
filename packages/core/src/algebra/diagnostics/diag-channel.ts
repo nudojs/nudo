@@ -14,6 +14,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isSyncCollectorScopeActive } from "../collector-scope.ts";
 
 /** 诊断通道：一个具名 side-channel 的全部操作 */
 export type DiagChannel<T> = {
@@ -87,8 +88,10 @@ export type ScopedDiagChannel<T> = DiagChannel<T> & {
 
 export function createScopedDiagChannel<T>(cap: number): ScopedDiagChannel<T> {
   const als = new AsyncLocalStorage<DiagChannel<T>>();
+  const syncStack: DiagChannel<T>[] = [];
   const fallback = createDiagChannel<T>(cap);
-  const chan = (): DiagChannel<T> => als.getStore() ?? fallback;
+  const chan = (): DiagChannel<T> =>
+    syncStack[syncStack.length - 1] ?? als.getStore() ?? fallback;
   return {
     setCollector: (fn) => chan().setCollector(fn),
     getCollector: () => chan().getCollector(),
@@ -99,6 +102,14 @@ export function createScopedDiagChannel<T>(cap: number): ScopedDiagChannel<T> {
     runScoped: <R>(body: () => R) => {
       const fresh = createDiagChannel<T>(cap);
       fresh.setCollector(chan().getCollector());
+      if (isSyncCollectorScopeActive()) {
+        syncStack.push(fresh);
+        try {
+          return body();
+        } finally {
+          syncStack.pop();
+        }
+      }
       return als.run(fresh, body);
     },
   };

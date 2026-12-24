@@ -4,8 +4,11 @@
  * Migrate is an optional authoring/retirement tool (not an adoption
  * requirement): it mechanically erases TypeScript syntax using the public
  * `stripTypes` pass, rewrites relative specifiers, gates the emitted product as
- * strict JavaScript, and writes sibling/`--out` targets with marker + backup
- * safety. It performs no type inference, no type checking, and never deletes
+ * strict JavaScript (or JSX for `.jsx` targets), and writes sibling/`--out`
+ * targets with marker + backup safety. Toolchain-backed `.tsx` sources are
+ * emitted as `.jsx` with JSX preserved; existing `.jsx` inputs are skipped.
+ * Without a supported project toolchain, `.tsx`/`.jsx` are rejected. It
+ * performs no type inference, no type checking, and never deletes
  * `.ts`/`.d.ts` sources or edits `package.json`.
  */
 
@@ -109,7 +112,7 @@ export type MigrateReexportOutcome = {
 export type MigrateFilePlan = {
   /** Source path relative to the plan root (POSIX separators). */
   source: string;
-  /** Planned output path relative to the plan root; null for rejected non-TS sources. */
+  /** Planned output path relative to the plan root; null for rejected sources and skipped existing .jsx inputs. */
   target: string | null;
   action: MigrateAction;
   reason?: string;
@@ -148,11 +151,14 @@ export type MigratePlan = {
   files: MigrateFilePlan[];
   diagnostics: MigrateDiagnostic[];
   pathErrors: MigratePathError[];
+  /** Present when `--contracts` was requested (plan only). */
+  contracts?: MigrateContractWorkflow;
 };
 
 export type MigratePlanOptionsRecord = {
   allowConstEnum: boolean;
   outDir?: string;
+  contracts?: boolean;
 };
 
 export type MigrateApplyMode = "write" | "dry-run";
@@ -178,6 +184,7 @@ export type MigrateApplySummary = MigratePlanSummary & {
 };
 
 export type MigrateApplyOptionsRecord = MigratePlanOptionsRecord & {
+  contracts?: boolean;
   write: boolean;
   backup: boolean;
   force: boolean;
@@ -286,7 +293,7 @@ export type MigrateVerifyBaselineResult = {
 
 export type MigrateVerifyL2Result = {
   strictConfig: boolean;
-  entryThrows: "error" | "warning" | "off";
+  entryThrows: "error" | "warning" | "off" | "near-strict";
   baseline: number | null;
   current: number;
   delta: number | null;
@@ -341,6 +348,67 @@ export type MigrateVerifyResult = {
   pathErrors: MigratePathError[];
 };
 
+export type MigrateContractStep = {
+  /** Source TS path (relative to plan root). */
+  source: string;
+  /** Planned JS output path (relative to plan root). */
+  target: string;
+  /** Suggested sidecar path next to target (`*.nudo.js`). */
+  sidecar: string;
+  /** Reviewable draft path written by `nudo contract --draft --write`. */
+  draft: string;
+  /** Suggested package.json#nudo.contracts subpath key for this target. */
+  subpath: string;
+  commands: {
+    draft: string;
+    lint: string;
+    emit: string;
+    coverage: string;
+    apiHash: string;
+  };
+};
+
+export type MigrateContractFromDtsStep = {
+  declaration: string;
+  target: string;
+  command: string;
+};
+
+export type MigrateContractPublishPlan = {
+  /**
+   * Suggested `nudo.contracts` entries. Migrate never edits package.json;
+   * copy these after reviewing the generated contracts.
+   */
+  contracts: Record<string, string>;
+  /** Where the hash from the `apiHash` command belongs. */
+  contractApiHashesNote: string;
+  commands: string[];
+  notes: string[];
+};
+
+export type MigrateContractDraftStatus = "written" | "unchanged" | "skipped" | "failed";
+
+export type MigrateContractDraftResult = {
+  target: string;
+  draft: string;
+  status: MigrateContractDraftStatus;
+  error?: string;
+};
+
+/**
+ * P3 contract draft/publish workflow suggestions (`--contracts`). Purely
+ * advisory: the library never edits package.json and never promotes drafts to
+ * ambient sidecars.
+ */
+export type MigrateContractWorkflow = {
+  templates: string[];
+  steps: MigrateContractStep[];
+  fromDts: MigrateContractFromDtsStep[];
+  publish: MigrateContractPublishPlan;
+  /** Materialized draft statuses after `apply --write --contracts` (CLI). */
+  drafts?: MigrateContractDraftResult[];
+};
+
 export type MigrateApplyResult = {
   kind: "nudo-migrate-apply";
   version: typeof MIGRATE_APPLY_VERSION;
@@ -355,6 +423,8 @@ export type MigrateApplyResult = {
   verification: MigrateVerificationResult;
   diagnostics: MigrateDiagnostic[];
   pathErrors: MigratePathError[];
+  /** Present when `contracts` was requested. */
+  contracts?: MigrateContractWorkflow;
 };
 
 export type PlanOptions = {
@@ -367,6 +437,8 @@ export type PlanOptions = {
   /** Conflict policy propagated when planning for an immediate apply. */
   backup?: boolean;
   force?: boolean;
+  /** Include the advisory contract draft/publish workflow (`--contracts`). */
+  contracts?: boolean;
 };
 
 export type ApplyOptions = PlanOptions & {

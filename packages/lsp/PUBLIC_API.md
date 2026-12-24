@@ -49,7 +49,7 @@ Declared in `connection.onInitialize` (`src/server.ts`). Keys are the freeze lis
 | `signatureHelpProvider` | triggers `(`, `,` |
 | `semanticTokensProvider` | full; legend includes `contract` / `generated` / `derived` |
 | `executeCommandProvider` | commands = `NUDO_EXECUTE_COMMANDS` (dot form) |
-| `diagnosticProvider` | pull; `interFileDependencies: false`, `workspaceDiagnostics: false` |
+| `diagnosticProvider` | pull; `interFileDependencies: false`, `workspaceDiagnostics: true` (`workspace/diagnostic` scans workspace sidecar-paired source files + contract modules, bounded and deterministic, with `resultId`/`previousResultIds` incremental `unchanged` reports and a per-server report cache; `textDocument/diagnostic` reports also carry a deterministic `resultId` and honor `previousResultId`) |
 
 Stability: **stable** for the key set above after 1.x. Individual legend token
 types/modifiers may gain entries (**non-breaking**); removals are breaking.

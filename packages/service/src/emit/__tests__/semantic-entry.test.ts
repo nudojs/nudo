@@ -1,11 +1,14 @@
 import { describe, it, expect } from "vitest";
 import {
+  abs,
   any,
   constraintToEntryAbs,
   effectiveContract,
   litC,
   nullable,
+  num,
   number,
+  str,
   string,
   type Abs,
 } from "@nudojs/core";
@@ -16,6 +19,7 @@ import {
   resolveEntrySemanticsForContract,
 } from "../semantic/entry-semantics.ts";
 import type { DtsContractFace } from "../semantic/evidence.ts";
+import { normalizeProjectionAbs } from "../semantic/projection-domain.ts";
 
 function analyzed(source: string, name = "f") {
   const path = "/test/semantic-entry.js";
@@ -149,6 +153,22 @@ describe("semantic entry semantics", () => {
     expect(sem.signatureKind).toBe("hof");
   });
 
+  it("skipped entries resolve to restArgs semantics with a rest array container", () => {
+    const source = `/** @nudo:skip => number() */\nexport function f(...xs) { return xs.length; }`;
+    const { fn, surface } = analyzed(source);
+    const sem = resolveEntrySemantics(fn, undefined, surface);
+    expect(sem.signatureKind).toBe("restArgs");
+    expect(sem.params).toHaveLength(1);
+    expect(sem.params[0]!.name).toBe("args");
+    expect(sem.params[0]!.rest).toBe(true);
+    expect(sem.params[0]!.optional).toBe(false);
+    expect(sem.params[0]!.abs.shape.k).toBe("arr");
+    if (sem.params[0]!.abs.shape.k === "arr") {
+      expect(sem.params[0]!.abs.shape.element.shape.k).toBe("unknown");
+    }
+    expect(sem.returnAbs.shape.k).toBe("prim");
+  });
+
   it("resolveEntrySemanticsForContract consumes contract enforcement and return display", () => {
     const source = `export function f(x) { return 1; }\nf(1);\n`;
     const filePath = "/test/semantic-entry-sidecar.js";
@@ -170,5 +190,56 @@ describe("semantic entry semantics", () => {
     expect(sem.returnRoute).toBe("contract");
     expect(sem.returnAbs.shape).toEqual({ k: "prim", type: "number" });
     expect(sem.returnDisplay).toBeDefined();
+  });
+
+  it("resolveEntrySemanticsForContract records check-only relational obligations on the contract face", () => {
+    const source = `export function f(x, lo) { return x > lo ? x : lo; }\nf(1, 0);\n`;
+    const filePath = "/test/semantic-entry-relational.js";
+    const { fn, surface } = analyzed(source);
+    const loadRel = (spec: string): string | undefined =>
+      spec.endsWith(".nudo.js")
+        ? `import { fn, number, rel } from "@nudojs/core";\nexport const f = fn({ x: number(), lo: number() }, rel(">", "lo"));\n`
+        : undefined;
+    const withRel = effectiveContract(source, "f", { loadModule: loadRel, fromFile: filePath });
+    expect(withRel).toBeDefined();
+    const sem = resolveEntrySemanticsForContract(fn, withRel, { source, filePath }, surface);
+    expect(sem.relational).toEqual(['return: rel(">", "lo")']);
+
+    const loadPlain = (spec: string): string | undefined =>
+      spec.endsWith(".nudo.js")
+        ? `import { fn, number } from "@nudojs/core";\nexport const f = fn({ x: number(), lo: number() }, number());\n`
+        : undefined;
+    const plain = effectiveContract(source, "f", { loadModule: loadPlain, fromFile: filePath });
+    const noRel = resolveEntrySemanticsForContract(fn, plain, { source, filePath }, surface);
+    expect(noRel.relational).toBeUndefined();
+  });
+
+  it("normalizeProjectionAbs normalizes index-bearing object slots and index key/value while leaving views untouched", () => {
+    const rawAny = abs({ k: "any" }, undefined, undefined, "exact");
+    const indexed = abs(
+      {
+        k: "obj",
+        slots: { a: { value: rawAny } },
+        index: { key: str(), value: rawAny, fromWrite: true },
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const normalized = normalizeProjectionAbs(indexed);
+    expect(normalized).not.toBe(indexed);
+    if (normalized.shape.k !== "obj") throw new Error("expected obj shape");
+    expect(normalized.shape.slots.a?.value.shape).toEqual({ k: "unknown" });
+    expect(normalized.shape.index?.key.shape).toEqual({ k: "prim", type: "string" });
+    expect(normalized.shape.index?.value.shape).toEqual({ k: "unknown" });
+    expect(normalized.shape.index?.fromWrite).toBe(true);
+
+    const view = abs(
+      { k: "obj", slots: {}, view: "array", index: { key: num(), value: num() } },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(normalizeProjectionAbs(view)).toBe(view);
   });
 });

@@ -169,6 +169,12 @@ jobs:
       - name: Static hygiene & core subdomain gate
         run: pnpm run lint:hygiene
 
+      # Unsupported 原因预算门禁（Phase 4 证据）：扫描全量真实语料，按 reason /
+      # 文件 / unsupported warning / event 对基线棘轮，任何 fallback 即红。
+      # 只读源码 + tsx（语料包在 core devDependencies，install 已就绪，不依赖 dist）。
+      - name: Unsupported reason budget gate
+        run: pnpm run stats:unsupported:check
+
       # 构造 × 面矩阵（Phase 4.1）：产物自编译 + 消费方编译 + degraded 上屏；
       # 失败集合必须与基线棘轮一致（新增失败即红）。
       - name: Face matrix
@@ -596,6 +602,13 @@ jobs:
             cat /tmp/nudo-coverage-floors.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # 受控差分 fuzz：仅夜间/手动（本 job 的 if 已限定 schedule/workflow_dispatch），
+      # 限时 + 非阻断（continue-on-error）——只做回归观测，不进 PR/main 门禁。
+      - name: Differential fuzz (bounded, non-blocking)
+        continue-on-error: true
+        timeout-minutes: 5
+        run: pnpm run fuzz:diff -- --seed 20261219 --cases 200 --max-ms 120000
 
       - name: Upload coverage
         if: always()

@@ -321,11 +321,11 @@ env 模块与 `@types` harvester 覆盖了大量常见 Node/Web API，但**并�
 | Native bindings | `child_process.spawn`、原生 addon —— env 可有签名（ChildProcess pid/stdio/kill），无副作用模拟 | `@nudo:mock`，或把返回值当 opaque |
 | 动态 `require` | 字面量 / 常量折叠子集已解析；计算说明符诚实 `unknown` + `nudo:builtin-unknown` | `@nudo:mock-module` / 静态 import |
 | 流机器回调 | Node Transform 内部由运行时驱动，无调用点记录可 harvest；`transform`/`flush` 钩子形参已可 refine | mock 流工厂；不要期望内部回调被推断 |
-| browser/node 双入口变体 | 调用点记录不跨文件（归因按文件） | 分析实际发布的入口；另一入口 mock |
+| browser/node 双入口变体 | 调用点记录不跨文件（归因按文件） | 分析实际发布的入口；另一入口 mock；为入口宿主全局加 `/// @nudo:env web` / `/// @nudo:env node`（或项目级 `nudo.env`） |
 | 无调用现场的函数 | 测试未触达的内部 helper → `entry@` 兜底 | 补调用现场，或接受 `entry@` 为诚实结果 |
 | Promise executor 内部 | `new Promise((r) => r(...))` → `promise<unknown>` | `@nudo:mock` + async 包装 |
 
-覆盖基线（`pnpm run coverage:env` → `docs/reports/env-coverage-baseline.md`）报告的是**解析率**，不是完备性。不要把高解析率当成 soundness 保证——另见 [harvester API](../api/harvester.md#mock-边界诚实清单) 中的 mock 边界。
+覆盖基线（`pnpm run coverage:env` → `tmp/reports/env-coverage-baseline.md`）报告的是**解析率**，不是完备性。不要把高解析率当成 soundness 保证——另见 [harvester API](../api/harvester.md#mock-边界诚实清单) 中的 mock 边界。
 
 ## 小结
 

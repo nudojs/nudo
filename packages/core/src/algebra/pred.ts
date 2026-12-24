@@ -142,6 +142,14 @@ export type Pred =
   | { op: "not"; arg: Pred }
   | { op: "typeof"; t: Term; type: TypeofName }
   /**
+   * 字符串前缀/后缀模式（P1.2.8）：`string().startsWith("on")` /
+   * `.endsWith(".md")`。只在字符串值上成立（非字符串为 false）；check 对
+   * 字面量与同类更紧谓词可判定，dts 投影为模板字面量类型，校验器面只查
+   * `string` 域（与其它 Pred 同口径）。
+   */
+  | { op: "startsWith"; t: Term; prefix: string }
+  | { op: "endsWith"; t: Term; suffix: string }
+  /**
    * 显式有限证据：t 是有限数（非 NaN/±Inf）。
    * 在场时允许线性环化简（x-x=0、k*(x+y) 分配等）；
    * 默认关闭——无此谓词（或由 typeof=number + 双侧有限界自动导出）时
@@ -165,6 +173,18 @@ export const ptypeof = (t: Term, type: TypeofName): Pred => ({
 });
 /** 显式有限证据：t 为有限数（非 NaN/±Inf），开启线性环化简 */
 export const assumeFinite = (t: Term): Pred => ({ op: "assumeFinite", t });
+/** 字符串前缀模式（P1.2.8） */
+export const startsWith = (t: Term, prefix: string): Pred => ({
+  op: "startsWith",
+  t,
+  prefix,
+});
+/** 字符串后缀模式（P1.2.8） */
+export const endsWith = (t: Term, suffix: string): Pred => ({
+  op: "endsWith",
+  t,
+  suffix,
+});
 
 export function and(...preds: Pred[]): Pred {
   const flat: Pred[] = [];
@@ -233,6 +253,8 @@ export function negatePred(p: Pred): Pred {
     case "le":
     case "gt":
     case "ge":
+    case "startsWith":
+    case "endsWith":
       return { op: "not", arg: p };
     case "and":
       return or(...p.args.map(negatePred));
@@ -315,6 +337,18 @@ export function predEquals(a: Pred, b: Pred): boolean {
         a.type === b.type &&
         termEquals(a.t, (b as typeof a).t)
       );
+    case "startsWith":
+      return (
+        b.op === "startsWith" &&
+        a.prefix === (b as typeof a).prefix &&
+        termEquals(a.t, (b as typeof a).t)
+      );
+    case "endsWith":
+      return (
+        b.op === "endsWith" &&
+        a.suffix === (b as typeof a).suffix &&
+        termEquals(a.t, (b as typeof a).t)
+      );
     case "assumeFinite":
       return b.op === "assumeFinite" && termEquals(a.t, (b as typeof a).t);
   }
@@ -346,6 +380,10 @@ export function predToString(p: Pred): string {
       return `¬(${predToString(p.arg)})`;
     case "typeof":
       return `typeof ${termToString(p.t)} = "${p.type}"`;
+    case "startsWith":
+      return `startsWith(${termToString(p.t)}, ${JSON.stringify(p.prefix)})`;
+    case "endsWith":
+      return `endsWith(${termToString(p.t)}, ${JSON.stringify(p.suffix)})`;
     case "assumeFinite":
       return `assumeFinite(${termToString(p.t)})`;
   }
@@ -371,6 +409,10 @@ export function substPred(p: Pred, subst: (t: Term) => Term): Pred {
       return { op: "not", arg: substPred(p.arg, subst) };
     case "typeof":
       return { op: "typeof", t: subst(p.t), type: p.type };
+    case "startsWith":
+      return { op: "startsWith", t: subst(p.t), prefix: p.prefix };
+    case "endsWith":
+      return { op: "endsWith", t: subst(p.t), suffix: p.suffix };
     case "assumeFinite":
       return { op: "assumeFinite", t: subst(p.t) };
   }
@@ -405,6 +447,10 @@ export function predVars(p: Pred): Set<string> {
         walk(p.arg);
         return;
       case "typeof":
+        walkTerm(p.t);
+        return;
+      case "startsWith":
+      case "endsWith":
         walkTerm(p.t);
         return;
       case "assumeFinite":
@@ -534,6 +580,12 @@ export function implies(phi: Phi, pred: Pred): boolean {
     return pred.args.some((b) => implies(phi, b));
   }
 
+  // P1.2.8：字符串前缀/后缀谓词——字面量判定 / 同类更紧谓词（更长前缀即更紧，
+  // 更长后缀即更紧）/ 等值字面量。其余情形不猜（fail-closed，交给上层 unproven）。
+  if (pred.op === "startsWith" || pred.op === "endsWith") {
+    return stringPatternImplies(phi, pred);
+  }
+
   if (phi.op === "true") {
     // 无约束时，纯字面量比较可判定
     return decideLiteralPred(pred) === true;
@@ -549,6 +601,45 @@ export function implies(phi: Phi, pred: Pred): boolean {
   // 可选外部 oracle（SMT 等）：内建证不出时最后一问（答案按 (phi, pred) 缓存）
   const implicationOracle = implicationOracleSlot.get();
   if (implicationOracle && oracleAnswer(implicationOracle, phi, pred)) return true;
+  return false;
+}
+
+/** P1.2.8：字符串前缀/后缀谓词的直接蕴含（字面量 / 更紧同类谓词 / 等值字面量）。 */
+function stringPatternImplies(
+  phi: Phi,
+  want:
+    | { op: "startsWith"; t: Term; prefix: string }
+    | { op: "endsWith"; t: Term; suffix: string },
+): boolean {
+  if (want.t.op === "lit" && typeof want.t.value === "string") {
+    return want.op === "startsWith"
+      ? want.t.value.startsWith(want.prefix)
+      : want.t.value.endsWith(want.suffix);
+  }
+  for (const q of conjAtoms(phi)) {
+    if (q.op === "eq") {
+      const other = termEquals(q.a, want.t)
+        ? q.b
+        : termEquals(q.b, want.t)
+          ? q.a
+          : undefined;
+      if (other?.op === "lit" && typeof other.value === "string") {
+        const ok =
+          want.op === "startsWith"
+            ? other.value.startsWith(want.prefix)
+            : other.value.endsWith(want.suffix);
+        if (ok) return true;
+      }
+      continue;
+    }
+    if (q.op === "startsWith" && want.op === "startsWith" && termEquals(q.t, want.t)) {
+      if (q.prefix.startsWith(want.prefix)) return true;
+      continue;
+    }
+    if (q.op === "endsWith" && want.op === "endsWith" && termEquals(q.t, want.t)) {
+      if (q.suffix.endsWith(want.suffix)) return true;
+    }
+  }
   return false;
 }
 

@@ -32,11 +32,27 @@ export const TS_SIDECAR_KEYS: readonly string[] = Object.freeze([
 ]);
 
 /**
+ * 标注「该 AST 节点写过 TS 旁路」。
+ *
+ * 旁路均不可枚举，无法低成本从节点上判定「有没有」；README/JS 源码转译时
+ * 每节点 6 次 `k in node` 实测占 yargs 冷分析 5%。写方（strip-types setSidecar）
+ * 登记一次；搬运入口对未登记节点直接返回（JS AST 零成本）。深拷贝副本由
+ * carryTsSidecars 继承登记。旁路写方只此一处（旁路键表同源）。
+ */
+const sidecarNodes = new WeakSet<object>();
+
+export function markTsSidecarNode(node: object): void {
+  sidecarNodes.add(node);
+}
+
+/**
  * 把 `src` 节点上的旁路键搬到它的副本 `dst` 上（仍为不可枚举）。节点拷贝的
  * 唯一搬运口：拷贝点造好副本后调用，不要各自按 `TS_SIDECAR_KEYS` 手写一遍。
  */
 export function carryTsSidecars<T extends object>(src: object, dst: T): T {
+  if (!sidecarNodes.has(src)) return dst;
   const from = src as Record<string, unknown>;
+  let copied = false;
   for (const k of TS_SIDECAR_KEYS) {
     if (!(k in from)) continue;
     Object.defineProperty(dst, k, {
@@ -45,6 +61,8 @@ export function carryTsSidecars<T extends object>(src: object, dst: T): T {
       configurable: true,
       writable: true,
     });
+    copied = true;
   }
+  if (copied) sidecarNodes.add(dst);
   return dst;
 }

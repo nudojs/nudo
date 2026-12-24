@@ -181,6 +181,20 @@ exports.helper = function () { return 2; };
   });
 });
 
+describe("分析面直接槽的稳定性边界", () => {
+  it("重赋值过的顶层函数仍走 live 绑定，不固化旧函数体", () => {
+    const run = runTranspiled(
+      `function f(x) { return x + 1; }
+f = function (x) { return x + 2; };
+export { f as pub };
+`,
+      { mode: "exec" },
+    );
+    const local = callTranspiledExportFull(run, "f", [num(3)], { preferLocal: true });
+    expect(litValue(local.result)).toEqual({ ok: true, value: 5 });
+  });
+});
+
 describe("同名 re-export 覆盖私有本地函数名：导出面与分析面分离", () => {
   it("run.g 是 re-export 值；按名分析 g 仍读本地私有函数（分析面表）", () => {
     const dep = num(7);

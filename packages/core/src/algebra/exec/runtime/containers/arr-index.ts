@@ -18,7 +18,7 @@
  */
 import type { Abs } from "../../../abs.ts";
 import { abs, confJoin, litValue, str, strLit, unknown, isAbsLike } from "../../../abs.ts";
-import { termEquals } from "../../../term.ts";
+import { termEquals, type Term } from "../../../term.ts";
 import { type Pred } from "../../../pred.ts";
 import { conjAtoms } from "../../../conj.ts";
 import { numericBounds } from "../../../arithmetic/bounds.ts";
@@ -34,8 +34,9 @@ import {
 } from "../../../objects.ts";
 import { TUPLE_MATERIALIZE_CAP, filterResultElementOf } from "../../../containers.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
-import { isSetAbs, isMapAbs, setElementsAbs, mapEntriesAbs } from "../../../collections.ts";
-import { hasGenView, peekGenElement, peekAllGenElements, proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
+import { proxyPartsOf, proxyTrapOf } from "../../../state/match-iter.ts";
+import { recordMemberDiag } from "../../member-diag.ts";
+import { DIAG } from "../../../diagnostics/diag-codes.ts";
 import {
   extStateOf,
   getPropFlags,
@@ -48,6 +49,7 @@ import {
 } from "../../member-diag.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { evalSumMembersInPlace } from "../sum-parts.ts";
+import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 import { getEvalClass } from "../../../state/class-registry.ts";
 /** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
 const MAX_INDEX_VALUE_MEMBERS = 8;
@@ -69,6 +71,7 @@ import { widenTupleToArr } from "./arr-make.ts";
 import {
   invalidateLenTerm,
   lenTermOf,
+  provableLengthMin,
   tupleElementAt,
   tupleElementDomain,
   tupleView,
@@ -76,10 +79,36 @@ import {
 import { $set, $get } from "./member.ts";
 import { symbolSlotKeyOf } from "./symbol-slot.ts";
 
+/** `.int()` 整性谓词的原子形态：`eq((t % 1), 0)`（与 constraint.ts 同源）。 */
+function isIntModOnePred(p: Pred, t: Term): boolean {
+  if (p.op !== "eq") return false;
+  const zero = (x: Term): boolean => x.op === "lit" && x.value === 0;
+  const modOne = (x: Term): boolean =>
+    x.op === "app" &&
+    x.fn === "%" &&
+    x.args.length === 2 &&
+    termEquals(x.args[0]!, t) &&
+    x.args[1]!.op === "lit" &&
+    x.args[1]!.value === 1;
+  return (modOne(p.a) && zero(p.b)) || (modOne(p.b) && zero(p.a));
+}
+
+/** 下标可证为整数：整数 numeric literal，或自身 / Φ 带 `.int()` 整性谓词
+ * （`eq(t % 1, 0)`，与 `constraint.ts::intPredOnTerm` 同一编码）。 */
+function isProvablyIntegerIndex(i: Abs): boolean {
+  const t = i.term;
+  if (!t) return false;
+  if (t.op === "lit") return typeof t.value === "number" && Number.isInteger(t.value);
+  if (i.pred && conjAtoms(i.pred).some((p) => isIntModOnePred(p, t))) return true;
+  return conjAtoms(currentExecPhi()).some((p) => isIntModOnePred(p, t));
+}
+
 /**
- * 抽象 arr 下标读的**界内证明**：`i ≥ 0` 且 `i < len(a)`。
+ * 抽象 arr 下标读的**界内证明**：`i` 可证为整数且 `i ≥ 0` 且 `i < len(a)`。
  *
  * 事实来自既有通道，不引入第二套表示：
+ * - 整性：下标 term 为整数 literal，或自身 pred / Φ 含 `.int()` 整性谓词
+ *   （非整数下标 `0.5` / NaN 不是数组下标属性，读原生为 undefined）；
  * - 下界：`numericBounds(i, Φ)`（i 自身 pred ∪ Φ 数值界）证 `lo ≥ 0`
  *   （严格 `i > 0` 亦蕴含 `≥ 0`）；
  * - 上界：`i.pred` / Φ 的合取原子里有 `lt(i, len)` 或 `gt(len, i)`，其
@@ -89,11 +118,16 @@ import { symbolSlotKeyOf } from "./symbol-slot.ts";
  * 只认直系 lt / gt：补集（`¬(i ≥ len)`）含 NaN 可能，不作证据。
  * 就地变异后旧事实自动失效——`lenTermOf` 的 memo 被 invalidateLenTerm
  * 清除，新读得到新项，与守卫里的旧项对不上。
+ *
+ * 常量下标（`xs[0]`）走同类长度下界证明（`provableLengthMin`）：Φ 证得
+ * `len > idx` 时元素必在，否则仍并入 OOB marker。
  */
 function indexProvablyInBounds(a: Abs, i: Abs): boolean {
   if (isDomainShared(a)) return false;
   const it = i.term;
   if (!it || it.op === "lit") return false;
+  // 非整数下标（0.5 / NaN / Infinity）不是数组下标属性 ⇒ 读 undefined，不得折元素域
+  if (!isProvablyIntegerIndex(i)) return false;
   const lb = numericBounds(i, currentExecPhi());
   if (!lb?.lo || lb.lo.value < 0) return false;
   const lenTerm = lenTermOf(a);
@@ -110,6 +144,13 @@ function indexProvablyInBounds(a: Abs, i: Abs): boolean {
  * 诊断语义；值域无语义差别。调用方负责 markDomainShared（#175）。 */
 function joinArrIndexRead(element: Abs): Abs {
   return element.shape.k === "any" ? element : joinAbs(element, oobUndef());
+}
+
+/** 内部数值槽（生成器 yield 元素域承载槽）不是普通自有属性：
+ * 属性读（g[0] / g["0"] / 抽象下标）按原生缺键语义处理；协议槽
+ *（next/return/throw/@@iterator/@@toStringTag）保持可读。 */
+function isInternalIndexSlot(key: string, slot: { internal?: boolean } | undefined): boolean {
+  return slot?.internal === true && canonicalArrayIndex(key) !== undefined;
 }
 
 /** 下标读 a[i]；规范数组下标走精确投影，确定非下标键 → undefined，否则并所有元素；string[i] → 单字符 */
@@ -191,15 +232,6 @@ export function $idx(
       return undef();
     }
   }
-  // Bug 54：生成器对象下标读（数组解构逐项投影 `const [a] = it`）——按
-  // 消费位 live 视图取数，不再从静态形状槽 0 重放已消费元素
-  if (a.shape.k === "obj" && hasGenView(a)) {
-    if (iv !== undefined && idx === undefined) return undef();
-    if (idx !== undefined) return peekGenElement(a, idx) ?? undef();
-    const liveEls = peekAllGenElements(a);
-    if (liveEls.length === 0) return oobUndef();
-    return joinAbs(liveEls.reduce((x, y) => joinAbs(x, y)), oobUndef());
-  }
   // Bug 56：Arguments brand → 委托 tuple 内层（形参绑定/解构/arguments[i] 同走此）
   if (a.shape.k === "brand" && a.shape.name === "Arguments") {
     return $idx(a.shape.shape, i, opts);
@@ -271,9 +303,12 @@ export function $idx(
     }
     // 具体下标同样可能越界（arr 无已知长度/可为空）：元素域 ∪ OOB
     // marker，不再假精确成元素域（`xs[0]` 读空数组得 undefined）。
+    // 但守卫证得长度 > idx（同一长度项 + Φ，如 `if (xs.length > 0) xs[0]`）
+    // 时元素必在——常量下标参与界内证明，不再无谓并入 undefined。
     // #175：下标读的元素投影是域分发（xs[0]/xs[1] 同一 element Abs、
     // 不同具体值）——标记后 abstractLen 不 memo 共享 len#N。
     const element = markDomainShared(a.shape.element);
+    if (provableLengthMin(a) > idx) return element;
     return markDomainShared(joinArrIndexRead(element));
   }
   // TypedArray brand：元素域 = 元素 prim ∪ undefined（长度未建模，下标可能
@@ -299,26 +334,6 @@ export function $idx(
         undef(),
       );
     }
-  }
-  // Bug 82：Set/Map brand 下标读（数组解构逐项投影 `const [a, b] = new Set(…)`）。
-  // 消费与 elemsOf 同源的侧表（setElementsAbs / mapEntriesAbs——spread /
-  // for-of / Array.from 的读法），解构与迭代口径一致；此前无 brand 臂落
-  // inner obj 槽（size / 条目表）miss 折 undef——`a + b` 假 NaN、元素属性
-  // 读假抛。Map 迭代语义是 entry [k, v] 元组。与 tuple 臂同口径：确定非
-  // 下标键 → undefined；越界 → undefined；抽象下标 → 元素域 ∪ OOB undefined。
-  if (isSetAbs(a)) {
-    const els = setElementsAbs(a);
-    if (iv !== undefined && idx === undefined) return undef();
-    if (idx !== undefined) return idx < els.length ? els[idx]! : undef();
-    if (els.length === 0) return oobUndef();
-    return joinAbs(els.reduce((x, y) => joinAbs(x, y)), oobUndef());
-  }
-  if (isMapAbs(a)) {
-    const entries = mapEntriesAbs(a);
-    if (iv !== undefined && idx === undefined) return undef();
-    if (idx !== undefined) return idx < entries.length ? entries[idx]! : undef();
-    if (entries.length === 0) return oobUndef();
-    return joinAbs(entries.reduce((x, y) => joinAbs(x, y)), oobUndef());
   }
   if (a.shape.k === "sum") {
     // DEC-006：空 sum 成员 join 无单位元——不得裸 reduce。
@@ -352,7 +367,10 @@ export function $idx(
   // C1.3：对象 + key 投影；闭 shape miss / 未知 key 必须并入 undefined
   if (a.shape.k === "obj" || (a.shape.k === "brand" && a.shape.shape.shape.k === "obj")) {
     const objShape = (a.shape.k === "obj" ? a.shape : a.shape.shape.shape) as ObjShape;
-    const slots = Object.values(objShape.slots).map((s) => s.value);
+    // 内部数值槽（生成器 yield 元素域）不是普通属性：不参与下标/抽象键投影。
+    const slots = Object.entries(objShape.slots)
+      .filter(([k, s]) => !isInternalIndexSlot(k, s))
+      .map(([, s]) => s.value);
     // BUG-289：声明索引值域（`shape.index.value`，如 Object.fromEntries 的
     // 抽象键条目域）——成员读 `$get` 已走 openIndexValueOf，计算键读同源，
     // 否则 `fromEntries(kv)[k]` 仍退 unknown。
@@ -370,7 +388,9 @@ export function $idx(
       joinAbs(slots.reduce((x, y) => joinAbs(x, y)), undef());
     if (typeof iv === "string" || typeof iv === "number" || typeof iv === "boolean") {
       // getSlot：字面量键为 toString 等 Object.prototype 名时裸读踩原型链
-      const slot = getSlot(objShape.slots, String(iv));
+      const rawSlot = getSlot(objShape.slots, String(iv));
+      const slot =
+        rawSlot && !isInternalIndexSlot(String(iv), rawSlot) ? rawSlot : undefined;
       if (slot) return slot.value;
       if (objShape.open) return idxSig !== undefined ? idxRead(idxSig) : unknown;
       // 闭 shape 字面量 key miss：键确定不存在 → 仅 undefined（与 $get / Map miss 一致）
@@ -426,6 +446,8 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   if (!isAbsLike(a)) {
     return a;
   }
+  // RHS 可能是宿主值（裸 undefined 等）：入口统一收成 Abs，与 $set 同口径。
+  value = asAbsVal(value);
   // sum 接收者（替代路径的并）：成员逐一写后 join。成员写抛（nullish / prim
   // 成员的严格写 TypeError）是 **throw 出口**（try/catch 可吸收、函数边界
   // 并入 throws），值只 join 未抛成员；全成员都抛 ⇒ 确定抛。此前无 sum 分支
@@ -438,6 +460,14 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   // 不得只用 propertyKeyOf —— 那会把 1 变成 "1"，tuple 数值门失效（洞写丢失）。
   const pk = propertyKeyOf(i);
   const raw = i.term?.op === "lit" ? i.term.value : undefined;
+  if ((a.shape.k === "arr" || a.shape.k === "tuple") && a.shape.readonly === true) {
+    recordMemberDiag({
+      kind: "property",
+      name: pk ?? "index",
+      receiver: "readonly",
+      code: DIAG.readonlyWrite,
+    });
+  }
   let numIdx: number | undefined;
   if (typeof raw === "number") numIdx = raw;
   else if (typeof raw === "bigint") numIdx = Number(raw);
@@ -497,10 +527,11 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // TypeError；此前下标臂只查 frozen/sealed（flags 面完全没查）→ 写穿
     // 无声（门禁假绿）。
     if (getPropFlags(a)?.get(String(numIdx))?.writable === false) throwStrictWrite();
+    noteHeapWrite(a);
     // i ≥ 2^32-1：非数组下标，原生是 expando 属性（length 不变、`i in a` 可见）。
     // 数组模型无 expando 槽：就地降 arr（读/keys/in 全保守），不得假精确
     if (numIdx >= 4294967295) {
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -509,7 +540,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 巨大合法下标：原生 length 增长到 iv+1 的稀疏数组；
     // 分析不物化巨 tuple（OOM/DoS），就地降 arr
     if (numIdx + 1 > TUPLE_MATERIALIZE_CAP) {
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -519,7 +550,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // rest 元组的前缀段之内插不进固定写位：位置 n..i-1 是「尾域或 hole」
       // （长度未知），tuple 形状只有「必在前缀 + 尾随 rest」⇒ 降 arr（元素域
       // = 前缀 ∪ 尾域 ∪ 写入值）
-      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest);
+      a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -537,7 +568,13 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     if (hi >= 0) holes.splice(hi, 1);
     // 就地写回：别名（const b=a）同步（JS 引用语义）。rest 槽随形状迁移
     // （写前缀位 / 恰写前缀末的下一位都不改变尾段语义）
-    a.shape = { k: "tuple", elements: els, holes: holes.length > 0 ? holes : undefined, ...(rest ? { rest } : {}) };
+    a.shape = {
+      k: "tuple",
+      elements: els,
+      holes: holes.length > 0 ? holes : undefined,
+      ...(rest ? { rest } : {}),
+      ...(a.shape.readonly === true ? { readonly: true as const } : {}),
+    };
     if (rest !== undefined) invalidateLenTerm(a);
     clearStaleTermPred(a);
     return a;
@@ -576,6 +613,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // v 的值域）。与旧签名值域 join（多次抽象键写并域）。
       const shape = a.shape as ObjShape;
       const val = asAbsVal(value);
+      noteHeapWrite(a);
       const prevIdx = shape.index?.value;
       let nextIdx: Abs;
       if (prevIdx === undefined || prevIdx === val) nextIdx = val;
@@ -620,7 +658,8 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
   if (sk === "tuple") {
     // 非整数/抽象下标（expando 属性）：就地降 arr（长度/元素保持；rest 元组
     // 的尾域并入元素域）
-    a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest);
+    noteHeapWrite(a);
+    a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest, a.shape.readonly === true);
     a.conf = confJoin(a.conf, "path");
     invalidateLenTerm(a);
     clearStaleTermPred(a);

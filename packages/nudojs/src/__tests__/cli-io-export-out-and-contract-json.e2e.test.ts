@@ -303,7 +303,14 @@ const CHECK_CLEAN_JSON_BEFORE = `{
       "code": "nudo:contract-entry-only",
       "message": "export 'id' has no contract root and no call-site domain (entry-only)",
       "line": 1,
-      "column": 7
+      "column": 7,
+      "actions": [
+        {
+          "kind": "draft",
+          "command": "nudo contract --draft <DIR>/clean.js",
+          "label": "give the export a contract root (sidecar fn() / @nudo:contract), or exercise it from a call site"
+        }
+      ]
     }
   ],
   "budget": {
@@ -397,7 +404,14 @@ const TEST_CLEAN_JSON_BEFORE = `{
       },
       "severity": "info",
       "message": "export 'id' has no contract root and no call-site domain (entry-only)",
-      "code": "nudo:contract-entry-only"
+      "code": "nudo:contract-entry-only",
+      "actions": [
+        {
+          "kind": "draft",
+          "command": "nudo contract --draft <DIR>/clean.js",
+          "label": "give the export a contract root (sidecar fn() / @nudo:contract), or exercise it from a call site"
+        }
+      ]
     }
   ],
   "assertions": {
@@ -1329,7 +1343,6 @@ function makeProject(): { cwd: string; file: string; other: string } {
   const cases: Array<{ name: string; args: (p: { file: string; other: string }) => string[] }> = [
     { name: "无路径", args: () => ["test", "--json"] },
     { name: "--json + --abs", args: (p) => ["test", p.file, "--json", "--abs"] },
-    { name: "--json 多文件", args: (p) => ["test", p.file, p.other, "--json"] },
     { name: "--json + --freeze（旗标吞路径）", args: (p) => ["test", "--json", "--freeze", p.file] },
     { name: "--json + --from（变参吞路径）", args: (p) => ["test", "--json", "--from", p.file] },
     { name: "--json + --exit-on-diff（无 --freeze）", args: (p) => ["test", p.file, "--json", "--exit-on-diff"] },
@@ -1359,6 +1372,48 @@ function makeProject(): { cwd: string; file: string; other: string } {
       }
     }, 30000);
   }
+
+  it("CLI：test --json 多文件输出 CaseJsonMulti 信封（逐文件 reports + 聚合 summary）", () => {
+    const p = makeProject();
+    try {
+      const r = runCli(["test", p.file, p.other, "--json"], { cwd: p.cwd });
+      expect(r.status).toBe(0);
+      const doc = JSON.parse(r.stdout);
+      expect(doc.version).toBe(1);
+      expect(doc.kind).toBe("multi");
+      expect(doc.ok).toBe(true);
+      expect(doc.reports).toHaveLength(2);
+      expect(doc.reports.map((x: any) => x.file)).toEqual([p.file, p.other]);
+      expect(doc.reports.every((x: any) => x.ok === true)).toBe(true);
+      expect(doc.summary.files).toBe(2);
+      expect(doc.summary.functions).toBe(2);
+      expect(doc.summary.cases).toBe(doc.reports.reduce((n: number, x: any) => n + x.summary.cases, 0));
+      expect(doc.summary.passed).toBe(0);
+      expect(doc.pathErrors).toBeUndefined();
+      expect(doc.targetErrors).toBeUndefined();
+    } finally {
+      rmSync(p.cwd, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("CLI：test --json 多目标含缺失路径 ⇒ CaseJsonMulti ok:false + 顶层 pathErrors/targetErrors + exit 1", () => {
+    const p = makeProject();
+    const missing = join(p.cwd, "missing.js");
+    try {
+      const r = runCli(["test", p.file, p.other, missing, "--json"], { cwd: p.cwd });
+      expect(r.status).toBe(1);
+      const doc = JSON.parse(r.stdout);
+      expect(doc.kind).toBe("multi");
+      expect(doc.ok).toBe(false);
+      expect(doc.reports).toHaveLength(2);
+      expect(doc.pathErrors).toHaveLength(1);
+      expect(doc.pathErrors[0].path).toContain("missing.js");
+      expect(doc.targetErrors).toHaveLength(1);
+      expect(doc.summary.pathErrors).toBe(1);
+    } finally {
+      rmSync(p.cwd, { recursive: true, force: true });
+    }
+  }, 30000);
 
   it("CLI：非 --json 面的人读文案不变（stderr 一行 + stdout 空 + exit 1）；CLI：非 --json 面的其它用法错误文案不变（--exit-on-diff 无 --freeze）；CLI：路径错误信封（对照）仍是 pathErrors 机器码，两条通道同形", () => {
   {

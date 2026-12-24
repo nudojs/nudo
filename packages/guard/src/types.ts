@@ -35,6 +35,8 @@ export type GuardEntryReport = {
 
 export type GuardProjection = {
   code: string;
+  /** TypeScript declaration text matching the generated module (`.d.ts`). */
+  declaration: string;
   diagnostics: readonly GuardDiagnostic[];
   entries: readonly GuardEntryReport[];
 };
@@ -42,4 +44,10 @@ export type GuardProjection = {
 export type GuardOptions = {
   /** Emit and validate return guards; default true. */
   includeReturn?: boolean;
+  /**
+   * Module specifier exporting predicate functions (`(v: unknown) => boolean`)
+   * keyed by contract brand name. When set, non-standard `brand(name, ...)`
+   * names resolve by name at runtime; when absent they stay unsupported.
+   */
+  brandRegistry?: string;
 };

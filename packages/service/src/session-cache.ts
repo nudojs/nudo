@@ -14,7 +14,12 @@ import {
   resetNudoModuleExecCache,
   resetParseSourceCache,
 } from "@nudojs/core";
-import { clearPureCallMemo, clearPureMemo } from "@nudojs/core/internal";
+import {
+  clearDepGraphCache,
+  clearPureCallMemo,
+  clearPureMemo,
+  evictDepGraphFiles,
+} from "@nudojs/core/internal";
 import { clearAbsModuleCache, evictAbsModuleCacheFiles } from "./abs-modules-graph.ts";
 import { clearEvalCache, evictEvalCacheForFiles, trimEvalCache } from "./eval-run.ts";
 import {
@@ -30,6 +35,7 @@ import {
 import { clearPathEnvCaches } from "./evaluator/env-loader.ts";
 import { clearHarvestCache, clearNodeHarvestCache, clearSubpathCache } from "@nudojs/harvester";
 import { evictProjectConfigMemo } from "./evaluator/config.ts";
+import { clearBabelTransformCache } from "./babel/transform.ts";
 import {
   getSessionCacheLimits,
   setSessionCacheFromProject,
@@ -52,6 +58,7 @@ export function evictAnalysisCachesForFiles(files: string[]): void {
   evictAnalysisFileCacheForFiles(files);
   evictFnAnalysisCacheForFiles(files);
   evictAbsModuleCacheFiles(files);
+  evictDepGraphFiles(files);
   // path-env factory 进程全局且 sync analyze 不 mtime 失效：定向逐出若不
   // 清它，新 dep-hash 键会被旧 defineEnv 投毒（只 follow evictForDependents
   // 的宿主契约必须安全）。下次 async preload 会按 mtime 重建。
@@ -65,8 +72,24 @@ export function evictAnalysisCachesForFiles(files: string[]): void {
  * memo 不受影响（它们在同一轮里先写后读）。
  */
 export function clearAnalysisSessionCaches(): void {
+  clearAnalysisSessionCachesWithOptions(false);
+}
+
+/**
+ * 与 {@link clearAnalysisSessionCaches} 同口径，但保留跨入口复用的依赖模块
+ * 求值层（`absModuleCache`）——内存预算的渐进式全清：先丢解析/收割/逐文件
+ * memo 与冷依赖模块，只有活跃堆仍达预算时才由调用方再清模块层。热依赖模块
+ * 是相邻文件重建代价最高的一部分（整棵依赖图重新 parse + 求值），能在预算内
+ * 留下时不应无故丢弃。
+ */
+export function clearAnalysisSessionCachesKeepingModules(): void {
+  clearAnalysisSessionCachesWithOptions(true);
+}
+
+function clearAnalysisSessionCachesWithOptions(preserveAbsModules: boolean): void {
   clearEvalCache(); // cascades analysis-file + fn-analysis
-  clearAbsModuleCache();
+  clearDepGraphCache();
+  if (!preserveAbsModules) clearAbsModuleCache();
   clearPathEnvCaches();
   // 子路径导出表（harvest-to-abs 的 32 条 LRU）由缓存 env 派生，随 harvest 缓存一并丢弃
   clearSubpathCache();
@@ -78,6 +101,9 @@ export function clearAnalysisSessionCaches(): void {
   clearNodeHarvestCache();
   // findProjectConfig 目录链 memo（mtime 自校验；显式清覆盖「同 size+同 mtime」写入）
   evictProjectConfigMemo();
+  // 工具链转译配置（Babel config / 插件）变更或显式重置：编译单元与配置缓存
+  // 一并丢掉，避免旧插件链生成的求值代码跨轮复用。
+  clearBabelTransformCache();
   resetGeneralizeMemo();
   resetCheckSourceMemo();
   resetNudoModuleExecCache();

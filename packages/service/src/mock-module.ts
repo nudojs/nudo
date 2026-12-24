@@ -19,6 +19,7 @@ import type { LoadModule } from "./load-module.ts";
 import { evalExportsToModuleExports } from "./abs-modules-graph.ts";
 import { evalMockFileWithDeps } from "./mock-file.ts";
 import type { FromMockError } from "./mock-abs.ts";
+import { inheritModuleDependencyResolver } from "./module-dependency-resolver.ts";
 
 export type MockModuleApplyResult = {
   modules: Record<string, AbsModuleExports>;
@@ -152,6 +153,7 @@ export function applyMockModuleDirectives(
     return { modules: base, errors: [], applied: false };
   }
   const out: Record<string, AbsModuleExports> = { ...base };
+  inheritModuleDependencyResolver(base, out);
   const errors: FromMockError[] = [];
   let applied = false;
   /** specifier → 首条声明（重复声明诊断的「另一条」来源；Bug 1063） */

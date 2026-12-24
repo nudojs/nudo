@@ -25,6 +25,7 @@ export {
   pushMayThrowFrame,
   recordMayThrow,
   runWithMayThrowSession,
+  runWithMayThrowSessionSync,
   setMayThrowCollector,
   throwAbsToKinds,
   throwPayloadOf,

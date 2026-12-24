@@ -221,18 +221,25 @@ function constraintToCaseArgAbs(c: NudoConstraint, depth: number): Abs {
   if (c.element) {
     return absExact({ k: "arr", element: constraintToCaseArgAbs(c.element, depth + 1) });
   }
-  if (c.fields) {
-    const slots: Record<string, { value: Abs; optional?: boolean }> = {};
-    for (const [key, field] of Object.entries(c.fields)) {
+  if (c.fields || c.index) {
+    const slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> = {};
+    for (const [key, field] of Object.entries(c.fields ?? {})) {
       slots[key] = {
         value: constraintToCaseArgAbs(field.constraint, depth + 1),
         // 可选标记必须投影进槽（与 core 的 constraintToEntryAbs 同口径）：
         // 丢掉它 ⇒ 可选槽变必填 ⇒ 缺该字段的**合法**实际值被判红，
         // 且报出的 expected 文案不带 `?`（与契约面同文法自相矛盾）。
         ...(field.optional || field.constraint.isOptional ? { optional: true } : {}),
+        ...(field.readonly === true ? { readonly: true } : {}),
       };
     }
-    return absExact({ k: "obj", slots });
+    const index = c.index
+      ? {
+          key: constraintToCaseArgAbs(c.index.key, depth + 1),
+          value: constraintToCaseArgAbs(c.index.value, depth + 1),
+        }
+      : undefined;
+    return absExact({ k: "obj", slots, ...(index !== undefined ? { index } : {}) });
   }
   // 裸构建器（无 pred / 结构）：number()/string()/boolean() → 干净 prim；
   // any() → **any**（不是 unknown！BUG-162：产品口径 any = 无约束，unknown =
@@ -241,7 +248,7 @@ function constraintToCaseArgAbs(c: NudoConstraint, depth: number): Abs {
   // 以保留约束。
   // 注意：builder 上 int 是链式方法，不能用 !c.int 判断；只认数据标志 int === true。
   const bareScalar =
-    !c.fields && !c.element && !c.members && !c.fn && c.int !== true && c.preds.length === 0;
+    !c.fields && !c.index && !c.element && !c.members && !c.fn && c.int !== true && c.preds.length === 0;
   if (bareScalar) {
     if (c.prim === "number" || c.prim === "string" || c.prim === "boolean") {
       return absExact({ k: "prim", type: c.prim });
@@ -279,7 +286,8 @@ function constraintPreview(c: NudoConstraint): string {
   if (c.element) return "array(…)";
   if (c.members) return "union(…)";
   if (c.fields) return "shape({ … })";
-  if (c.fn) return "fn(…)";
+  if (c.index) return "record(…)";
+  if (c.fn) return c.fn.overloads && c.fn.overloads.length > 0 ? "overloads(…)" : "fn(…)";
   return c.prim ? `${c.prim}()` : "constraint";
 }
 

@@ -243,6 +243,13 @@ export interface BaseEmitOpts {
    * 承担插桩开销；仅 replayFnAbsNodes 重放开。
    */
   recordPositions?: boolean;
+  /**
+   * **实验性** Phase 4 词法绑定 cell 化原型（默认关；也可用环境变量
+   * `NUDO_CELL_PROTOTYPE=1` 开启）。仅对单个函数内被嵌套函数捕获且可变的
+   * 简单 `let` 绑定发射 `$cellNew/$cellGet/$cellSet`；未覆盖的捕获可变绑定
+   * 仍走既有 fork-callee fail-closed。用于验证 cell 模型收益/风险，非稳定 API。
+   */
+  cellPrototype?: boolean;
 }
 
 /**
@@ -298,6 +305,12 @@ export interface FlowCtx {
   /** 分支/循环体内深度（赋值记录 conditional 标记；inLoop 也计入） */
   conditionalFlow?: number;
   /**
+   * 当前发射位于 try 之后对抽象 throw 的 catch 回放块：catch 体内 `return`
+   * 只退出该条件路径（经 `$loopReturn` 记入 loopExits，继续正常路径），
+   * 不得当成整个函数的硬 return 吞掉正常完成臂。
+   */
+  returnAsExit?: boolean;
+  /**
    * 当前处在 **async 函数体**内（Bug 201）。
    *
    * async 体内的 `await` 是**真挂起点**：发射 `yield <operand>`（宿主生成器
@@ -308,6 +321,20 @@ export interface FlowCtx {
    * 同步函数不得继承——它不是生成器，`yield` 会是语法错误）。
    */
   inAsyncBody?: boolean;
+  /**
+   * 当前处在**宿主生成器真挂起**的生成器体内（A1 · 步骤 4）。
+   *
+   * 真挂起路径 `$gen(function* () {…}, …, true)` 里 `yield` 直接发射宿主
+   * `yield`（`((yield $genYield(v)), $unknown())`）——由 `$gen` 的 live 驱动
+   * 按 `next()` 逐步推进，非绑定类副作用（宿主调用 / may-throw / 显式 throw）
+   * 因而落在正确的消费步。函数/方法体边界按各自判定重置。
+   */
+  inGenLive?: boolean;
+  /**
+   * **强制关闭** 生成器体的宿主生成器真挂起路径（保留既有 `$gen(() => {…})`
+   * 收集 + 挂起点回放路径）——与 `disableAsyncGen` 同口径的编译失败安全网。
+   */
+  disableGenLive?: boolean;
   /**
    * **强制关闭** async 体的生成器路径（`$async` 同步路径）。
    *
@@ -333,6 +360,14 @@ export interface FlowCtx {
   asyncForAwaitGates?: ReadonlySet<string>;
   /** 函数/箭头体内（顶层绑定表只收顶层作用域） */
   inFunction?: boolean;
+  /**
+   * 当前词法上下文是否 **strict mode code**（缺省 true，保持既有 strict
+   * 语义）。ESM 源 / Program `"use strict"` 为 true；Node CJS 默认 sloppy
+   * 为 false。函数体进入时按 `外层 strict ∨ 自身 "use strict" 指令` 重算；
+   * 用于 `$rawThis(this, strict)`（sloppy 裸调用 this 是全局对象而非
+   * undefined）与需要时给宿主函数补 strict 前缀。
+   */
+  strictMode?: boolean;
   /**
    * 当前**函数体作用域**的形参名（含解构 / rest 模式名）。
    *
@@ -398,6 +433,12 @@ export interface FlowCtx {
    */
   forkOwnFnNames?: ReadonlySet<string>;
   /**
+   * 模块 import 绑定名：其成员链写（`importedObj.x = …` / 有状态方法接收者）
+   * 必须按绑定快照隔离——注入模块值是跨 run 共享的稳定对象图，`$forkBaseline`
+   * 对其做深拷贝，不能被 heap transaction 原地改写污染模块导出表。
+   */
+  forkMemberRootNames?: ReadonlySet<string>;
+  /**
    * 边界访问器表：名字 → **此处可见**的访问器变量列表（`[() => n, (v) => { n = v; }]`）。
    * 在遮蔽边界**外侧**生成、逐层累积；fork 站点为「仅经被调展开写到」的名字
    * 追加每个可见访问器一个槽（不知道被调函数到底写哪一层绑定 ⇒ 全收，sound）。
@@ -438,6 +479,16 @@ export interface FlowCtx {
    */
   forkCaptureScope?: ForkCaptureScope;
   /**
+   * 当前 fork 站点词法作用域链（遮蔽精确解析）。与 `forkShadowNames` 并存：
+   * 后者保留为无法解析声明边界时的 fail-closed 回退面。
+   */
+  forkDeclScope?: ForkDeclScope;
+  /**
+   * 下一边界额外引入的遮蔽名（catch 形参）：仅在该边界消费一次，不向
+   * 子边界传播（子边界从其父声明链自然继承该绑定）。
+   */
+  forkBoundaryShadowNames?: ReadonlySet<string>;
+  /**
    * 本作用域已提升到函数体顶部的 var 名（Bug 21）：块内 `var x = init`
    * 改发赋值 `x = init`（绑定由顶部 `let x = $lit(void 0)` 提供）。
    * 函数/方法体边界由 transpileFnBodyStmts 重算替换。
@@ -461,6 +512,17 @@ export interface ForkCaptureScope {
   parent?: ForkCaptureScope;
   /** 本边界按源名重新声明的名字（遮蔽判定：外层捕获 ∩ 本层声明）。 */
   shadowNames?: ReadonlySet<string>;
+}
+
+/**
+ * fork 快照遮蔽解析的词法声明边界节点（作用域链上每个函数 / 块边界一个）。
+ * `names` = 本边界声明的绑定名（形参 + 本层词法声明）；`parent` = 外层边界。
+ * 被调函数写自由变量时按其**声明边界**解析归属，fork 站点按当前边界解析；
+ * 两者解析到同一 owner 节点 ⇒ 同一绑定 ⇒ 快照可隔离；不同 ⇒ fail-closed。
+ */
+export interface ForkDeclScope {
+  names: ReadonlySet<string>;
+  parent?: ForkDeclScope;
 }
 
 /**
@@ -622,6 +684,14 @@ export type TranspileMeta = {
   exportStars: string[];
   hasDefault: boolean;
   topLevelFnNames: string[];
+  /**
+   * Subset of {@link topLevelFnNames} whose module-local binding is never
+   * reassigned (no assignment/update/var redeclaration/duplicate function
+   * declaration and no direct eval/with in the module). The runtime may
+   * materialize a direct analysis-slot value for these, avoiding a live
+   * thunk call in callTargetOf; mutable names keep the thunk.
+   */
+  stableFnNames: string[];
   declaredNames: string[];
   /**
    * 本单元**会被赋值**、且不是模块级声明的标识符名：成员写的根

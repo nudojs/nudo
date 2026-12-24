@@ -21,6 +21,8 @@
  *   槽（core 既有 8 处回归）。故按 oracle 拆两套视图，调用点分流。
  */
 import type { Abs } from "../abs.ts";
+import { noteHeapWrite } from "../state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../state/heap-side-tables.ts";
 
 export type ExtState = "nonext" | "sealed" | "frozen";
 export type PropFlags = {
@@ -70,6 +72,7 @@ function setRec(o: Abs, r: InvarRecord): void {
 }
 
 export function markExtState(o: Abs, s: ExtState): Abs {
+  noteHeapWrite(o);
   setRec(o, { ...recOf(o), ext: s });
   return o;
 }
@@ -168,6 +171,7 @@ export function isEnumerableView(o: Abs, key: string): boolean {
 }
 
 export function setPropFlags(o: Abs, key: string, f: PropFlags): void {
+  noteHeapWrite(o);
   const r = recOf(o);
   const prev = r?.flags;
   const m = new Map<string, PropFlags>();
@@ -186,3 +190,54 @@ export function migrateInvariants(from: Abs, to: Abs): void {
   // 记录不可变 ⇒ 副本直接共享（无记录时零写入：绝大多数节点走这条）。
   setRec(to, r);
 }
+
+const EXT_RANK: Record<string, number> = { nonext: 1, sealed: 2, frozen: 3 };
+const EXT_BY_RANK: ExtState[] = ["nonext", "sealed", "frozen"];
+
+registerHeapSideCodec({
+  name: "invariants",
+  capture(target) {
+    return recOf(target) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) {
+      delete (target as Record<symbol, unknown>)[INVAR];
+    } else {
+      setRec(target, state as InvarRecord);
+    }
+  },
+  merge(states, baseline) {
+    const records = states.filter((s): s is InvarRecord => s !== HEAP_SIDE_ABSENT) as InvarRecord[];
+    if (records.length === 0) return baseline ?? HEAP_SIDE_ABSENT;
+    if (records.every((r) => r === records[0])) return records[0]!;
+    let rank = 0;
+    let flags: Map<string, PropFlags> | undefined;
+    for (const r of records) {
+      rank = Math.max(rank, EXT_RANK[r.ext ?? ""] ?? 0);
+      if (r.flags) {
+        flags ??= new Map();
+        for (const [k, f] of r.flags) {
+          const prev = flags.get(k) ?? {};
+          flags.set(k, {
+            ...(prev.writable === false || f.writable === false
+              ? { writable: false }
+              : prev.writable === true || f.writable === true
+                ? { writable: true }
+                : {}),
+            ...(prev.enumerable === false || f.enumerable === false
+              ? { enumerable: false }
+              : prev.enumerable === true || f.enumerable === true
+                ? { enumerable: true }
+                : {}),
+            ...(prev.configurable === false || f.configurable === false
+              ? { configurable: false }
+              : prev.configurable === true || f.configurable === true
+                ? { configurable: true }
+                : {}),
+          });
+        }
+      }
+    }
+    return { ...(rank > 0 ? { ext: EXT_BY_RANK[rank - 1]! } : {}), ...(flags ? { flags } : {}) };
+  },
+});

@@ -54,7 +54,8 @@ export function iterabilityKind(a: Abs): IterabilityKind {
   if (s.k === "eff") return s.eff === "generator" ? "total" : "may";
   if (s.k === "prim") return s.type === "string" ? "total" : "definite";
   if (s.k === "obj") {
-    if (s.slots["@@iterator"]) return "total";
+    const iterSlot = s.slots["@@iterator"];
+    if (iterSlot) return iterSlot.optional === true ? "may" : "total";
     return s.open ? "may" : "definite";
   }
   // brand 只是名义标签，不改变结构可迭代性（issue #147）：
@@ -148,23 +149,23 @@ export function asyncIterabilityKind(a: Abs): IterabilityKind {
         ? "may"
         : "total";
   }
-  if (
-    s.k === "obj" &&
-    !s.slots["@@iterator"] &&
-    s.slots["@@asyncIterator"]
-  ) {
-    return "total";
+  if (s.k === "obj") {
+    const asyncSlot = s.slots["@@asyncIterator"];
+    if (asyncSlot && asyncSlot.optional !== true) return "total";
+    const syncKind = iterabilityKind(a);
+    if (asyncSlot?.optional === true) return syncKind === "total" ? "total" : "may";
+    return syncKind;
   }
-  // brand 同步口径（issue #147）：内层仅异步可迭代（只有 @@asyncIterator 槽）
-  // → total；其余委派 iterabilityKind（其 brand 臂按内层结构面判）。
+  // brand 同步口径（issue #147）：内层异步迭代协议面同理（必需 ⇒ total；
+  // 可选 ⇒ 同步可迭代时 total，否则 may）；其余委派 iterabilityKind。
   if (s.k === "brand") {
     const ish = s.shape.shape;
-    if (
-      ish.k === "obj" &&
-      !ish.slots["@@iterator"] &&
-      ish.slots["@@asyncIterator"]
-    ) {
-      return "total";
+    if (ish.k === "obj") {
+      const asyncSlot = ish.slots["@@asyncIterator"];
+      if (asyncSlot && asyncSlot.optional !== true) return "total";
+      const syncKind = iterabilityKind(a);
+      if (asyncSlot?.optional === true) return syncKind === "total" ? "total" : "may";
+      return syncKind;
     }
   }
   return iterabilityKind(a);

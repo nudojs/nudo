@@ -375,6 +375,13 @@ function predAsJs(p: Pred, v: string, a: Abs): string {
       // 此前落 default "true" ⇒ guard 面对 NaN/±Infinity 恒放行（比 `check`
       // 宽且无台账）；与 `.int()` 的 `Number.isInteger` 同口径投影。
       return `Number.isFinite(${v})`;
+    case "startsWith":
+    case "endsWith": {
+      if (!termIsValue(p.t, a)) return "true";
+      const method = p.op === "startsWith" ? "startsWith" : "endsWith";
+      const arg = JSON.stringify(p.op === "startsWith" ? p.prefix : p.suffix);
+      return `(typeof ${v} === "string" && ${v}.${method}(${arg}))`;
+    }
     case "gt":
     case "ge":
     case "lt":

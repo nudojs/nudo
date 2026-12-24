@@ -113,6 +113,7 @@ export function checkMemoKey(
     // 证据不得互为陈旧命中：无证据那档会把有证据的 drift 吞掉，有证据那档
     // 会把 drift 回放进无证据的检查（假阳）。
     fromKey(identityOpts.from),
+    identityOpts.emitContractEntryOnly === true ? "eo1" : "eo0",
   ].join("|");
 }
 

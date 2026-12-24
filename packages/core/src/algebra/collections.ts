@@ -740,6 +740,7 @@ function refIdentKeyOf(a: Abs | undefined): object | undefined {
   if (!a) return undefined;
   if (isLitKey(litKeyOf(a))) return undefined;
   if (isDomainShared(a)) return undefined;
+  if (isOpaqueBrandKey(a)) return undefined; // 构造器失败 bare 实例：非确定引用
   const k = a.shape.k;
   if (k === "obj" || k === "arr" || k === "tuple" || k === "fn" || k === "brand" || k === "eff") {
     return a as object;
@@ -747,6 +748,17 @@ function refIdentKeyOf(a: Abs | undefined): object | undefined {
   // symbol：同引用同符号（strictEqAbs 同口径；symbol-id 侧表另有细分，此处只取同引用恒等）
   if (k === "prim" && a.shape.type === "symbol") return a as object;
   return undefined;
+}
+
+/** 键是 opaque brand（内层 unknown，如方法桥 bare 实例）：任何集合查询
+ *  都必须是保守未知，不得从其它键的表项 join 出精确值（构造器失败留下
+ *  的半初始化条目不能当作该接收者的真实状态）。 */
+function isOpaqueBrandKey(a: Abs | undefined): boolean {
+  return !!a && a.shape.k === "brand" && (a.shape as { shape: Abs }).shape.shape.k === "unknown";
+}
+
+function opaqueBoolAbs(): Abs {
+  return abs({ k: "prim", type: "boolean" }, undefined, undefined, "path");
 }
 
 /**
@@ -916,6 +928,25 @@ function weakMapEntryKey(el: Abs): { key: Abs | undefined; keyUnknown: boolean }
   }
   if (s.k === "arr") return { key: s.element, keyUnknown: false };
   return { key: undefined, keyUnknown: true };
+}
+
+/** WeakMap 构造条目 Value = Get(entry, "1")：缺省/空槽是 undefined；
+ *  开放条目或非 tuple/obj 的代表形态不可判 → unknown（不猜）。 */
+function weakMapEntryValue(el: Abs): Abs {
+  let s: Abs["shape"] = el.shape;
+  while (s.k === "brand") s = s.shape.shape;
+  if (s.k === "tuple") {
+    if (s.holes?.includes(1)) return undefAbs();
+    return s.elements[1] ?? undefAbs();
+  }
+  if (s.k === "obj" || s.k === "fn") {
+    const slot1 = s.slots?.["1"];
+    if (slot1) return slot1.value;
+    if (s.k === "obj" && (s.open === true || s.index)) return unknown;
+    return undefAbs();
+  }
+  if (s.k === "arr") return unknown;
+  return unknown;
 }
 
 /**
@@ -1114,8 +1145,43 @@ export function ctorArgDefinitelyInvalid(
  * Bug 15：new WeakMap/WeakSet(iterable) —— Map/Set 同口径的 iterable 实参校验
  * （非可迭代字面量 / prim 条目·元素 / WeakMap prim 键 → 原生 TypeError，
  * NudoThrow 由调用边界收成 throws）；缺省/nullish/空串合法 → 空 brand。
- * 弱持有条目表不建模（key 身份不在分析域）。
+ *
+ * WeakMap 条目表按 Abs 引用身份建模（与 Map 的 identEntries 同口径）：
+ * 私有字段降级代码（`__classPrivateFieldGet/Set`）以 receiver `this` 为键
+ * 读写 WeakMap，身份表精确后 `get/has/delete` 才能跟随 set/write；非字面量
+ * 键的未知/抽象写入仍走 shadow（保守上界），不会折假 exact miss。
+ * WeakSet 仍保守（无 WeakMap 私有字段需求，保持既有诚实域）。
  */
+function initWeakMapTable(table: MapTable, iterable: Abs | undefined): void {
+  if (!iterable) return;
+  if (iterable.term?.op === "lit" && (iterable.term.value === null || iterable.term.value === undefined)) {
+    return;
+  }
+  const from = elementsFrom(iterable);
+  if (!from.exact) {
+    // 代表条目不是完整构造清单：保留 cardinalityUnknown，任何 get/has 保守。
+    table.cardinalityUnknown = true;
+    return;
+  }
+  for (const el of from.els) {
+    const keyInfo = weakMapEntryKey(el);
+    const value = weakMapEntryValue(el);
+    if (keyInfo.keyUnknown) {
+      // 条目键不可判（开放对象/索引对象/抽象代表）→ 键可能是任一新引用；
+      // 记入 shadow 而不是按已知身份折叠，后续查询保守。
+      mapTableSet(table, keyInfo.key ?? unknown, value);
+      continue;
+    }
+    if (classifyCanBeHeldWeakly(keyInfo.key).k === "def") {
+      // 确定非法键由 ctorArgDefinitelyInvalid 先定抛；若调用方绕过该校验，
+      // fail-closed 不把非法键当可查询条目。
+      table.cardinalityUnknown = true;
+      continue;
+    }
+    mapTableSet(table, keyInfo.key ?? unknown, value);
+  }
+}
+
 export function makeWeakCollectionAbs(
   name: "WeakMap" | "WeakSet",
   iterable: Abs | undefined,
@@ -1123,7 +1189,14 @@ export function makeWeakCollectionAbs(
   if (ctorArgDefinitelyInvalid(name, iterable)) {
     throw new NudoThrow(errorTypeAbs("TypeError"));
   }
-  return brandOf(name);
+  if (name === "WeakMap") {
+    const m = brandOf("WeakMap");
+    const table = emptyMapTable();
+    initWeakMapTable(table, iterable);
+    mapTables.set(m as object, table);
+    return m;
+  }
+  return brandOf("WeakSet");
 }
 
 export function makeMapAbs(iterable?: Abs): Abs {
@@ -1367,6 +1440,7 @@ export function mapSetEntry(mapAbs: Abs, key: Abs | undefined, value: Abs): Abs 
  * 特定且无 shadow 时）。any/unknown 等无引用身份的抽象键删除 → 身份条目
  * 降级 shadow（键可能就是任一身份键，size/get 回保守）。 */
 export function mapDeleteEntry(mapAbs: Abs, key: Abs | undefined): Abs {
+  if (isOpaqueBrandKey(key)) return opaqueBoolAbs();
   const t = mapTableForWrite(mapAbs);
   const k = litKeyOf(key);
   if (isLitKey(k)) {
@@ -1437,6 +1511,7 @@ function joinAll(els: Abs[]): Abs | undefined {
 
 /** Map#get：命中字面量/身份 key → 精确；miss / 未知 key / maybeAbsent / shadow 并 undefined */
 export function mapGetEntry(mapAbs: Abs, key: Abs | undefined): Abs {
+  if (isOpaqueBrandKey(key)) return unknown;
   const t = mapTableForRead(mapAbs);
   if (!t) return unknown;
   // 通道已放宽：动态键可能以 unknown 值覆盖任一键 ⇒ 任一键的值都是 unknown
@@ -1496,6 +1571,7 @@ export function mapGetEntry(mapAbs: Abs, key: Abs | undefined): Abs {
 
 /** Map#has：字面量 miss 折 exact false 时，get 必须是 undefined（不可再并 value） */
 export function mapHasEntry(mapAbs: Abs, key: Abs | undefined): Abs {
+  if (isOpaqueBrandKey(key)) return opaqueBoolAbs();
   const t = mapTableForRead(mapAbs);
   if (!t) return unknown;
   // BUG-230：代表表 ⇒ 在场性不可知（既不能折 exact true 也不能折 exact false）

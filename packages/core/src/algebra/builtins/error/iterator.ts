@@ -14,8 +14,8 @@
  * - abstractSeqIteratorAbs 长度不可知**不挂静态元素侧表**（不声明长度）：
  *   next() 折 {value: el ∪ undefined, done: boolean 域}（可能已耗尽），
  *   spread/for-of 走 unbounded join 保守面（不折精确长度）。BUG-364 起
- *   元素域另挂 `abstractSeqElemTables`（单代表，不参与长度判定）供
- *   $elems / Array.from / dts 读取。
+ *   元素域另挂 `abstractSeqElemTables`（state/iter-meta.ts；单代表，
+ *   不参与长度判定）供 $elems / Array.from / dts 读取。
  * - 每次调用产出新迭代器对象（markFreshInstance，R2b）；条目投影供
  *   dispatch.ts 的 Map/Set 迭代 case 复用。
  * - Bug 198：collectionIteratorFor 产出**接收者 live 视图**的迭代器（条目
@@ -44,11 +44,30 @@ import { undefAbs, applyCallbackValue, validateCallableArg } from "../../hof.ts"
 import { pTrue } from "../../pred.ts";
 import { emptyEnv } from "../../ast-env.ts";
 import { defaultLeakBudget } from "../../diagnostics/leak.ts";
-import { NudoThrow } from "../../diagnostics/nudo-throw.ts";
+import { NudoThrow, isNudoThrow } from "../../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { litTruth } from "../../state/runtime-state.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
 import { registerGenElements, registerGenDrain, matchIterElements, genDrainViewOf } from "../../state/match-iter.ts";
+import {
+  registerIterForkState,
+  noteIterTouch,
+  isIterForkDiverged,
+  iterOpaqueElementOf,
+  captureIterStateRaw,
+  restoreIterStateRaw,
+  equalIterStateRaw,
+  type IterForkHooks,
+} from "../../state/iter-transaction.ts";
+import {
+  setIterExactRemaining,
+  iterExactRemainingOf,
+  setIterRestOf,
+  iterRestOf,
+  setAbstractSeqElement,
+  abstractSeqElementTableOf,
+  type IterRest,
+} from "../../state/iter-meta.ts";
 import { absFunction } from "../../abs-fn.ts";
 import { markFreshInstance } from "../../key/instance-id.ts";
 import { setPropFlags } from "../invariants.ts";
@@ -86,29 +105,24 @@ type IterStep =
   | { k: "maybe"; value: Abs };
 
 /** 迭代消费面（终端助手方法共用）：els = 已枚举剩余元素（迭代序）；
- *  known = 元素个数**确切**；tail = 长度不可判时的尾部元素域。 */
-interface IterRest {
-  els: Abs[];
-  known: boolean;
-  tail?: Abs;
-}
-
-/** 本模块自建迭代器的剩余长度是否**确切**（惰性助手判断结果长度的静态
- *  事实；只说明「会不会确定耗尽」，元素数由消费面实时给出）。 */
-const exactLenTables = new WeakMap<object, boolean>();
+ *  known = 元素个数**确切**；tail = 长度不可判时的尾部元素域。
+ *  （类型与侧表由 state/iter-meta.ts 承载，便于 $copy / heap codec 迁移。） */
 
 function exactRemaining(a: Abs | undefined): boolean {
-  return a !== undefined && exactLenTables.get(a as object) === true;
+  if (a !== undefined && isIterForkDiverged(a)) return false;
+  return a !== undefined && iterExactRemainingOf(a);
 }
 
-/** 自建迭代器的剩余元素消费面（终端助手方法 / 助手消费视图共用）。 */
-const restTables = new WeakMap<object, () => IterRest>();
-
 function restOf(a: Abs): IterRest {
-  const f = restTables.get(a as object);
+  // Fork divergence: length unknown; elements collapse to the conservative
+  // joined domain (never replay the exact pre-fork remainder).
+  if (isIterForkDiverged(a)) {
+    return { els: [], known: false, tail: iterOpaqueElementOf(a) ?? unknown };
+  }
+  const f = iterRestOf(a);
   if (f) return f();
-  // $copy 派生副本只迁移 match-iter 侧表（消费视图随身份迁移、本表不迁）——
-  // 终端助手从消费视图取剩余（长度确切：本表只在该视图存在时登记）
+  // 兜底：$copy 派生副本若缺少 rest 侧表（旧快照路径），仍可从迁移后的
+  // 消费视图取剩余（长度确切：该视图只在 lenKnown 时登记）
   const gv = genDrainViewOf(a);
   if (gv) return { els: gv.drain(), known: true };
   return { els: [], known: false, tail: unknown };
@@ -234,7 +248,7 @@ function flattenLenExact(v: Abs): boolean {
   if (v.shape.k === "tuple" || v.shape.k === "never") return true;
   if (isSetAbs(v) || isMapAbs(v)) return collectionExactLen(v) !== undefined;
   if (getRuntimeBridge().builtinExactIterableElems(v) !== undefined) return true;
-  if (matchIterElements(v) !== undefined) return true;
+  if (matchIterElements(v) != null) return true;
   if (genDrainViewOf(v) !== undefined) return true;
   if (v.shape.k === "brand") return flattenLenExact(v.shape.shape);
   return false;
@@ -264,20 +278,90 @@ interface IterLenState {
  * 的数据依赖以 tail / dataDependent 表达）——数据依赖长度**不挂视图**，
  * 长度只由终端助手方法按实际消费报告。
  */
+type LazyHelperStateHooks = {
+  capture(): unknown;
+  restore(state: unknown): void;
+  equal(a: unknown, b: unknown): boolean;
+};
+
 function makeLazyIterator(
   pull: () => IterStep,
-  opts: { lenKnown: boolean; lenKnownNow?: (st: IterLenState) => boolean },
+  opts: {
+    lenKnown: boolean;
+    lenKnownNow?: (st: IterLenState) => boolean;
+    source?: Abs;
+    sourceSubset?: boolean;
+    state?: LazyHelperStateHooks;
+  },
 ): Abs {
   const pending: Abs[] = [];
   let drained = false;
   let tail: Abs | undefined;
+  let iterRef: Abs | undefined;
+
+  type ExactLazySnap = {
+    k: "exact";
+    pending: Abs[];
+    drained: boolean;
+    tail: Abs | undefined;
+    helper: unknown;
+    source: unknown;
+  };
+  type OpaqueLazySnap = {
+    k: "opaque";
+    el: Abs;
+    possible: ExactLazySnap[];
+  };
+  type LazySnap = ExactLazySnap | OpaqueLazySnap;
+
+  /** Conservative fork-merged state (undefined = exact cursor). */
+  let lazyOpaque: { el: Abs; possible: ExactLazySnap[] } | undefined;
+  const peekLazyOpaque = (): { el: Abs; possible: ExactLazySnap[] } | undefined =>
+    lazyOpaque;
+
+  const captureExactState = (): ExactLazySnap => ({
+    k: "exact",
+    pending: [...pending],
+    drained,
+    tail,
+    helper: opts.state?.capture(),
+    source: opts.source ? captureIterStateRaw(opts.source) : undefined,
+  });
+  const installExactState = (s: ExactLazySnap): void => {
+    pending.length = 0;
+    for (const v of s.pending) pending.push(v);
+    drained = s.drained;
+    tail = s.tail;
+    opts.state?.restore(s.helper);
+    if (opts.source) restoreIterStateRaw(opts.source, s.source);
+  };
+  const helperEqual = (a: unknown, b: unknown): boolean =>
+    opts.state ? opts.state.equal(a, b) : Object.is(a, b);
+  const exactStateEqual = (a: ExactLazySnap, b: ExactLazySnap): boolean => {
+    if (a.drained !== b.drained || a.tail !== b.tail) return false;
+    if (a.pending.length !== b.pending.length) return false;
+    for (let i = 0; i < a.pending.length; i++) {
+      if (a.pending[i] !== b.pending[i]) return false;
+    }
+    if (!helperEqual(a.helper, b.helper)) return false;
+    return equalIterStateRaw(opts.source, a.source, b.source);
+  };
+  const cloneExactState = (s: ExactLazySnap): ExactLazySnap => ({
+    ...s,
+    pending: [...s.pending],
+  });
+  const dedupExact = (xs: ExactLazySnap[]): ExactLazySnap[] => {
+    const out: ExactLazySnap[] = [];
+    for (const x of xs) if (!out.some((y) => exactStateEqual(x, y))) out.push(x);
+    return out;
+  };
 
   /** 当前剩余长度是否确切：创建期静态事实 ∪ 消费后的动态判定。 */
   const lenKnownOf = (): boolean =>
-    opts.lenKnown || (opts.lenKnownNow?.({ tail, drained }) ?? false);
+    !peekLazyOpaque() && (opts.lenKnown || (opts.lenKnownNow?.({ tail, drained }) ?? false));
 
-  /** 拉下一个产出（销毁性：结果直接交给 next()）。 */
-  const step = (): IterStep => {
+  /** Exact single-step pull (no fork touch / no opaque interception). */
+  const stepExact = (): IterStep => {
     const queued = pending.shift();
     if (queued !== undefined) return { k: "value", value: queued };
     if (drained) return { k: "done" };
@@ -289,9 +373,22 @@ function makeLazyIterator(
     return s;
   };
 
+  /** 拉下一个产出（销毁性：结果直接交给 next()）。 */
+  const step = (): IterStep => {
+    const op0 = peekLazyOpaque();
+    if (op0) return { k: "maybe", value: op0.el };
+    noteIterTouch(iterRef);
+    const op1 = peekLazyOpaque();
+    if (op1) return { k: "maybe", value: op1.el };
+    return stepExact();
+  };
+
   /** 把可枚举的剩余元素拉到 pending 至少 n 个（peek 的非推进面用；遇到
    *  maybe 停——剩余面由 tail 域承担）。 */
   const ensure = (n: number): void => {
+    if (peekLazyOpaque()) return;
+    noteIterTouch(iterRef);
+    if (peekLazyOpaque()) return;
     while (!drained && tail === undefined && pending.length < n) {
       const s = pull();
       if (s.k === "value") {
@@ -306,13 +403,24 @@ function makeLazyIterator(
   const materialize = (): void => ensure(Number.POSITIVE_INFINITY);
 
   const drainRest = (): Abs[] => {
+    if (peekLazyOpaque()) return [];
+    noteIterTouch(iterRef);
+    if (peekLazyOpaque()) return [];
     materialize();
+    if (peekLazyOpaque()) return [];
     const out = pending.splice(0, pending.length);
     return tail === undefined ? out : [...out, tail];
   };
 
   const consumeRest = (): IterRest => {
+    const op0 = peekLazyOpaque();
+    if (op0) return { els: [], known: false, tail: op0.el };
+    noteIterTouch(iterRef);
+    const op1 = peekLazyOpaque();
+    if (op1) return { els: [], known: false, tail: op1.el };
     materialize();
+    const op2 = peekLazyOpaque();
+    if (op2) return { els: [], known: false, tail: op2.el };
     const els = pending.splice(0, pending.length);
     return { els, known: lenKnownOf(), tail };
   };
@@ -322,27 +430,181 @@ function makeLazyIterator(
     return [...pending];
   };
 
+  const stepResultAbs = (s: IterStep): Abs => {
+    if (s.k === "done") return iterResultAbs(undefAbs(), true);
+    if (s.k === "value") return iterResultAbs(s.value, false);
+    return abs(
+      {
+        k: "obj",
+        slots: {
+          value: { value: joinAbs(s.value, undefAbs()) },
+          done: { value: bool() },
+        },
+      },
+      undefined,
+      undefined,
+      "partial",
+    );
+  };
+
+  const thrownKind = (a: Abs): string =>
+    a.shape.k === "brand" ? a.shape.name : "Error";
+
+  /** NFA step over possible lazy states: each state carries its own helper
+   * closure state and coupled source cursor snapshot so callbacks/indices and
+   * filtered/taken counts are evaluated per arm path (exact value joins). */
+  const opaqueLazyNext = (): Abs => {
+    const op = lazyOpaque!;
+    if (op.possible.length === 0) {
+      return abs(
+        {
+          k: "obj",
+          slots: {
+            value: { value: joinAbs(op.el, undefAbs()) },
+            done: { value: bool() },
+          },
+        },
+        undefined,
+        undefined,
+        "partial",
+      );
+    }
+    const prevSourceRaw = opts.source ? captureIterStateRaw(opts.source) : undefined;
+    const results: Abs[] = [];
+    const thrown: Abs[] = [];
+    const nextStates: ExactLazySnap[] = [];
+    try {
+      for (const st of op.possible) {
+        installExactState(st);
+        lazyOpaque = undefined;
+        try {
+          const s = stepExact();
+          results.push(stepResultAbs(s));
+          nextStates.push(captureExactState());
+        } catch (e) {
+          if (isNudoThrow(e)) thrown.push(e.absValue);
+          else throw e;
+        } finally {
+          lazyOpaque = op;
+        }
+      }
+    } finally {
+      if (opts.source && prevSourceRaw !== undefined) {
+        restoreIterStateRaw(opts.source, prevSourceRaw);
+      }
+      lazyOpaque = {
+        el: op.el,
+        possible: dedupExact(nextStates.length > 0 ? nextStates : op.possible),
+      };
+    }
+    if (thrown.length > 0) {
+      const joinedThrow = thrown.reduce((a, b) => joinAbs(a, b));
+      if (results.length === 0) throw new NudoThrow(joinedThrow);
+      recordMayThrow({
+        kind: [...new Set(thrown.map(thrownKind))].sort().join("|") || "Error",
+        cause: "forked lazy iterator callback throw",
+      });
+    }
+    if (results.length === 0) return stepResultAbs({ k: "done" });
+    return results.length === 1 ? results[0]! : results.reduce((a, b) => joinAbs(a, b));
+  };
+
+  const lazyHooks: IterForkHooks = {
+    capture(): unknown {
+      if (lazyOpaque) {
+        const snap: OpaqueLazySnap = {
+          k: "opaque",
+          el: lazyOpaque.el,
+          possible: lazyOpaque.possible.map(cloneExactState),
+        };
+        return snap;
+      }
+      return captureExactState();
+    },
+    restore(raw): void {
+      const s = raw as LazySnap;
+      if (s.k === "opaque") {
+        lazyOpaque = {
+          el: s.el,
+          possible: s.possible.map(cloneExactState),
+        };
+        pending.length = 0;
+        drained = true;
+        tail = undefined;
+        return;
+      }
+      lazyOpaque = undefined;
+      installExactState(s);
+    },
+    equal(aRaw, bRaw): boolean {
+      const a = aRaw as LazySnap;
+      const b = bRaw as LazySnap;
+      if (a.k === "opaque" || b.k === "opaque") {
+        if (a.k !== "opaque" || b.k !== "opaque") return false;
+        if (a.el !== b.el || a.possible.length !== b.possible.length) return false;
+        return a.possible.every((x, i) => exactStateEqual(x, b.possible[i]!));
+      }
+      return exactStateEqual(a, b);
+    },
+    canRestore(): boolean {
+      return true;
+    },
+    opaqueInfo(raw) {
+      const s = raw as LazySnap;
+      return s.k === "opaque"
+        ? { diverged: true, el: s.el }
+        : { diverged: false };
+    },
+    merge(statesRaw): unknown {
+      const possible: ExactLazySnap[] = [];
+      const values: Abs[] = [];
+      let sawUnknown = false;
+      for (const raw of statesRaw) {
+        const s = raw as LazySnap;
+        if (s.k === "opaque") {
+          values.push(s.el);
+          for (const p of s.possible) possible.push(cloneExactState(p));
+          continue;
+        }
+        possible.push(cloneExactState(s));
+        for (const v of s.pending) values.push(v);
+        if (s.tail !== undefined) values.push(s.tail);
+        if (!s.drained && s.tail === undefined && s.pending.length === 0) {
+          sawUnknown = true;
+        }
+      }
+      const dedup = dedupExact(possible);
+      if (sawUnknown && opts.sourceSubset && opts.source) {
+        const srcEl =
+          iterOpaqueElementOf(opts.source) ?? abstractSeqElementOf(opts.source);
+        if (srcEl !== undefined) values.push(srcEl);
+      }
+      const el = sawUnknown && !opts.sourceSubset
+        ? unknown
+        : values.length === 0
+          ? unknown
+          : joinDomain(values);
+      lazyOpaque = { el, possible: dedup };
+      pending.length = 0;
+      drained = true;
+      tail = undefined;
+      const snap: OpaqueLazySnap = {
+        k: "opaque",
+        el,
+        possible: dedup.map(cloneExactState),
+      };
+      return snap;
+    },
+  };
+
   const next = absFunction(
     [],
     {
       body: noBody,
       apply: (): Abs => {
+        if (peekLazyOpaque()) return opaqueLazyNext();
         const s = step();
-        if (s.k === "done") return iterResultAbs(undefAbs(), true);
-        if (s.k === "value") return iterResultAbs(s.value, false);
-        // done 不可判：value 域 = 元素域 ∪ undefined（原生 done 时 value 为 undefined）
-        return abs(
-          {
-            k: "obj",
-            slots: {
-              value: { value: joinAbs(s.value, undefAbs()) },
-              done: { value: bool() },
-            },
-          },
-          undefined,
-          undefined,
-          "partial",
-        );
+        return stepResultAbs(s);
       },
     },
     { ctor: false },
@@ -352,6 +614,8 @@ function makeLazyIterator(
     "@@iterator": { value: absFunction([], { body: noBody }, { ctor: false }) },
   };
   const iter = abs({ k: "obj", slots }, undefined, undefined, "partial");
+  iterRef = iter;
+  registerIterForkState(iter, lazyHooks);
   // Bug 314：@@iterator 返自身
   setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
   const helpers = iteratorHelperSlots(iter);
@@ -359,8 +623,8 @@ function makeLazyIterator(
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   for (const k of Object.keys(helpers)) setPropFlags(iter, k, { enumerable: false });
-  exactLenTables.set(iter as object, opts.lenKnown);
-  restTables.set(iter as object, consumeRest);
+  setIterExactRemaining(iter, opts.lenKnown);
+  setIterRestOf(iter, consumeRest);
   if (opts.lenKnown) {
     registerGenDrain(iter, {
       drain: drainRest,
@@ -408,7 +672,16 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
             return { k: "value", value: runCb(fn, [s.value, numLit(i++)]) };
           },
           // 消费后：map 不改变元素数——整条剩余序列确定枚举 ⇒ 长度确切
-          { lenKnown: exactRemaining(src), lenKnownNow: (st) => st.tail === undefined },
+          {
+            lenKnown: exactRemaining(src),
+            lenKnownNow: (st) => st.tail === undefined,
+            source: src,
+            state: {
+              capture: () => ({ i }),
+              restore: (raw) => { i = (raw as { i: number }).i; },
+              equal: (a, b) => (a as { i: number }).i === (b as { i: number }).i,
+            },
+          },
         );
       }),
     },
@@ -450,7 +723,25 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
             }
           },
           // 消费后：确定枚举到 done 且谓词真值全确定 ⇒ 长度确切
-          { lenKnown: false, lenKnownNow: (st) => st.tail === undefined && !dataDependent },
+          {
+            lenKnown: false,
+            lenKnownNow: (st) => st.tail === undefined && !dataDependent,
+            source: src,
+            sourceSubset: true,
+            state: {
+              capture: () => ({ i, dataDependent }),
+              restore: (raw) => {
+                const r = raw as { i: number; dataDependent: boolean };
+                i = r.i;
+                dataDependent = r.dataDependent;
+              },
+              equal: (a, b) => {
+                const x = a as { i: number; dataDependent: boolean };
+                const y = b as { i: number; dataDependent: boolean };
+                return x.i === y.i && x.dataDependent === y.dataDependent;
+              },
+            },
+          },
         );
       }),
     },
@@ -469,7 +760,16 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
               if (r.els.length === 0 && r.tail === undefined) return { k: "done" };
               return { k: "maybe", value: joinDomain(r.els, r.tail) };
             },
-            { lenKnown: false },
+            {
+              lenKnown: false,
+              source: src,
+              sourceSubset: true,
+              state: {
+                capture: () => ({ pulled }),
+                restore: (raw) => { pulled = (raw as { pulled: boolean }).pulled; },
+                equal: (a, b) => (a as { pulled: boolean }).pulled === (b as { pulled: boolean }).pulled,
+              },
+            },
           );
         }
         let left = limit;
@@ -481,7 +781,17 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
             return s;
           },
           // 消费后：取满 limit / 源确定耗尽 ⇒ 长度确切（与源的剩余可知性无关）
-          { lenKnown: exactRemaining(src), lenKnownNow: (st) => st.tail === undefined },
+          {
+            lenKnown: exactRemaining(src),
+            lenKnownNow: (st) => st.tail === undefined,
+            source: src,
+            sourceSubset: true,
+            state: {
+              capture: () => ({ left }),
+              restore: (raw) => { left = (raw as { left: number }).left; },
+              equal: (a, b) => (a as { left: number }).left === (b as { left: number }).left,
+            },
+          },
         );
       }),
     },
@@ -498,7 +808,16 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
               if (r.els.length === 0 && r.tail === undefined) return { k: "done" };
               return { k: "maybe", value: joinDomain(r.els, r.tail) };
             },
-            { lenKnown: false },
+            {
+              lenKnown: false,
+              source: src,
+              sourceSubset: true,
+              state: {
+                capture: () => ({ pulled }),
+                restore: (raw) => { pulled = (raw as { pulled: boolean }).pulled; },
+                equal: (a, b) => (a as { pulled: boolean }).pulled === (b as { pulled: boolean }).pulled,
+              },
+            },
           );
         }
         let skipped = false;
@@ -516,7 +835,17 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
             return pullSrc();
           },
           // 消费后：确定枚举到 done ⇒ 长度确切（跳过数与源一致）
-          { lenKnown: exactRemaining(src), lenKnownNow: (st) => st.tail === undefined },
+          {
+            lenKnown: exactRemaining(src),
+            lenKnownNow: (st) => st.tail === undefined,
+            source: src,
+            sourceSubset: true,
+            state: {
+              capture: () => ({ skipped }),
+              restore: (raw) => { skipped = (raw as { skipped: boolean }).skipped; },
+              equal: (a, b) => (a as { skipped: boolean }).skipped === (b as { skipped: boolean }).skipped,
+            },
+          },
         );
       }),
     },
@@ -547,7 +876,31 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
             }
           },
           // 消费后：确定枚举到 done 且每次展开长度确切 ⇒ 总长度确切
-          { lenKnown: false, lenKnownNow: (st) => st.tail === undefined && !dataDependent },
+          {
+            lenKnown: false,
+            lenKnownNow: (st) => st.tail === undefined && !dataDependent,
+            source: src,
+            state: {
+              capture: () => ({ i, queue: [...queue], dataDependent }),
+              restore: (raw) => {
+                const r = raw as { i: number; queue: Abs[]; dataDependent: boolean };
+                i = r.i;
+                queue.length = 0;
+                queue.push(...r.queue);
+                dataDependent = r.dataDependent;
+              },
+              equal: (a, b) => {
+                const x = a as { i: number; queue: Abs[]; dataDependent: boolean };
+                const y = b as { i: number; queue: Abs[]; dataDependent: boolean };
+                if (x.i !== y.i || x.dataDependent !== y.dataDependent) return false;
+                if (x.queue.length !== y.queue.length) return false;
+                for (let k = 0; k < x.queue.length; k++) {
+                  if (x.queue[k] !== y.queue[k]) return false;
+                }
+                return true;
+              },
+            },
+          },
         );
       }),
     },
@@ -662,6 +1015,14 @@ export interface CollectionLiveEntries {
   takeAll(): Abs[];
   /** 剩余未访问条目（重读当前表；**不**标记） */
   rest(): Abs[];
+  /** Fork transaction state hooks (optional; built-in views implement them). */
+  captureState?(): unknown;
+  restoreState?(state: unknown): void;
+  equalState?(a: unknown, b: unknown): boolean;
+  /** Remaining entries for a captured state (projected, non-mutating). */
+  restState?(state: unknown): Abs[];
+  /** Next entry for a captured state (projected, non-mutating). */
+  peekState?(state: unknown): Abs | undefined;
 }
 
 /** 条目身份：字面量 → 值标记（Map 键 / Set 元素值唯一）；引用 → Abs 身份 */
@@ -692,6 +1053,8 @@ export function collectionLiveEntries(recv: Abs): CollectionLiveEntries | undefi
     return key === undefined ? e : collectionEntryId(key);
   };
   const entries = (): Abs[] => (isMap ? mapEntriesAbs(recv) : setElementsAbs(recv));
+  const visitedIds = (state: unknown): Set<unknown> =>
+    new Set(((state as { visited?: unknown[] } | undefined)?.visited ?? []) as unknown[]);
   return {
     take: (): Abs | undefined => {
       for (const e of entries()) {
@@ -719,6 +1082,35 @@ export function collectionLiveEntries(recv: Abs): CollectionLiveEntries | undefi
         out.push(e);
       }
       return out;
+    },
+    captureState: (): unknown => ({ visited: [...visited] }),
+    restoreState: (state: unknown): void => {
+      visited.clear();
+      for (const id of visitedIds(state)) visited.add(id);
+    },
+    equalState: (a: unknown, b: unknown): boolean => {
+      const av = visitedIds(a);
+      const bv = visitedIds(b);
+      if (av.size !== bv.size) return false;
+      for (const id of av) if (!bv.has(id)) return false;
+      return true;
+    },
+    restState: (state: unknown): Abs[] => {
+      const seen = visitedIds(state);
+      const out: Abs[] = [];
+      for (const e of entries()) {
+        if (seen.has(idOf(e))) continue;
+        out.push(e);
+      }
+      return out;
+    },
+    peekState: (state: unknown): Abs | undefined => {
+      const seen = visitedIds(state);
+      for (const e of entries()) {
+        if (seen.has(idOf(e))) continue;
+        return e;
+      }
+      return undefined;
     },
   };
 }
@@ -769,16 +1161,213 @@ function selfIteratorFn(iter: Abs): Abs {
  * takeAll / rest 每次重读接收者当前表）；快照模式（live 缺省）仍登记
  * 静态侧表（静态视图：Array.from / 展开 / for-of 的精确长度）。
  */
+type CIterExactState =
+  | { k: "snap"; i: number }
+  | { k: "live"; state: unknown; uncapturable?: boolean };
+
+type CIterOpaqueSnap = {
+  k: "opaque";
+  el: Abs;
+  possible: CIterExactState[];
+};
+
+type CIterForkSnapshot = CIterExactState | CIterOpaqueSnap;
+
+function isCIterOpaque(s: CIterForkSnapshot): s is CIterOpaqueSnap {
+  return s.k === "opaque";
+}
+
+function ciExactEqual(
+  a: CIterExactState,
+  b: CIterExactState,
+  live?: CollectionLiveEntries,
+): boolean {
+  if (a.k !== b.k) return false;
+  if (a.k === "snap" && b.k === "snap") return a.i === b.i;
+  if (a.k === "live" && b.k === "live") {
+    return live?.equalState ? live.equalState(a.state, b.state) : Object.is(a.state, b.state);
+  }
+  return false;
+}
+
 export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries): Abs {
   const state = { i: 0 };
   // Bug 54：消费位 live 视图——next() 推进时收缩；迭代消费（spread /
   // for-of / Array.from / 解构）经 drain 从当前位取剩余并排空
   const liveEls: Abs[] = [...els];
+  let iterRef: Abs | undefined;
+  /** Conservative fork-merged cursor set (undefined = exact single cursor). */
+  let forkOpaque: { el: Abs; possible: CIterExactState[] } | undefined;
+  const cloneExact = (s: CIterExactState): CIterExactState => ({ ...s });
+  const exactEqual = (a: CIterExactState, b: CIterExactState): boolean =>
+    ciExactEqual(a, b, live);
+  const remainingOfState = (s: CIterExactState): Abs[] | undefined => {
+    if (s.k === "snap") return els.slice(Math.max(0, Math.min(s.i, els.length)));
+    if (!live?.restState) return undefined;
+    return live.restState(s.state);
+  };
+  const dedupStates = (xs: CIterExactState[]): CIterExactState[] => {
+    const out: CIterExactState[] = [];
+    for (const x of xs) if (!out.some((y) => exactEqual(x, y))) out.push(x);
+    return out;
+  };
+  const opaqueNext = (): Abs => {
+    const op = forkOpaque!;
+    if (op.possible.length === 0) {
+      return abs(
+        {
+          k: "obj",
+          slots: {
+            value: { value: joinAbs(op.el, undefAbs()) },
+            done: { value: bool() },
+          },
+        },
+        undefined,
+        undefined,
+        "partial",
+      );
+    }
+    const values: Abs[] = [];
+    let hasDone = false;
+    const nextStates: CIterExactState[] = [];
+    for (const st of op.possible) {
+      if (st.k === "snap") {
+        if (st.i < els.length) {
+          values.push(els[st.i]!);
+          nextStates.push({ k: "snap", i: st.i + 1 });
+        } else {
+          hasDone = true;
+          nextStates.push({ ...st });
+        }
+        continue;
+      }
+      if (!live?.restoreState || !live.captureState) {
+        hasDone = true;
+        nextStates.push({ ...st });
+        continue;
+      }
+      live.restoreState(st.state);
+      const v = live.take();
+      const nextState = live.captureState();
+      if (v === undefined) {
+        hasDone = true;
+        nextStates.push({ k: "live", state: nextState });
+      } else {
+        values.push(v);
+        nextStates.push({ k: "live", state: nextState });
+      }
+    }
+    op.possible = dedupStates(nextStates);
+    const p0 = op.possible[0];
+    if (p0?.k === "live" && live?.restoreState) live.restoreState(p0.state);
+    if (p0?.k === "snap") state.i = p0.i;
+    if (values.length === 0) return iterResultAbs(undefAbs(), true);
+    const liveResult = iterResultAbs(joinDomain(values), false);
+    return hasDone
+      ? joinAbs(liveResult, iterResultAbs(undefAbs(), true))
+      : liveResult;
+  };
+  const hooks: IterForkHooks = {
+    capture(): unknown {
+      if (forkOpaque) {
+        const snap: CIterOpaqueSnap = {
+          k: "opaque",
+          el: forkOpaque.el,
+          possible: forkOpaque.possible.map(cloneExact),
+        };
+        return snap;
+      }
+      if (live) {
+        if (!live.captureState) return { k: "live", state: null, uncapturable: true };
+        return { k: "live", state: live.captureState() };
+      }
+      return { k: "snap", i: state.i };
+    },
+    restore(raw): void {
+      const s = raw as CIterForkSnapshot;
+      if (isCIterOpaque(s)) {
+        forkOpaque = { el: s.el, possible: s.possible.map(cloneExact) };
+        const p0 = forkOpaque.possible[0];
+        if (p0?.k === "live" && live?.restoreState) live.restoreState(p0.state);
+        if (p0?.k === "snap") state.i = p0.i;
+        return;
+      }
+      forkOpaque = undefined;
+      if (s.k === "snap") {
+        state.i = s.i;
+        liveEls.length = 0;
+        for (let i = Math.min(s.i, els.length); i < els.length; i++) liveEls.push(els[i]!);
+      } else if (live?.restoreState) {
+        live.restoreState(s.state);
+      }
+    },
+    equal(aRaw, bRaw): boolean {
+      const a = aRaw as CIterForkSnapshot;
+      const b = bRaw as CIterForkSnapshot;
+      if (isCIterOpaque(a) || isCIterOpaque(b)) {
+        if (!isCIterOpaque(a) || !isCIterOpaque(b)) return false;
+        if (a.possible.length !== b.possible.length) return false;
+        if (a.el !== b.el) return false;
+        return a.possible.every((x, i) => exactEqual(x, b.possible[i]!));
+      }
+      return exactEqual(a, b);
+    },
+    canRestore(raw): boolean {
+      const s = raw as CIterForkSnapshot;
+      if (isCIterOpaque(s)) return !s.possible.some((x) => x.k === "live");
+      if (s.k === "live") return !!live?.captureState && !!live?.restoreState;
+      return true;
+    },
+    failClosed(): void {
+      const el = liveDomain ?? joinDomain(els);
+      forkOpaque = { el, possible: [] };
+    },
+    opaqueInfo(raw) {
+      const s = raw as CIterForkSnapshot;
+      return isCIterOpaque(s)
+        ? { diverged: true, el: s.el }
+        : { diverged: false };
+    },
+    merge(statesRaw): unknown {
+      const possible: CIterExactState[] = [];
+      const domains: Abs[] = [];
+      let hasUnknown = false;
+      for (const raw of statesRaw) {
+        const s = raw as CIterForkSnapshot;
+        if (isCIterOpaque(s)) {
+          domains.push(s.el);
+          for (const p of s.possible) possible.push({ ...p });
+          continue;
+        }
+        possible.push({ ...s });
+        const rem = remainingOfState(s);
+        if (rem === undefined) hasUnknown = true;
+        else for (const v of rem) domains.push(v);
+      }
+      const dedup = dedupStates(possible);
+      let el: Abs;
+      if (hasUnknown || domains.length === 0) el = hasUnknown ? unknown : joinDomain(domains);
+      else el = joinDomain(domains);
+      forkOpaque = { el, possible: dedup };
+      const p0 = dedup[0];
+      if (p0?.k === "live" && live?.restoreState) live.restoreState(p0.state);
+      if (p0?.k === "snap") state.i = p0.i;
+      const snap: CIterOpaqueSnap = {
+        k: "opaque",
+        el,
+        possible: dedup.map(cloneExact),
+      };
+      return snap;
+    },
+  };
   const next = absFunction(
     [],
     {
       body: noBody,
       apply: (): Abs => {
+        if (forkOpaque) return opaqueNext();
+        noteIterTouch(iterRef);
+        if (forkOpaque) return opaqueNext();
         if (live) {
           const v = live.take();
           if (v === undefined) return iterResultAbs(undefAbs(), true);
@@ -793,6 +1382,16 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
     },
     { ctor: false },
   );
+  // dts 元素域承载：集合迭代器的元素域跟随 next 的结果值域（不能在迭代器
+  // 本体挂 facets.genElements——那是「长度未知代表元」承载位，会让 elemsOf /
+  // 展开把精确 / live 序列误当单代表）。next 上挂元素域代表，service 的
+  // iteratorDtsType 在无本体 genElements 时读取，`[Symbol.iterator]()` 返回
+  // 的迭代器从此发布 `IterableIterator<T>` 而非 unknown。
+  const liveDomain =
+    els.length > 0 ? els.reduce((x, y) => joinAbs(x, y)) : undefined;
+  if (liveDomain !== undefined) {
+    next.facets = { ...(next.facets ?? {}), genElements: [liveDomain] };
+  }
   const slots: Record<string, { value: Abs }> = {
     next: { value: next },
     "@@iterator": { value: absFunction([], { body: noBody }, { ctor: false }) },
@@ -809,6 +1408,9 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
    * `enumerable:false`（原生在原型上，Object.keys(iter) 仍为 []）。
    */
   const drainRemaining = (): Abs[] => {
+    if (forkOpaque) return [];
+    noteIterTouch(iterRef);
+    if (forkOpaque) return [];
     if (live) return live.takeAll();
     const remaining = [...liveEls];
     liveEls.length = 0;
@@ -821,6 +1423,8 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
     undefined,
     els.every((e) => e.conf === "exact") ? "exact" : "path",
   );
+  iterRef = iter;
+  registerIterForkState(iter, hooks);
   // Bug 314：@@iterator 返自身（原生 it[Symbol.iterator]() === it）——槽值
   // 换成 relation fn（returnType = 本迭代器）。占位（noBody）先建再换：
   // relation fn 的 returnType 需引用迭代器自身（先有迭代器后有 fn）。
@@ -836,8 +1440,8 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
   for (const k of Object.keys(helperSlots)) setPropFlags(iter, k, { enumerable: false });
   // BUG-114：快照 / live 集合迭代器的剩余长度都**确切**（元素数由消费面
   // 实时给出）——惰性助手的 lenKnown / 终端助手据此判定结果长度。
-  exactLenTables.set(iter as object, true);
-  restTables.set(iter as object, () => ({ els: drainRemaining(), known: true }));
+  setIterExactRemaining(iter, true);
+  setIterRestOf(iter, () => ({ els: drainRemaining(), known: true }));
   if (!live) registerGenElements(iter, liveEls);
   registerGenDrain(iter, {
     drain: drainRemaining,
@@ -902,6 +1506,24 @@ export function collectionIteratorFor(
         },
         takeAll: (): Abs[] => raw.takeAll().map(project),
         rest: (): Abs[] => raw.rest().map(project),
+        ...(raw.captureState ? { captureState: (): unknown => raw.captureState!() } : {}),
+        ...(raw.restoreState
+          ? { restoreState: (s: unknown): void => raw.restoreState!(s) }
+          : {}),
+        ...(raw.equalState
+          ? { equalState: (a: unknown, b: unknown): boolean => raw.equalState!(a, b) }
+          : {}),
+        ...(raw.restState
+          ? { restState: (s: unknown): Abs[] => raw.restState!(s).map(project) }
+          : {}),
+        ...(raw.peekState
+          ? {
+              peekState: (s: unknown): Abs | undefined => {
+                const e = raw.peekState!(s);
+                return e === undefined ? undefined : project(e);
+              },
+            }
+          : {}),
       }
     : undefined;
   return collectionIteratorAbs(projected, live);
@@ -913,18 +1535,20 @@ function collectionJoinOrUnknown(els: Abs[]): Abs {
 }
 
 /**
- * BUG-364：长度未知序列迭代器的**元素域代表**侧表。
+ * BUG-364：长度未知序列迭代器的**元素域代表**侧表（state/iter-meta.ts）。
  *
  * 与静态元素表（registerGenElements）刻意分离：本表**不声明长度**——消费
  * 面（`$elems`）只取元素域（单代表），迭代次数仍走 unbounded 口径（0 次
  * 出口与出口 join 保留）。若误用静态元素表，`sideIterLen` 会读到代表元素
  * 个数 1，把长度未知的迭代器折成「恰好一项」（少 0 次出口、丢失 sound）。
  */
-const abstractSeqElemTables = new WeakMap<object, Abs>();
 
 /** 长度未知序列迭代器的元素域（无登记 → undefined）。 */
 export function abstractSeqElementOf(a: Abs): Abs | undefined {
-  return abstractSeqElemTables.get(a as object);
+  return (
+    abstractSeqElementTableOf(a) ??
+    (isIterForkDiverged(a) ? iterOpaqueElementOf(a) : undefined)
+  );
 }
 
 /**
@@ -941,7 +1565,14 @@ export function abstractSeqElementOf(a: Abs): Abs | undefined {
  * （解构假抛）、dts 发 `IterableIterator<unknown>`。现在按「单代表元素域」
  * 登记（abstractSeqElemTables + facets.genElements），长度语义不变。
  */
-export function abstractSeqIteratorAbs(el: Abs): Abs {
+export type SeqIteratorAbsOptions = {
+  /** 同步 `@@iterator` 槽：required（默认，必有）/ optional（可能缺）/ absent */
+  syncIterator?: "required" | "optional" | "absent";
+  /** 异步 `@@asyncIterator` 槽：默认 absent */
+  asyncIterator?: "required" | "optional" | "absent";
+};
+
+export function abstractSeqIteratorAbs(el: Abs, opts?: SeqIteratorAbsOptions): Abs {
   const next = absFunction(
     [],
     {
@@ -962,10 +1593,24 @@ export function abstractSeqIteratorAbs(el: Abs): Abs {
     },
     { ctor: false },
   );
-  const slots: Record<string, { value: Abs }> = {
+  const syncMode = opts?.syncIterator ?? "required";
+  const asyncMode = opts?.asyncIterator ?? "absent";
+  const placeholder = (): Abs => absFunction([], { body: noBody }, { ctor: false });
+  const slots: Record<string, { value: Abs; optional?: boolean }> = {
     next: { value: next },
-    "@@iterator": { value: absFunction([], { body: noBody }, { ctor: false }) },
   };
+  if (syncMode !== "absent") {
+    slots["@@iterator"] = {
+      value: placeholder(),
+      ...(syncMode === "optional" ? { optional: true } : {}),
+    };
+  }
+  if (asyncMode !== "absent") {
+    slots["@@asyncIterator"] = {
+      value: placeholder(),
+      ...(asyncMode === "optional" ? { optional: true } : {}),
+    };
+  }
   const iter = abs(
     {
       k: "obj",
@@ -975,12 +1620,20 @@ export function abstractSeqIteratorAbs(el: Abs): Abs {
     undefined,
     "partial",
   );
-  // Bug 314：同 collectionIteratorAbs——@@iterator 返自身
-  setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
+  // Bug 314：同 collectionIteratorAbs——@@iterator 返自身；异步迭代协议同理。
+  const setProtocol = (key: string, mode: "required" | "optional" | "absent"): void => {
+    if (mode === "absent") return;
+    setSlot(slots, key, {
+      value: selfIteratorFn(iter),
+      ...(mode === "optional" ? { optional: true } : {}),
+    });
+    setPropFlags(iter, key, { enumerable: false });
+  };
+  setProtocol("@@iterator", syncMode);
+  setProtocol("@@asyncIterator", asyncMode);
   setPropFlags(iter, "next", { enumerable: false });
-  setPropFlags(iter, "@@iterator", { enumerable: false });
   // BUG-364：元素域代表（消费面 `$elems` 读本表；长度仍未知，见上）。
-  abstractSeqElemTables.set(iter as object, el);
+  setAbstractSeqElement(iter, el);
   // dts 的 `IterableIterator<T>` 元素域真值源（facets.genElements）。
   // 与生成器对象同口径：数组投影面浅拷贝、元素按引用共享；不登记静态
   // 元素表 ⇒ 长度探针不会命中（unbounded 语义保持）。

@@ -314,8 +314,8 @@ export function scanClassSurface(
     collectReturns(fnNode.body as SurfaceNode | undefined, returns);
     // 0 条 = 无 return（或只从嵌套函数返回）；≥2 条 = 多分支 ⇒ 都不猜
     if (returns.length !== 1) return undefined;
-    const ret = returns[0]!.argument as SurfaceNode | undefined;
-    if (ret === undefined) return undefined;
+    const ret = returns[0]!.argument as SurfaceNode | null | undefined;
+    if (ret == null) return undefined;
     if (ret.type === "MemberExpression") {
       const obj = ret.object as SurfaceNode | undefined;
       const prop = ret.property as SurfaceNode | undefined;

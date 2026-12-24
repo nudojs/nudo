@@ -81,9 +81,9 @@
 |---|---|
 | **现象** | Bug 805 / 827 的「**按实参选 arm**」在收割面无法实现（此前只能给 union 返回面） |
 | **根因** | `Abs` 的 fn 形状只带**单个**返回面，没有 overload 集合的承载位 |
-| **修法（2026-11-04 落地）** | fn shape 增**可选** `overloads?: FnOverload[]`（缺省不出现 ⇒ 旧形状逐字节不变）。消费点：`instantiateReturn` 按**声明序首个命中** arm（同元数 + 逐参 leq，arm 内 α 各自 bind/subst）派发返回位；零命中回落 union 返回面（不新造 may-throw）。harvest 顶层函数面与方法面共用 `collectOverloadArms`（Bug 807 两路同形）；`HarvestSig` 增 `overloads` 随磁盘缓存往返（`HARVEST_DISK_ABI` v13→v14，旧缓存干净 miss）；subst / snapshot 搬运；`absKey` 纳入（memo/fingerprint 不串）。**口径**：union 面（`paramTypes`/`returnType`）仍是权威外延面——`leqAbs` / `formatShape` / dts / schema / guard 只读它；overloads 是**派发精化**，不是赋值语义。 |
+| **修法（2026-11-04 落地）** | fn shape 增**可选** `overloads?: FnOverload[]`（缺省不出现 ⇒ 旧形状逐字节不变）。消费点：`instantiateReturn` 按**声明序首个命中** arm（同元数 + 逐参 leq，arm 内 α 各自 bind/subst）派发返回位；零命中回落 union 返回面（不新造 may-throw）。harvest 顶层函数面与方法面共用 `collectOverloadArms`（Bug 807 两路同形）；`HarvestSig` 增 `overloads` 随磁盘缓存往返（`HARVEST_DISK_ABI` v13→v14，旧缓存干净 miss）；subst / snapshot 搬运；`absKey` 纳入（memo/fingerprint 不串）。**口径**：union 面（`paramTypes`/`returnType`）仍是权威外延面——`leqAbs` / `formatShape` / schema / guard 只读它（dts 顶层函数声明面在 `overloads` 存在时逐 arm 发射，缺省仍读 union 面）；overloads 是**派发精化**，不是赋值语义。 |
 | **测试锚** | `abs-overload-dispatch.test.ts`（10）、`harvest--overload-set-2.part.ts`（6，含 JSON 往返）、`harvest--method-two-paths.part.ts`；e2e：types-only 包双 overload，`nudo check` 由 2 条 L2 假红 → OK（与 `tsc --strict` exit 0 对齐）；金标 223 全绿 |
-| **状态** | **已修（2026-11-04）**。残余：dts 导出面仍投影 union 签名（重载声明不逐条发射——TS 消费方可接受 union 面；逐条 overload 发射属独立投影增强） |
+| **状态** | **已修（2026-11-04）；dts 重载声明面（2026-12-20）**。权威 Abs（`combinedAbs`）fn 形状带 `overloads.length > 1` 时，顶层函数声明逐 arm 按声明序发射重载（named / default 具名本地 / alias / `export =` / 类成员；JSDoc 只发一次；匿名 default 无法多声明，回落 fn union 面单签名）。无 overloads 的既有单一主签名输出逐字节不变；函数值类型仍由 `dts-type` 按 `{ (a0: …): …; … }` 对象调用签名渲染，TS 输入声明权威仍是 `tsc` |
 
 ---
 
@@ -146,14 +146,15 @@
   ├─ A2 + A8  callable 面（类 ≠ 可调用值）           ✅ 已启用（2026-11-05，含残余精度批次）
   ├─ A10    原型对象自有键集承载位                    ✅ 已启用（2026-11-05，含内建原型对拍）
   └─ A11    生成器 brand("Generator")                ✅ 已启用（2026-11-05，含 TReturn）
-第 3 层（求值模型层，独立于 Abs 表示）                  ⏳ 残余 = 全量真挂起
+第 3 层（求值模型层，独立于 Abs 表示）                  ⏳ 混合真挂起已落地；残余 = fallback 体全量 CPS
   └─ A1 步骤 1（快照 + $join 折回）已落地（2026-11-04，wrong-exact 消灭）；
      步骤 2 触发点骨架已落地（2026-11-05，零回归）；
      步骤 3 延迟体已落地（2026-11-07，首消费点跑体 + 求值收口排空）；
      步骤 4 挂起点绑定回放已落地（2026-11-07，c3/c4 native 1 / "a" 精确）；
-     残余：全量真挂起（非绑定类副作用时序，需 CPS 级改造）、
+     2026-12-17 线性安全体宿主生成器真挂起 + fallback 按 yield 段效果时间轴已落地；
+     残余：fallback 体任意宿主调用执行时序（全量 CPS）、
      步骤 2 的 conf 可提升机制、求值隔离（按用户约定搁置）
-     （见 generator-laziness.md 文末两份实施记录）
+     （见 generator-laziness.md 文末实施记录）
 ```
 
 **每层的门槛**：动 Abs 形状的层，必须先跑**全仓门禁**（含 `check-recall-gold` / `check-gold` /

@@ -639,6 +639,27 @@ export function strictEqAbs(a: Abs, b: Abs): boolean | undefined {
     if (k === "obj" || k === "arr" || k === "tuple" || k === "fn" || k === "brand" || k === "eff") {
       return true;
     }
+    // 同一变量的 sum 表示（heap transaction 合并条件加键后的目标值等）：
+    // 若所有分支都是引用语义对象/函数，原生 `x === x` 恒 true（引用自反）。
+    if (k === "sum") {
+      const members = (a.shape as Extract<Shape, { k: "sum" }>).members;
+      if (
+        members.length > 0 &&
+        members.every((m) => {
+          const mk = m.shape.k;
+          return (
+            mk === "obj" ||
+            mk === "arr" ||
+            mk === "tuple" ||
+            mk === "fn" ||
+            mk === "brand" ||
+            mk === "eff"
+          );
+        })
+      ) {
+        return true;
+      }
+    }
     if (k === "prim" && a.shape.type === "symbol") return true;
   }
   // Symbol 身份：同 Abs 引用 → true；两个独立 Symbol() → false（侧表 id）。

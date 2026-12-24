@@ -5,7 +5,7 @@
  * 真实临时目录夹具（defaultLoadModule 真实读盘，与 CLI 路径一致）。
  */
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import {
@@ -14,7 +14,22 @@ import {
   encodeConstraint,
   decodeConstraint,
 } from "../contract-surface.ts";
-import { numLit, strLit, abs as makeAbs, number, shape, fn } from "@nudojs/core";
+import {
+  andC,
+  array,
+  brand,
+  eff,
+  numLit,
+  record,
+  strLit,
+  abs as makeAbs,
+  number,
+  shape,
+  fn,
+  klass,
+  string,
+  tuple,
+} from "@nudojs/core";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -111,6 +126,10 @@ export function g() {
   return 2;
 }
 
+export function h() {
+  return 3;
+}
+
 export function add(a) {
   return a + 1;
 }
@@ -120,6 +139,7 @@ import { fn, number } from "@nudojs/core";
 export const f = { skip: true, returns: number() };
 export const g = { opaque: true };
 export const add = fn({ a: number() }, number());
+export const h = { opaque: true, deprecated: "use g" };
 `,
     });
     const file = join(root, "lib.js");
@@ -131,12 +151,19 @@ export const add = fn({ a: number() }, number());
       const f = entries.find((e) => e.fn === "f");
       const g = entries.find((e) => e.fn === "g");
       const add = entries.find((e) => e.fn === "add");
+      const h = entries.find((e) => e.fn === "h");
       expect(f).toBeDefined();
       expect(g).toBeDefined();
       expect(add).toBeDefined();
+      expect(h).toBeDefined();
       expect(f!.escape).toBe("skip");
       expect(g!.escape).toBe("opaque");
       expect(add!.escape).toBeUndefined();
+      expect(h!.escape).toBe("opaque");
+      expect(h!.deprecation).toEqual({ reason: "use g" });
+      expect(formatContractSurfaceLine(h!)).toBe(
+        "  h  [handwritten]  ()  [opaque]  [deprecated: use g]",
+      );
       expect(formatContractSurfaceLine(f!)).toBe(
         "  f  [handwritten]  (x: any)  [skip] → number()",
       );
@@ -253,5 +280,189 @@ describe("契约编解码保留 __proto__ 键", () => {
     const decFn = dec.fields!.cb!.constraint.fn!;
     expect(Object.keys(decFn.params)).toContain("__proto__");
     expect(Object.getPrototypeOf(decFn.params)).toBeNull();
+  });
+
+  it("encode / decode round-trips tuple, brand and eff constraints with nested fields and holes", () => {
+    const c = fn(
+      {
+        t: tuple([number(), shape({ k: number() }), number()], {
+          rest: array(number()),
+          holes: [1],
+        }),
+        d: brand("Date", shape({ tag: number() })),
+        p: eff("promise", array(number())),
+        g: eff("generator", number()),
+      },
+      number(),
+    );
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const enc = encodeConstraint(c, codec);
+    const dec = decodeConstraint(enc, codec.nodes);
+    const params = dec.fn!.params;
+    expect(params.t!.tuple?.holes).toEqual([1]);
+    expect(params.t!.tuple?.elements).toHaveLength(3);
+    expect(params.t!.tuple?.rest?.element?.prim).toBe("number");
+    expect(params.d!.brand?.name).toBe("Date");
+    expect(params.d!.brand?.shape.fields?.tag?.constraint.prim).toBe("number");
+    expect(params.p!.eff?.kind).toBe("promise");
+    expect(params.p!.eff?.inner.element?.prim).toBe("number");
+    expect(params.g!.eff?.kind).toBe("generator");
+    expect(params.g!.eff?.inner.prim).toBe("number");
+  });
+
+  it("encode / decode round-trips record index and readonly field flags", () => {
+    const c = fn(
+      {
+        rec: record(string(), number()),
+        obj: andC(
+          shape({ n: number().readonly(), opt: string().optional() }),
+          record(number(), string()),
+        ),
+      },
+      number(),
+    );
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const enc = encodeConstraint(c, codec);
+    const dec = decodeConstraint(enc, codec.nodes);
+    const params = dec.fn!.params;
+    expect(params.rec!.index?.key.prim).toBe("string");
+    expect(params.rec!.index?.value.prim).toBe("number");
+    expect(params.obj!.index?.key.prim).toBe("number");
+    expect(params.obj!.index?.value.prim).toBe("string");
+    expect(params.obj!.fields?.n?.readonly).toBe(true);
+    expect(params.obj!.fields?.opt?.optional).toBe(true);
+    expect(params.obj!.fields?.n?.constraint.prim).toBe("number");
+  });
+});
+
+describe("contractSurface binder cache round-trip", () => {
+  const allFiles = (dir: string): string[] => {
+    if (!existsSync(dir)) return [];
+    const out: string[] = [];
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) out.push(...allFiles(p));
+      else out.push(p);
+    }
+    return out;
+  };
+
+  it("persists cross-slot binders in the contract cache and serves identical cold/warm surfaces", async () => {
+    const src = `
+export function read(c) {
+  return c.value;
+}
+`;
+    const sidecar = `import { bind, brand, fn, number, ref, shape } from "@nudojs/core";
+const R = bind("R", brand("Counter", shape({ value: number() })));
+export const read = fn({ c: R }, ref("R").at("value"));
+`;
+    const root = makeFixture({
+      "package.json": JSON.stringify({
+        name: "d",
+        type: "module",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "lib.js": src,
+      "lib.nudo.js": sidecar,
+    });
+    const file = join(root, "lib.js");
+    const cold = await contractSurface(file);
+    const warm = await contractSurface(file);
+    expect(formatContractSurfaceLine(warm.find((e) => e.fn === "read")!)).toBe(
+      formatContractSurfaceLine(cold.find((e) => e.fn === "read")!),
+    );
+    const cacheFiles = allFiles(join(root, ".nudo", "cache"));
+    expect(cacheFiles.length).toBeGreaterThan(0);
+    const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
+    expect(raw).toContain('"v":15');
+    expect(raw).toContain('"binders"');
+    expect(raw).toContain('"brand"');
+  });
+
+  it("persists export-root deprecation metadata across constraint cache round-trip and surface output", async () => {
+    const src = `
+export function legacy(x) {
+  return x + 1;
+}
+`;
+    const sidecar = `import { fn, number } from "@nudojs/core";
+export const legacy = fn({ x: number() }, number()).deprecated("use modern");
+`;
+    const root = makeFixture({
+      "package.json": JSON.stringify({
+        name: "d",
+        type: "module",
+        private: true,
+        nudo: { cache: true },
+      }),
+      "lib.js": src,
+      "lib.nudo.js": sidecar,
+    });
+    const file = join(root, "lib.js");
+    const cold = await contractSurface(file);
+    const warm = await contractSurface(file);
+    const coldLegacy = cold.find((e) => e.fn === "legacy")!;
+    const warmLegacy = warm.find((e) => e.fn === "legacy")!;
+    expect(coldLegacy.deprecation).toEqual({ reason: "use modern" });
+    expect(warmLegacy.deprecation).toEqual({ reason: "use modern" });
+    expect(formatContractSurfaceLine(warmLegacy)).toContain("[deprecated: use modern]");
+    expect(formatContractSurfaceLine(warmLegacy)).toBe(formatContractSurfaceLine(coldLegacy));
+    const cacheFiles = allFiles(join(root, ".nudo", "cache"));
+    const raw = cacheFiles.map((p) => readFileSync(p, "utf8")).join("\n");
+    expect(raw).toContain('"deprecation"');
+    expect(raw).toContain("use modern");
+
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const encoded = encodeConstraint(
+      fn({ x: number() }, number()).deprecated("codec reason"),
+      codec as never,
+    );
+    const decoded = decodeConstraint(encoded, codec.nodes);
+    expect(decoded.deprecation).toEqual({ reason: "codec reason" });
+  });
+
+  it("round-trips klass class contracts through the contract-surface constraint codec", () => {
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const contract = klass(
+      "Counter",
+      shape({ n: number(), inc: fn({ by: number() }, number()) }),
+      fn({ n: number() }),
+      { version: string() },
+    );
+    const encoded = encodeConstraint(contract, codec as never);
+    expect(encoded.klass?.name).toBe("Counter");
+    const decoded = decodeConstraint(encoded, codec.nodes);
+    expect(decoded.klass?.name).toBe("Counter");
+    expect(decoded.klass?.instance.fields?.n?.constraint.prim).toBe("number");
+    expect(decoded.klass?.ctor.params.n?.prim).toBe("number");
+    expect(decoded.klass?.statics?.version?.prim).toBe("string");
+    expect(decoded.klass?.instance.fields?.inc?.constraint.fn?.returns?.prim).toBe("number");
+  });
+
+  it("round-trips klass extends through the contract-surface constraint codec", () => {
+    const codec = { nodes: [], thunkIndex: new Map() };
+    const base = klass(
+      "Base",
+      shape({ id: number() }),
+      fn({ id: number() }),
+      { kind: string() },
+    );
+    const derived = klass(
+      "Derived",
+      shape({ tag: string() }),
+      undefined,
+      undefined,
+      { extends: base },
+    );
+    const encoded = encodeConstraint(derived, codec as never);
+    expect(encoded.klass?.extends?.name).toBe("Base");
+    expect(encoded.klass?.ctorInherited).toBe(true);
+    const decoded = decodeConstraint(encoded, codec.nodes);
+    expect(decoded.klass?.extends?.name).toBe("Base");
+    expect(decoded.klass?.ctorInherited).toBe(true);
+    expect(Object.keys(decoded.klass!.ctor.params)).toEqual(["id"]);
+    expect(decoded.klass?.extends?.statics?.kind?.prim).toBe("string");
   });
 });

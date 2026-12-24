@@ -201,7 +201,7 @@ nudo test src/ --both-paths --only add,clamp   # 只对指定函数开启合成
 
 ## 机器可读与代数面
 
-`--json` 输出 `CaseJson` v1 —— **仅单文件**；不能与 `--abs` 或 `--freeze` 组合 —— 含 `version` / `file` / `summary` / `functions[].cases[]`（外延的 `args` / `result` / `throws`，以及可得时无损的 `argsAbs` / `resultAbs` / `intension`），并在其上加 `assertions` 汇总。节选（有裁剪）：
+`--json` 输出 `CaseJson` v1 —— 单文件输出裸 `CaseJson`；多文件（或展开为多个文件的目录）输出 `CaseJsonMulti` 信封（`kind:"multi"`、聚合 `summary`、逐文件 `reports[]`、顶层 `pathErrors[]` / `targetErrors[]`）；不能与 `--abs` 或 `--freeze` 组合 —— 含 `version` / `file` / `summary` / `functions[].cases[]`（外延的 `args` / `result` / `throws`，以及可得时无损的 `argsAbs` / `resultAbs` / `intension`），并在其上加 `assertions` 汇总。节选（有裁剪）：
 
 ```json
 {
@@ -261,7 +261,7 @@ nudo test src/ --both-paths --only add,clamp   # 只对指定函数开启合成
 | `--only <names>` | 搭配 `--both-paths`：把合成收敛到指定函数（逗号分隔） |
 | `--dry-run` | 搭配 `--freeze`：打印 unified diff 而不写盘 |
 | `--exit-on-diff` | 搭配 `--freeze --dry-run`：diff 非空时 exit `1` |
-| `--json` | `CaseJson`（单文件；不能与 `--abs` / `--freeze` 组合） |
+| `--json` | `CaseJson`（单文件）或 `CaseJsonMulti`（多文件；不能与 `--abs` / `--freeze` 组合） |
 | `--abs` | 代数面（同 `check --abs`），随后是 case 报告 |
 
 完整旗标与退出码表：[CLI 参考](../api/cli-reference.md#nudo-test)。

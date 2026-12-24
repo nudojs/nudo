@@ -26,6 +26,7 @@
 | `check-corpus-freshness.mjs` | 真实包语料安装版本 ↔ npm latest 新鲜度提醒 | `docs/check-real-packages.md` 的刷新义务 |
 | `check-diff-face.mjs` | 加法预算门禁（源码净增 / 新增源码与测试文件 + PR 任务书完整性） | `.github/workflows/ci.yml`（pull_request）、`check:diff-face` |
 | `check-external-links.mjs` | 站点外链周检（不进 PR 门禁） | `.github/workflows/docs-links.yml` |
+| `fuzz-differential.ts` | 受控差分 fuzzer：seeded 生成合法 JS 函数体，走 differential harness 分类并最小化 mismatch/failure；不写仓库，`--out` 才落盘 | `fuzz:diff`、`.github/workflows/ci.yml`（schedule/workflow_dispatch 非阻断限时步骤）、手动 `--self-test` |
 | `check-fs-input-tests.mjs` | 经 `fs` 读仓库级输入的测试必须登记在 `fs-input-tests.mjs` | `lint:hygiene` |
 | `check-hygiene.mjs` | 静态卫生门禁（空 catch / 测试 harness / console.log / LSP 遍历白名单 / 已发布包清单） | `lint:hygiene` |
 | `check-test-names.mjs` | 测试文件名不得带缺陷/批次编号 | `lint:hygiene` |
@@ -46,10 +47,12 @@
 | `package-vitest-config.mjs` | 包内 vitest 配置的共享实现 | `packages/*/vitest.config.ts` |
 | `run-fs-input-tests.mjs` | 跑 `fs-input-tests.mjs` 清单里的测试 | `test:fs-input`（CI 增量路径） |
 | `scan-real-packages.ts` | 语料包 `nudo check` 扫描报告生成 | `docs/check-real-packages.md` |
+| `scan-unsupported-reasons.ts` | 真实包语料 unsupported/ fork fail-closed 按 reason 统计（local/fallback、受影响文件 / warning / event；受影响文件附 `warningFns` 入口函数），`--check` 对 `scripts/unsupported-reasons-baseline.json` 棘轮门禁（`--update-baseline` 刷新基线） | `stats:unsupported`（手动 Phase 4 证据）、`stats:unsupported:check`（`ci.yml` lint job）、手动 `--update-baseline` |
+| `sample-entry-precision.ts` | 语料入口级精度抽样（`entrySignatures` / `entryUnknown` / `entryImprecise` 按文件·包·汇总；`--out` 写 JSON、`--compare` 对照 flag 关基线逐入口 diff；`--modules` 可选建相对 import 模块图，默认深度 4） | `stats:entry-precision`（手动 Phase 4 入口收益证据，不进 CI gate） |
 | `test-baseline.mjs` | 全仓已知失败集合按宿主固化与机器对比 | `test:baseline`（AGENT.md 验证配方） |
 | `test-local.mjs` | 本地测试快车道（`--changed` / `--fast` / `--e2e` / `--oracle`） | `test:local`（CONTRIBUTING.md）、`.github/workflows/release.yml`（发布前 e2e/oracle gate） |
 | `verify-doc-examples.sh` | 站点文档 `verify` 代码块的输出钉 | `verify:docs`（`ci.yml`） |
 | `verify-examples.sh` | `docs/examples` 命令矩阵 + 输出钉 | `verify:examples`（`ci.yml`） |
-| `verify-readme-links.mjs` | 仓库内指向站点路由的绝对链接校验（离线确定性） | `verify:links`（`ci.yml`） |
+| `verify-readme-links.mjs` | 文档链接校验：站点绝对路由 + `docs/`/站点相对 Markdown 链接 + 本仓 GitHub blob/tree 文件路径（离线确定性，剥代码块） | `verify:links`（`ci.yml`） |
 | `wait-ci-green.sh` | 等同 SHA 的 CI 绿判定（fail-closed 轮询） | `.github/workflows/release.yml`、`.github/workflows/docs-deploy.yml` |
 | `workspace-aliases.mjs` | `@nudojs/*` 别名单源（tsconfig.paths + vitest alias） | `check-aliases.mjs`、`vitest.config.ts`、`packages/*/vitest.config.ts` |

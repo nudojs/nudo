@@ -31,6 +31,8 @@ import {
   mergeCheckIssues,
 } from "@nudojs/service";
 import { runAbsView } from "./shared.ts";
+import { writeCheckCacheBundle } from "./check-cache-locator.ts";
+import { scheduleBatchWrite } from "./check-batch-cache.ts";
 import {
   docsDiagnosticCodes,
   dualEntryIssue,
@@ -42,6 +44,8 @@ import {
 } from "../check-json-map.ts";
 import { shouldEmitGha, shouldPrintDocsLinks } from "../check-ci-flags.ts";
 import { DIAG } from "@nudojs/core/internal";
+import { typedLintIssues } from "./check-lint.ts";
+import { formatCheckSummaryLine, noteCheckSummaryReport } from "./check-summary.ts";
 import type { CheckCacheState, RunCheckOptions } from "./check.ts";
 
 // 诊断 → 文档深链：问题码映射到 reference/diagnostics.md 的显式锚点。
@@ -52,7 +56,6 @@ const DOCS_DIAGNOSTICS =
 function printDocsLinks(issues: Array<{ code?: string }>): void {
   const codes = docsDiagnosticCodes(issues);
   if (codes.length === 0) return;
-  console.log("");
   console.log("docs");
   for (const code of codes) {
     console.log(`  ${code} → ${DOCS_DIAGNOSTICS}#${code.replaceAll(":", "-")}`);
@@ -90,17 +93,16 @@ function hasAnalysisFailure(report: { issues: CheckIssue[] }): boolean {
 
 /** #1 onboarding 块：issues 段之后、docs 段之前（措辞是文档/verify-examples 同步基线） */
 function printOnboardingBlock(): void {
-  console.log("");
   console.log("onboarding");
   console.log(
-    "  every error above is an L2 entry may-throw — unconstrained entry points, not broken contracts.",
+    "  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).",
   );
   console.log(
     "  no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:",
   );
-  console.log("    nudo init                      write an adoption baseline config (L2 → warning)");
-  console.log("    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file");
-  console.log("    nudo check --profile adoption  preview the gate with L2 as warnings");
+  console.log("  nudo init — write a near-strict baseline config (unconstrained L2 → warning)");
+  console.log("  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file");
+  console.log("  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings");
 }
 
 // ---------------------------------------------------------------------------
@@ -194,15 +196,35 @@ export function formatSyntaxErrorBlock(filePath: string, source: string, info: S
  * lossy 占位（shape 为 undefined）⇒ formatAbs 会炸 ⇒ 这里用空 signatures
  * 的壳只取目标 issue 的形状（issue 的 JSON 字段与签名无关）。
  */
-function jsonIssueShape(issue: CheckIssue): CheckJson["issues"][number] | undefined {
+function jsonIssueShape(
+  issue: CheckIssue,
+  file = "",
+): CheckJson["issues"][number] | undefined {
   const shell: CheckReport = {
-    file: "",
+    file,
     issues: [issue],
     ok: true,
     signatures: [],
     summary: { errors: 0, warnings: 0, infos: 0, functions: 0 },
   };
   return serializeCheckJson(shell).issues[0];
+}
+
+/**
+ * P4.3：剥除 `--lint` 派生诊断（live 瞬态，与 dual-entry 同缓存口径：写盘
+ * 前剥除 + 读回后剥除 + 本轮按 flag 单一来源注入 ⇒ 带/不带 --lint 互不污染，
+ * 冷/热轮同字节）。
+ */
+function stripTypedLintIssues<
+  T extends {
+    issues: Array<{ severity?: string; code?: string }>;
+    summary: { errors: number; warnings: number; infos: number; functions: number };
+  },
+>(x: T): T {
+  return stripIssuesByCode(
+    stripIssuesByCode(x, DIAG.lintUnconstrainedParam),
+    DIAG.lintUnknownInference,
+  );
 }
 
 
@@ -379,16 +401,24 @@ export async function emitCheckReport(
   reportIn: CheckReport,
   cache: Pick<
     CheckCacheState,
-    "disk" | "cacheKey" | "cached" | "useDisk" | "cachedJson" | "proj" | "autoBind"
+    | "disk"
+    | "cacheKey"
+    | "cached"
+    | "useDisk"
+    | "cachedJson"
+    | "proj"
+    | "autoBind"
+    | "locatorKey"
+    | "locatorDepContents"
   >,
   injectionSetupFailed: boolean,
   opts: RunCheckOptions,
 ): Promise<void> {
   // 缓存里可能带着上一轮注入的 nudo:dual-entry（写盘已剥除；旧缓存条目
   // 仍可能带一份）⇒ 注入前先剥除，避免与本轮 live 注入重复。
-  let report = stripIssuesByCode(reportIn, DIAG.dualEntry);
+  let report = stripTypedLintIssues(stripIssuesByCode(reportIn, DIAG.dualEntry));
   let cachedJson = cache.cachedJson
-    ? stripIssuesByCode(cache.cachedJson, DIAG.dualEntry)
+    ? stripTypedLintIssues(stripIssuesByCode(cache.cachedJson, DIAG.dualEntry))
     : cache.cachedJson;
 
   // nudo:dual-entry（T4）：browser/node 双入口变体之一被 check → 观察面只覆盖
@@ -407,6 +437,22 @@ export async function emitCheckReport(
         // 少一个 actions 字段 ⇒ 机器面仍不对称（逐条相同的承诺）。
         const dualJson = jsonIssueShape(dualIssue);
         if (dualJson) cachedJson = mergeJsonIssues(cachedJson, [dualJson]);
+      }
+    }
+  }
+
+  // P4.3 `--lint`：从报告签名派生 warning 级类型 lint；live 注入（不落盘，
+  // 写盘前剥除）⇒ 无旗标行为逐字节不变，冷/热缓存同结果。summary / JSON /
+  // GHA / GitLab 都消费合并后的 report / cachedJson。
+  if (opts.lint) {
+    const lintIssues = typedLintIssues(report.signatures);
+    if (lintIssues.length > 0) {
+      report = mergeCheckIssues(report, lintIssues);
+      if (cachedJson) {
+        const lintJson = lintIssues
+          .map((i) => jsonIssueShape(i, report.file))
+          .filter((x): x is CheckJson["issues"][number] => x !== undefined);
+        cachedJson = mergeJsonIssues(cachedJson, lintJson);
       }
     }
   }
@@ -499,6 +545,42 @@ export async function emitCheckReport(
       // `--gitlab --verbose` 的详细证据被吞掉）
       console.error(paint(formatCheckReport(report, { verbose: opts.verbose === true })));
     }
+  } else if (opts.summary) {
+    // --summary（人类文本面）：干净文件不打单行（批次末尾统一打一行聚合
+    // 摘要）；受影响文件只打 issues + summary（无 signatures 段）。--gitlab
+    // 分支在更早处先命中 ⇒ 机器契约不受影响；--json 在 action 层聚合。
+    const batch = opts.summaryBatch;
+    if (batch) {
+      const affected = noteCheckSummaryReport(batch, filePath, report, injectionSetupFailed);
+      if (affected) {
+        console.log(
+          paint(formatCheckReport({ ...report, signatures: [] }, { verbose: opts.verbose === true })),
+        );
+      }
+    } else {
+      const affected =
+        !report.ok ||
+        report.issues.length > 0 ||
+        report.budget?.truncated === true ||
+        injectionSetupFailed;
+      if (affected) {
+        console.log(
+          paint(formatCheckReport({ ...report, signatures: [] }, { verbose: opts.verbose === true })),
+        );
+      } else {
+        console.log(
+          formatCheckSummaryLine({
+            file: basename(filePath),
+            ok: report.ok,
+            errors: report.summary.errors,
+            warnings: report.summary.warnings,
+            infos: report.summary.infos,
+            functions: report.summary.functions,
+          }),
+        );
+      }
+    }
+    emitCiAnnotations();
   } else if (opts.quiet) {
     // --quiet（人类文本面）：压 signatures 段——issues + summary + 门禁 exit
     // 不变；成功且零 issue 时只打一行摘要（文件 + OK + 计数）。空 signatures
@@ -530,15 +612,10 @@ export async function emitCheckReport(
     await runAbsView(filePath, opts.absView ?? {});
     if (!report.ok) {
       // abs 仍计算 report：错误上屏，避免 exit 1 却无可见诊断
-      console.log("");
-      // BUG-066：`--abs --verbose` 的 verbose 此前被硬编码 false 吞掉
       console.log(paint(formatCheckReport(report, { verbose: opts.verbose === true })));
     } else {
-      console.log("");
-      console.log(`nudo check  ${basename(filePath)}`);
-      console.log("OK");
       console.log(
-        `  ${report.summary.errors} error · ${report.summary.warnings} warning · ${report.summary.infos} info · ${report.summary.functions} fn`,
+        `nudo check  ${basename(filePath)}  OK  ${report.summary.errors} error · ${report.summary.warnings} warning · ${report.summary.infos} info · ${report.summary.functions} fn`,
       );
     }
     emitCiAnnotations();
@@ -618,15 +695,26 @@ export async function emitCheckReport(
       // 命中轮再注入一份 ⇒ 同文案重复两条（机器面逐轮漂移）。
       // serializeCheckJsonForCache：签名附带缓存私有 ret（miss 轮渲染出的
       // 返回段）——命中轮 reportFromCachedJson 消费它保持签名行字节一致
-      cache.disk.set(
-        cache.cacheKey,
-        serializeCheckJsonForCache(
+      const serialized = serializeCheckJsonForCache(
+        stripTypedLintIssues(
           stripIssuesByCode(
             stripConfigShapeIssues(stripEnvUnresolvedIssues(report)),
             DIAG.dualEntry,
           ),
         ),
       );
+      const bundled =
+        cache.locatorKey !== undefined &&
+        cache.locatorDepContents !== undefined &&
+        writeCheckCacheBundle(cache.disk, {
+          locatorKey: cache.locatorKey,
+          cacheKey: cache.cacheKey,
+          sourcePath: filePath,
+          depContents: cache.locatorDepContents,
+          report: serialized,
+          defer: scheduleBatchWrite,
+        });
+      if (!bundled) cache.disk.set(cache.cacheKey, serialized);
     } catch {
       /* optional: disk cache write failed — check result still valid */
     }

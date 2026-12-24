@@ -54,6 +54,7 @@ import {
   resolveServiceContract,
   withServiceContractSession,
 } from "../contract-session.ts";
+import { prepareDeriveCache, storeDeriveCache } from "./contract-derive-cache.ts";
 
 export function extractFnConstraintSources(
   sidecarSrc: string,
@@ -309,7 +310,17 @@ export function deriveFromRoot(
   filePath: string,
   opts: RootDeriveOpts = {},
 ): RootDeriveResult {
-  return withServiceContractSession(() => deriveFromRootInSession(filePath, opts));
+  const cache = prepareDeriveCache(filePath, {
+    ...(opts.loadModule !== undefined ? { loadModule: opts.loadModule } : {}),
+    ...(opts.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),
+    ...(opts.fnNames !== undefined && opts.fnNames.length > 0
+      ? { fnNames: opts.fnNames }
+      : {}),
+  });
+  if (cache.cached !== undefined) return cache.cached;
+  const result = withServiceContractSession(() => deriveFromRootInSession(filePath, opts));
+  storeDeriveCache(cache, result);
+  return result;
 }
 
 function deriveFromRootInSession(

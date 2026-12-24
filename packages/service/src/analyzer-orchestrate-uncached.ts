@@ -13,7 +13,9 @@ import { resolve, dirname } from "node:path";
 import type { Node } from "@babel/types";
 import {
   createEnvironment,
+  setEvalAssignCollector,
   type Environment,
+  type EvalAbsAssignRecord,
   formatAbs,
   bindingsOf,
   type Abs,
@@ -23,7 +25,8 @@ import {
 import {
   DIAG,
   checkInjectedDomainEvidence,
-  runWithEvalMissingSlot,
+  runWithEvalMissingSlotSync,
+  runInActiveCollectorScopeSync,
   fnFingerprints,
   setAbsTruncationCollector,
   defaultExportLocalName,
@@ -43,14 +46,14 @@ import {
   type CallRecord,
 } from "./evaluator/call-record.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
-import { withServiceContractSession } from "./contract-session.ts";
+import { withServiceContractSessionSync } from "./contract-session.ts";
 import { pathEnvPreloadFingerprint, absolutizeEnvSpec } from "./evaluator/env-loader.ts";
 import {
   mockDirectivesToAbsSeeds,
   mockSeedsToAbsMocks,
 } from "./mock-abs.ts";
 import { defaultLoadModule } from "./load-module.ts";
-import { collectAbsBindingsFromGraph } from "./abs-modules-graph.ts";
+import { collectAbsBindingsFromGraph, collectAbsBindingsFromEvalRun } from "./abs-modules-graph.ts";
 import {
   tryRunEval,
   composeEvalModules,
@@ -59,6 +62,7 @@ import {
   mockSeedFingerprint,
   runWithEvalGraphScope,
   setEnvHarvestConflictCollector,
+  type ComposedEvalModules,
   type EnvHarvestConflict,
 } from "./eval-run.ts";
 import {
@@ -75,6 +79,7 @@ import type {
   Diagnostic,
   DirectiveCaseMode,
   FunctionAnalysis,
+  PreparedCheckAnalysis,
   SourceLocation,
 } from "./analyzer-types.ts";
 import {
@@ -132,6 +137,10 @@ import {
 } from "./analyzer-orchestrate-uncached-diagnostics.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import { advanceAnalysisGeneration } from "./analysis-generation.ts";
+import {
+  prepareSharedSourceAst,
+  runWithSharedSourceAstScope,
+} from "./analysis-source-ast.ts";
 
 /**
  * case 实参是否**全是字面量** ⇒ 该 case 是**点观测**（返回值也只是那个点，
@@ -198,6 +207,9 @@ export function analyzeFileUncached(
   loadModule?: AnalyzeLoadModule,
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  precomposed?: ComposedEvalModules,
+  diagnosticsOnly = false,
+  prepared?: PreparedCheckAnalysis,
 ): AnalysisResult {
   // 共享写边界（推荐 3）：上一轮把缓存 env 的身份 brand 就地写了 ⇒ 先丢弃会话缓存，
   // 再读（模块图 / eval / harvest 都会命中它们）。代数没变 ⇒ 零成本。
@@ -211,17 +223,24 @@ export function analyzeFileUncached(
   // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
   // One contract session per analysis (reused when an emitter/command opened
   // a command-level session around analysis + post-analysis reads).
-  return withServiceContractSession(() =>
-    runWithEvalMissingSlot(missingSlotOn, () =>
-      runWithEvalGraphScope(() =>
-        analyzeFileUncachedInner(
-          filePath,
-          source,
-          activeCases,
-          externalCallRecords,
-          loadModule,
-          caseMode,
-          alsoSynthesizeCases,
+  return runInActiveCollectorScopeSync(() =>
+    withServiceContractSessionSync(() =>
+      runWithEvalMissingSlotSync(missingSlotOn, () =>
+        runWithEvalGraphScope(() =>
+          runWithSharedSourceAstScope(() =>
+            analyzeFileUncachedInner(
+              filePath,
+              source,
+              activeCases,
+              externalCallRecords,
+              loadModule,
+              caseMode,
+              alsoSynthesizeCases,
+              precomposed,
+              diagnosticsOnly,
+              prepared,
+            ),
+          ),
         ),
       ),
     ),
@@ -236,15 +255,23 @@ export function analyzeFileUncachedInner(
   loadModule?: AnalyzeLoadModule,
   caseMode: DirectiveCaseMode = "all",
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  precomposed?: ComposedEvalModules,
+  diagnosticsOnly = false,
+  prepared?: PreparedCheckAnalysis,
 ): AnalysisResult {
-  const ast = parse(source, { filename: filePath });
+  // 有 Babel 配置才 parse raw keepTs AST（登记给外部源编译器）；下一次 parse
+  // 命中同源 raw 缓存并 clone+stripTypes 派生分析 AST（单次 parse）。无 Babel
+  // 配置：返回 undefined，零额外 parse/clone。
+  prepareSharedSourceAst(source, filePath);
+  const ast = prepared?.parsedFile ?? parse(source, { filename: filePath });
   // F-3 / D1: 指令文法诊断（nudo:directive-syntax）不再静默——并入 analysis diagnostics。
   // 显式通道：诊断直接落局部数组，不碰模块级 buffer（无 seq 锚 / 在途窃取窗口）
   const dirDiags: DirectiveDiag[] = [];
-  const functions = extractDirectives(ast, { diags: dirDiags });
+  const functions = prepared?.functions ?? extractDirectives(ast, { diags: dirDiags });
   // JSDoc 块内错位的文件级指令族标签（@nudo:env / @nudo:mock-module）同通道
   // 告警：块注释形态被抽取器忽略（只认行注释），不再静默（复用 nudo:directive-syntax）
-  const fileDirectives = extractFileDirectives(ast, { diags: dirDiags });
+  const fileDirectives =
+    prepared?.fileDirectives ?? extractFileDirectives(ast, { diags: dirDiags });
   const diagnostics: Diagnostic[] = [];
   // ★ 族 28 接线：指令诊断**增量**转成 analysis diagnostics。
   // 为什么要增量：mock 载荷的解析（`mockDirectivesToAbsSeeds`）在**后面**才跑，
@@ -318,7 +345,10 @@ export function analyzeFileUncachedInner(
     projectEnvBaseDir,
   );
   // 顺序：项目级先、文件级后（文件级相对名仍按**文件目录**解析）。
-  const envNames = [...new Set([...projectEnvSpec, ...fileEnvNames])];
+  const envNames =
+    prepared?.envNames !== undefined
+      ? [...prepared.envNames]
+      : [...new Set([...projectEnvSpec, ...fileEnvNames])];
   const analysisCfg = analysisConfig(projectConfig?.config);
   const callSiteBudget = analysisCfg.callSiteBudget;
 
@@ -352,6 +382,20 @@ export function analyzeFileUncachedInner(
     const key = `${d.kind}:${d.name}:${d.receiver}:${d.line ?? fallbackLine}:${d.column ?? 0}:${d.code ?? ""}`;
     if (evalMemberDiagSeen.has(key)) return;
     evalMemberDiagSeen.add(key);
+    // 契约 readonly 目标（对象字段 / array()/tuple() 只读容器）上的写、删或 mutator 调用
+    if (d.code === DIAG.readonlyWrite) {
+      diagnostics.push({
+        range: rangeOf(d, fallbackLine),
+        severity: "error",
+        message:
+          d.kind === "method"
+            ? `Cannot call mutating method '${d.name}' on a readonly array or tuple`
+            : `Cannot write or delete readonly '${d.name}'`,
+        code: DIAG.readonlyWrite,
+        ...(d.origin ? { origin: d.origin } : {}),
+      });
+      return;
+    }
     // C0.5：求值命中闭 shape 缺槽（默认 off；per-analysis ALS 已就绪）
     if (d.code === DIAG.missingSlot) {
       diagnostics.push({
@@ -412,12 +456,14 @@ export function analyzeFileUncachedInner(
   // ★ 族 28 接线：mock 载荷的解析挂**指令诊断 sink**
   // ⇒ parser 侧的点名诊断（如「Unrecognized property in object literal: ok」）
   // 在 `nudo test` 面也上屏（此前只有 `nudo check` 的 D1 段挂了 sink）。
-  const seeds = runWithDirectiveDiags(dirDiags, () =>
-    mockDirectivesToAbsSeeds(functions, {
-      fromFile: filePath || undefined,
-      ...(loadModule ? { loadModule } : {}),
-    }),
-  );
+  const seeds =
+    prepared?.seeds ??
+    runWithDirectiveDiags(dirDiags, () =>
+      mockDirectivesToAbsSeeds(functions, {
+        fromFile: filePath || undefined,
+        ...(loadModule ? { loadModule } : {}),
+      }),
+    );
   flushDirDiags();
   // @nudo:mock name from "path" 解析失败 → 明确诊断（缺文件/缺绑定/求值失败），不静默丢弃
   // 内联表达式解析失败 → nudo:mock-invalid
@@ -454,18 +500,32 @@ export function analyzeFileUncachedInner(
 
   // B 模块图：cycle/depth/missing + 顶层 memberDiags（注入 @nudo:mock；
   // composeEvalModules 单一入口 + tryRunEval 复用）→ modules 文件
-  const { evalHosted, evalTopCallRecords } = assembleModuleGraph({
-    source,
-    filePath,
-    envNames,
-    seeds,
-    ...(loadModule ? { loadModule } : {}),
-    fileDirectives,
-    fnDepSeg,
-    diagnostics,
-    pushModuleIssues: pushBModuleIssues,
-    pushMemberDiag: pushBMemberDiag,
-  });
+  // diagnosticsOnly: also capture top-level assignment records while the root
+  // module evaluates once, so checkSource can reuse this run instead of
+  // evaluating the root a second time.
+  const rootAssignRecords: EvalAbsAssignRecord[] = [];
+  const prevRootAssign = diagnosticsOnly
+    ? setEvalAssignCollector((r) => rootAssignRecords.push(r))
+    : null;
+  let moduleGraphResult: ReturnType<typeof assembleModuleGraph>;
+  try {
+    moduleGraphResult = assembleModuleGraph({
+      source,
+      filePath,
+      envNames,
+      seeds,
+      ...(loadModule ? { loadModule } : {}),
+      fileDirectives,
+      fnDepSeg,
+      ...(precomposed ? { precomposed } : {}),
+      diagnostics,
+      pushModuleIssues: pushBModuleIssues,
+      pushMemberDiag: pushBMemberDiag,
+    });
+  } finally {
+    if (diagnosticsOnly) setEvalAssignCollector(prevRootAssign);
+  }
+  const { evalHosted, evalTopCallRecords, evalRun } = moduleGraphResult;
   // fail-closed：Abs 调用记录通道已删（collectAbsCallRecords）——非 eval-hosted
   // 源的调用点仅来自 eval 顶层记录（evalTopCallRecords）
 
@@ -504,11 +564,41 @@ export function analyzeFileUncachedInner(
   // 全局不在 builtin-unknown 之列）→ modules 文件
   pushEvalStaticDiagnostics({ source, envNames, seeds, diagnostics, filePath });
 
+  if (diagnosticsOnly) {
+    // CLI check only consumes CHECK_FACE_DIAG_CODES analyzer diagnostics. Module
+    // graph + root evaluation + static diagnostics above already produce them
+    // (module/mock/capability/unreachable/module-eval-aborted/top-level-call-
+    // throws/env-harvest); per-function entry/call synthesis is checkSource's
+    // job there, so skip the duplicate symbolic function pass and caches.
+    setEnvHarvestConflictCollector(prevHarvestConflictCollector);
+    setAbsTruncationCollector(prevTruncationCollector);
+    for (const issue of envHarvestConflictDiagnostics(envHarvestConflicts, source)) {
+      diagnostics.push(issue);
+    }
+    return {
+      functions: [],
+      diagnostics,
+      bindings,
+      nodeAbsMap,
+      caseHints,
+      ...(evalRun
+        ? {
+            rootEval: {
+              run: evalRun.exports,
+              calls: evalRun.calls ?? [],
+              assignRecords: rootAssignRecords,
+            },
+          }
+        : {}),
+    };
+  }
+
   // case 合成 / entry 分析共享求值环境（模块图产物 + 诊断通道按引用共享）
   const caseEnv: UncachedCaseEnv = {
     source,
     filePath,
     envNames,
+    envGlobals,
     seeds,
     ...(loadModule ? { loadModule } : {}),
     fnDepSeg,
@@ -542,11 +632,16 @@ export function analyzeFileUncachedInner(
   // 宿主已删。B 不可用 → 无补全（显式无信息）。
   try {
     // 绑定补全走 B 版 collectAbsBindingsFromGraph：recordBinding 顶层绑定
-    // + 导出桥 + import 局部名（静态解析依赖模块）——单一事实源
-    const absBinds = absBindsShared ?? collectAbsBindingsFromGraph(source, filePath, {
-      seedVars: seeds.seedVars,
-      seedFns: seeds.seedFns as never,
-    });
+    // + 导出桥 + import 局部名（静态解析依赖模块）——单一事实源。
+    // 分析路径已由 assembleModuleGraph 得到同一份根 run（含 env / mock-module
+    // 组装与模块图）⇒ 直接投影其绑定，避免再次 transpile/求值根模块。
+    const absBinds = absBindsShared ?? (evalRun
+      ? collectAbsBindingsFromEvalRun(source, filePath, evalRun.exports, evalRun.modules)
+      : collectAbsBindingsFromGraph(source, filePath, {
+          seedVars: seeds.seedVars,
+          seedFns: seeds.seedFns as never,
+          ...(envNames.length > 0 ? { envNames } : {}),
+        }));
     if (!absBinds) {
       /* fail-closed：无绑定补全 */
     } else for (const [name, absVal0] of absBinds) {
@@ -856,7 +951,7 @@ export function analyzeFileUncachedInner(
     }
 
     // hof 泛型快照是推断面产物（dts 泛型投影源）——skip 函数不采集
-    if (!skipped) attachHofSnapshot(analysis, source);
+    if (!skipped) attachHofSnapshot(analysis, source, envGlobals);
 
     // 快照**延后到合成之后**落盘（BUG-184）：entry@/call@ 合成会就地改
     // analysis.cases / combinedAbs，且它发生在函数循环之后的合成阶段 ⇒ 此处
@@ -921,7 +1016,7 @@ export function analyzeFileUncachedInner(
   // BUG-013：`export default function f` 的本地名。记录里的 `targetExport` 是
   // 导出名 `"default"`，而这里按**函数名**匹配 ⇒ 重命名默认导入（`import other
   // from`）/ `import {default as g}` / `ns.default(...)` 的跨文件证据全被丢弃。
-  const defaultExportName = defaultExportLocalName(source) ?? undefined;
+  const defaultExportName = defaultExportLocalName(source, ast) ?? undefined;
 
   // T10b：跨文件注入的调用点域证据 ⊄ 手写契约 → nudo:contract-domain-exceeds
   // （error）。带 @nudo:case 的函数同样检查——case 路径只覆盖本文件内 case
@@ -1081,8 +1176,11 @@ export function analyzeFileUncachedInner(
     if (pendingWrite) pendingWrite.diagnostics.push(...d.diags);
   }
 
-  // 逐函数快照统一落盘（合成之后）。cloneFunctionAnalysis 在**此刻**取，
-  // analysis.cases / combinedAbs 已含 entry@/call@ 合成产物。
+  // 逐函数快照统一落盘（合成之后）。快照直接共享本次返回结果里的
+  // FunctionAnalysis 对象：此时 analysis.cases / combinedAbs 已含 entry@/call@
+  // 合成产物且本轮不会再改；缓存读路径用 cloneFunctionAnalysis 隔离回放，
+  // 对外返回路径（analyzeFile / analyzeFileWithEvalFailures）各自克隆，
+  // 因此这里再深拷贝一份只会在大文件分析末尾同时钉住两套函数分析峰值。
   //
   // 诊断必须在**此刻**与共享通道对账：`settleEntryOnlyCandidates` 在调用点
   // 证据出现后会 `splice` 掉该函数的 `nudo:contract-entry-only`（早期快照
@@ -1092,7 +1190,7 @@ export function analyzeFileUncachedInner(
   const liveDiagnostics = new Set(diagnostics);
   for (const p of pendingFnWrites) {
     fnAnalysisCacheSet(p.key, {
-      analysis: cloneFunctionAnalysis(p.analysis),
+      analysis: p.analysis,
       diagnostics: p.diagnostics.filter((d) => liveDiagnostics.has(d)),
       caseHints: p.caseHints,
       callRecords: p.callRecords,

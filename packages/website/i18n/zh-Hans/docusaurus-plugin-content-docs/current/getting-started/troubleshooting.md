@@ -69,7 +69,7 @@ L2 要求入口/导出函数不得携带**未声明、未捕获**的抛出——
 
 1. 声明它：在函数上方写 `@nudo:throws RangeError`——[`@nudo:throws`](../concepts/directives.md#nudothrows--declare-intentional-throws)
 2. 消化它：在边界 `try`/`catch`，或对参数加 refine 让抛出路径收窄消失
-3. 仅限迁移期缓解：`--ignore-throws`、`--entry-throws warning` 或 `--profile adoption`，可固化在 `package.json#nudo.check`（[CLI 参考](../api/cli-reference.md#nudo-check)）
+3. 仅限迁移期缓解：`--profile near-strict`（未约束入口 warning，有显式契约的入口保持 error）、`--ignore-throws`、`--entry-throws warning` 或 `--profile adoption`，可固化在 `package.json#nudo.check`（[CLI 参考](../api/cli-reference.md#nudo-check)）
 
 ## `infer` / `types` / `interface` / `refine` 动词去哪了？
 
@@ -79,12 +79,10 @@ L2 要求入口/导出函数不得携带**未声明、未捕获**的抛出——
 
 ## 成功时也打印签名——是 bug 吗？
 
-不是——这就是观察面。`check` 在成功*和*失败时都打印签名；只有 `FAILED` / issues 块和退出码（任一 error 级诊断即为 1）才说明门禁是否通过（[nudo check](../guides/check.md)；下方输出引自[快速开始](./quick-start.md)）：
+不是——这就是观察面。`check` 在成功*和*失败时都打印签名；只有 header 里的 `OK` / `FAILED` 状态、issues 块和退出码（任一 error 级诊断即为 1）才说明门禁是否通过（[nudo check](../guides/check.md)；下方输出引自[快速开始](./quick-start.md)）：
 
 ```text
-nudo check  calc.js
-FAILED
-  2 error · 0 warning · 0 info · 2 fn
+nudo check  calc.js  FAILED  2 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: any) => number | string  throws TypeError
   formatName(first: any, last: any) => string  throws TypeError

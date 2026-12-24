@@ -88,15 +88,17 @@ function detectModuleSyntax(ast: Record<string, unknown>): { esm: boolean; cjs: 
 }
 
 /**
- * Strict JavaScript product gate: parses the emitted output with Babel's
- * plain JS parser (no TypeScript/JSX/decorator/accessor plugins), verifies no
- * residual TS/JSX/decorator/accessor nodes, checks @nudo directive counts, and
+ * Strict JavaScript product gate: parses the emitted output with Babel's plain
+ * JS parser (adding only the `jsx` plugin for `.jsx` output targets, never
+ * TypeScript/decorator/accessor plugins), verifies no residual TS/decorator/
+ * accessor (or non-target JSX) nodes, checks @nudo directive counts, and
  * enforces module-format compatibility with the target file's package scope.
  */
 export function runProductGate(input: ProductGateInput): ProductGateResult {
   const diagnostics: MigrateDiagnostic[] = [];
   const report = input.stripReport;
   const targetFormat = targetModuleFormat(input.targetAbs);
+  const jsxTarget = input.targetAbs.toLowerCase().endsWith(".jsx");
 
   if (report?.directivesDropped === true) {
     diagnostics.push(
@@ -167,19 +169,20 @@ export function runProductGate(input: ProductGateInput): ProductGateResult {
   try {
     parsed = babelParse(input.generatedCode, {
       sourceType: "unambiguous",
-      plugins: [],
+      plugins: jsxTarget ? ["jsx"] : [],
     }) as unknown as Record<string, unknown>;
   } catch (err) {
     const loc = (err as { loc?: { line?: number; column?: number } }).loc;
     diagnostics.push(
       errorDiagnostic(
         MIGRATE_DIAG.productSyntaxError,
-        `Generated output is not strict JavaScript: ${err instanceof Error ? err.message : String(err)}`,
+        `Generated output is not ${jsxTarget ? "valid JavaScript/JSX" : "strict JavaScript"}: ${err instanceof Error ? err.message : String(err)}`,
         {
           file: input.fileRel,
           ...(loc && typeof loc.line === "number" ? { line: loc.line } : {}),
           ...(loc && typeof loc.column === "number" ? { column: loc.column + 1 } : {}),
-          suggestion: "report this source shape or migrate it manually; migrate never writes a product that fails strict JS parsing.",
+          suggestion:
+            "report this source shape or migrate it manually; migrate never writes a product that fails strict JS/JSX parsing.",
         },
       ),
     );
@@ -198,7 +201,7 @@ export function runProductGate(input: ProductGateInput): ProductGateResult {
     const type = typeof node.type === "string" ? node.type : "";
     if (
       type.startsWith("TS") ||
-      type.startsWith("JSX") ||
+      (type.startsWith("JSX") && !jsxTarget) ||
       type === "Decorator" ||
       type === "ClassAccessorProperty"
     ) {

@@ -73,9 +73,9 @@ type Family = {
 //
 // 族按**语言构造**命名（原始类型 / 数组 / 嵌套 / 可选与 nullish / 元组 /
 // 判别联合 / 解构 / 契约对象 / 字面量契约 / bigint / 声明 any / rest 参数）。
-// 当前 guard/schema/standard v1 支持矩阵不包含 Map/Set/Date 等 brand、对象
-// index 签名、`object` 关键字与泛型/HOF 入口（诊断 + fail-closed），因此
-// 这里只放当前 v1 真正会生成可执行校验器的构造。
+// 当前 guard/schema/standard v1 支持矩阵不包含 Map/Set/Date 等 brand、
+// `object` 关键字与泛型/HOF 入口（诊断 + fail-closed），因此这里只放当前
+// v1 真正会生成可执行校验器的构造。
 
 const FAMILIES: Family[] = [
   {
@@ -627,7 +627,7 @@ function parseExportDoc(
   stdout: string,
   familyName: string,
   face: FaceName,
-): { entries: Map<string, ExportEntry>; written: string } {
+): { entries: Map<string, ExportEntry>; written: string[] } {
   let raw: unknown;
   try {
     raw = JSON.parse(stdout);
@@ -661,9 +661,13 @@ function parseExportDoc(
   if (!Array.isArray(doc.entries)) {
     throw new Error(`export --format ${face} for ${familyName} is missing entries[]`);
   }
-  if (!Array.isArray(doc.written) || doc.written.length !== 1 || typeof doc.written[0] !== "string") {
+  if (
+    !Array.isArray(doc.written) ||
+    doc.written.length === 0 ||
+    doc.written.some((p) => typeof p !== "string")
+  ) {
     throw new Error(
-      `export --format ${face} for ${familyName} did not report exactly one written artifact`,
+      `export --format ${face} for ${familyName} did not report written artifacts`,
     );
   }
   const entries = new Map<string, ExportEntry>();
@@ -687,7 +691,7 @@ function parseExportDoc(
     if (typeof rawEntry.return === "string") entry.return = rawEntry.return;
     entries.set(entry.name, entry);
   }
-  return { entries, written: doc.written[0] };
+  return { entries, written: doc.written as string[] };
 }
 
 function witnessFunctions(family: Family): Set<string> {
@@ -730,17 +734,34 @@ async function runFamily(family: Family): Promise<FamilyRun> {
       );
     }
     const doc = parseExportDoc(res.stdout, family.name, face);
-    const writtenPath = resolve(ROOT, doc.written);
     const expectedName = `${family.name}.nudo.${face}.js`;
-    if (basename(writtenPath) !== expectedName) {
+    const expectedDtsName = `${family.name}.nudo.${face}.d.ts`;
+    const writtenPaths = doc.written.map((p) => resolve(ROOT, p));
+    const writtenPath = writtenPaths.find((p) => basename(p) === expectedName);
+    if (writtenPath === undefined) {
       throw new Error(
-        `export --format ${face} for ${family.name} wrote ${basename(writtenPath)} (expected ${expectedName})`,
+        `export --format ${face} for ${family.name} did not report ${expectedName} in written[]`,
       );
     }
-    if (!existsSync(writtenPath)) {
+    const unexpected = writtenPaths
+      .map((p) => basename(p))
+      .filter((name) => name !== expectedName && name !== expectedDtsName);
+    if (unexpected.length > 0) {
       throw new Error(
-        `export --format ${face} for ${family.name} reported missing artifact ${sanitize(writtenPath)}`,
+        `export --format ${face} for ${family.name} reported unexpected artifacts: ${unexpected.join(", ")}`,
       );
+    }
+    if (!writtenPaths.some((p) => basename(p) === expectedDtsName)) {
+      throw new Error(
+        `export --format ${face} for ${family.name} did not report sibling ${expectedDtsName}`,
+      );
+    }
+    for (const written of writtenPaths) {
+      if (!existsSync(written)) {
+        throw new Error(
+          `export --format ${face} for ${family.name} reported missing artifact ${sanitize(written)}`,
+        );
+      }
     }
     for (const name of doc.entries.keys()) {
       if (!covered.has(name)) {

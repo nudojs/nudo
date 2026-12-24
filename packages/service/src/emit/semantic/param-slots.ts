@@ -278,7 +278,10 @@ export function patternObservedKeys(members: Abs[]): string[] {
 /** 契约参数位查找表（bare 名匹配；`...rest` 剥前缀） */
 export function contractParamMap(contract: DtsContractFace | undefined): Map<string, ContractParam> {
   const m = new Map<string, ContractParam>();
-  for (const p of contract?.params ?? []) m.set(p.name, { abs: p.abs, optional: p.optional });
+  for (const p of contract?.params ?? []) {
+    const bare = p.name.startsWith("...") ? p.name.slice(3) : p.name;
+    m.set(bare, { abs: p.abs, optional: p.optional });
+  }
   return m;
 }
 

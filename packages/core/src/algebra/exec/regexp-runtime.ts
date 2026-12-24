@@ -3,6 +3,7 @@
  */
 import type { Abs } from "../abs.ts";
 import { abs, litValue, boolLit, strLit, numLit, num, str, unknown, isAbsLike, noteInPlaceWrite } from "../abs.ts";
+import { noteHeapWrite } from "../state/heap-barrier.ts";
 import { absFunction } from "../abs-fn.ts";
 import { isObj, objOf, joinAbs, type Slot } from "../objects.ts";
 import { undefAbs, applyCallbackAbs, validateCallableArg } from "../hof.ts";
@@ -63,6 +64,8 @@ function toLength(n: number): number {
 function setLastIndexInPlace(re: Abs, lastIndex: number): Abs {
   const inner = (re.shape as { k: "brand"; name: string; shape: Abs }).shape;
   if (!isObj(inner)) return re;
+  noteHeapWrite(re);
+  noteHeapWrite(inner);
   const slot = inner.shape.slots["lastIndex"];
   if (slot) {
     slot.value = numLit(lastIndex);
@@ -182,6 +185,8 @@ function applyCompiledInPlace(re: Abs, next: Abs | undefined): Abs {
   const inner = (re.shape as { k: "brand"; name: string; shape: Abs }).shape;
   const nextInner = (next.shape as { k: "brand"; name: string; shape: Abs }).shape;
   if (!isObj(inner) || !isObj(nextInner)) return re;
+  noteHeapWrite(re);
+  noteHeapWrite(inner);
   for (const [k, slot] of Object.entries(nextInner.shape.slots)) {
     inner.shape.slots[k] = slot;
   }

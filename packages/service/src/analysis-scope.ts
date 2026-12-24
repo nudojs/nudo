@@ -14,7 +14,7 @@ import {
   type DiagnosticsLevel,
 } from "./evaluator/config.ts";
 import { compileAnyMatcher, compilePattern } from "./glob.ts";
-import { isNudoTargetPath } from "./target-path.ts";
+import { isNudoTargetPathWithToolchain } from "./target-path.ts";
 import { DIAG, stripCommentsAndStrings, stripStringsKeepComments } from "@nudojs/core/internal";
 
 /**
@@ -97,21 +97,27 @@ export function shouldAnalyzeFile(
   source: string | undefined,
   config?: AnalysisConfig,
 ): boolean {
-  if (!isNudoTargetPath(filePath)) return false;
+  if (!isNudoTargetPathWithToolchain(filePath)) return false;
   const proj = findProjectConfig(dirname(filePath));
   const cfg = config ?? analysisConfig(proj?.config);
   const projectDir = proj?.projectDir;
 
   // exclude：默认安全排除（node_modules/dist/coverage）始终叠加；自定义
   // 模式用共享 glob 编译器（./glob.ts）匹配，见 excludeHit。
-  const norm = filePath.replace(/\\/g, "/");
+  const norm = filePath.includes("\\") ? filePath.replace(/\\/g, "/") : filePath;
   if (DEFAULT_EXCLUDE_MATCH(norm)) return false;
-  if (cfg.exclude.length > 0 && cfg.exclude.some((p) => excludeHit(p, projectDir, filePath, norm))) {
+  const relRaw =
+    projectDir && (cfg.exclude.length > 0 || cfg.include.length > 0)
+      ? relative(projectDir, filePath)
+      : undefined;
+  const relPath =
+    relRaw === undefined ? undefined : sep === "/" ? relRaw : relRaw.split(sep).join("/");
+  if (cfg.exclude.length > 0 && cfg.exclude.some((p) => excludeHit(p, relPath, norm))) {
     return false;
   }
   // include 空 = 不过滤（目标扩展名已由 isNudoTargetPath 保证）
   if (cfg.include.length > 0 && projectDir) {
-    if (!cfg.include.some((p) => includeHit(p, projectDir, filePath, norm))) return false;
+    if (!cfg.include.some((p) => includeHit(p, relPath, norm))) return false;
   }
 
   if (cfg.mode === "all") return true;
@@ -146,14 +152,12 @@ export function shouldAnalyzeFile(
  */
 function excludeHit(
   pattern: string,
-  projectDir: string | undefined,
-  filePath: string,
+  rel: string | undefined,
   norm: string,
 ): boolean {
   const match = compilePattern(pattern);
   if (match(norm)) return true;
-  if (!projectDir) return false;
-  const rel = relative(projectDir, filePath).split(sep).join("/");
+  if (rel === undefined) return false;
   return rel.startsWith("..") ? false : match(rel);
 }
 
@@ -175,23 +179,18 @@ function excludeHit(
  */
 function includeHit(
   pattern: string,
-  projectDir: string | undefined,
-  filePath: string,
+  rel: string | undefined,
   norm: string,
 ): boolean {
   const pat = pattern.replace(/\\/g, "/").replace(/^\.\//, "");
   if (/[*?]/.test(pat)) {
     const match = compilePattern(pat);
     if (match(norm)) return true;
-    if (!projectDir) return false;
-    const rel = relative(projectDir, filePath).split(sep).join("/");
+    if (rel === undefined) return false;
     return rel.startsWith("..") ? false : match(rel);
   }
   // 字面量：路径形态（这个文件 / 这个目录），不是子串
-  if (projectDir) {
-    const rel = relative(projectDir, filePath).split(sep).join("/");
-    if (!rel.startsWith("..") && literalPathHit(pat, rel)) return true;
-  }
+  if (rel !== undefined && !rel.startsWith("..") && literalPathHit(pat, rel)) return true;
   return literalPathHit(pat, norm);
 }
 

@@ -31,16 +31,19 @@ import {
 } from "../contract/ts-type-leaves.ts";
 import type { AbsAssignRecord, AbsCallRecord } from "../ast-records.ts";
 import { contractSegmentLocs } from "../refine.ts";
-import { runWithCollectorScope } from "../collector-scope.ts";
+import { runWithCollectorScopeSync } from "../collector-scope.ts";
 import {
   auditSidecarContractBindings,
   formatConstraint,
+  isContractDiagConsumed,
   localNamedExports,
+  replayContractDiag,
+  type ContractDiag,
   type EffectiveContract,
 } from "../contract/contract.ts";
 import {
-  resolveEffectiveContract,
-  runWithContractSession,
+  resolveEffectiveContractWithDiags,
+  runWithContractSessionSync,
 } from "../contract/session.ts";
 import {
   enforcedReturnConstraint,
@@ -56,6 +59,7 @@ import {
   checkReturnConstraint,
   type ReturnContractSource,
 } from "./check-return.ts";
+import { resolveRelationalConstraintAtCall } from "./check-rel-callsite.ts";
 // Bug 367：引理消费记账（清账 / 取快照 ⇒ 审计归因只认真正消费过的引理）
 import {
   assumeConsumed,
@@ -84,7 +88,7 @@ import {
   unnamedEntryTexts,
 } from "./check-report.ts";
 import type { PolyFn } from "../generalize.ts";
-import { scanLiteralCalls } from "../scan/scan.ts";
+import { defaultExportLocalName, scanLiteralCalls } from "../scan/scan.ts";
 // Bug 1096：**类导出入口**（`new C()`）是真实的 L2 入口——构造器必抛必须能
 // 归因到它（否则构造器证据被丢弃 ⇒ 闸门假绿）。入口表本身读语义索引
 // （唯一来源；类入口名 = 入口表的 `class` 形态）；这里只取「名字在源码里
@@ -121,6 +125,10 @@ import {
 import { withAssumePremises, withInvariantSpecs } from "../state/phi.ts";
 import { setEvalAssignCollector, setEvalCallCollector, type EvalCallRecord } from "../exec/calls.ts";
 import { createFnReturnTrials, type FnDeclaredArgs } from "../exec/fn-return-trial.ts";
+import {
+  setMemberDiagCollector,
+  type EvalMemberDiag,
+} from "../exec/member-diag.ts";
 import {
   filterGateThrows,
   isThrowsIgnored,
@@ -189,8 +197,8 @@ export function checkSource(
   // 嵌套调用（analyzeFile 内 / 宿主外层已开作用域）零开销复用外层 store。
   // 契约解析会话总是按 checkSource 新开：即使宿主在更外层开了 collector
   // 作用域，两次 check 也不得共享契约缓存 / 诊断 / 跨模块面注册表。
-  return runWithCollectorScope(() =>
-    runWithContractSession(() => checkSourceInScope(filePath, source, phi, opts)),
+  return runWithCollectorScopeSync(() =>
+    runWithContractSessionSync(() => checkSourceInScope(filePath, source, phi, opts)),
   );
 }
 
@@ -212,7 +220,9 @@ function checkSourceInner(
 ): CheckReport {
   // 整文件一次判定，避免 per-function includes 全文扫
   // 指令住注释：字符串里的 `@nudo:contract` 不是契约来源
-  const hasRefineDirective = stripStringsKeepComments(source).includes("@nudo:contract");
+  const hasRefineDirective =
+    source.includes("@nudo:contract") &&
+    stripStringsKeepComments(source).includes("@nudo:contract");
   // L2：模块边界入口表（export / default / CJS exports）— 只执法这些函数；
   // ambient 侧车同名绑定与入口表同源（localNamedExports），复用同一次 parse。
   // 入口表的导出事实（ADR 0001 D1）并入门禁候选：这些名字在签名面可见，
@@ -222,7 +232,7 @@ function checkSourceInner(
   const entryIndex = buildEntryExportIndex(file);
   const entryInfos = entryIndex.entryInfos;
   const entryNames = new Set<string>([
-    ...localNamedExports(source),
+    ...localNamedExports(source, opts.fromFile ?? filePath),
     ...entryInfos.filter((e) => e.exported).map((e) => e.name),
   ]);
   // 导出可达对象 / 类上键不能静态定名的可调用成员：没有入口名 ⇒ 不在入口表
@@ -251,8 +261,8 @@ function checkSourceInner(
   // 整文件判一次，逐函数消费；其余场景维持原始 hint。
   const opaqueEnvHint =
     Object.keys(opts.inject?.envGlobals ?? {}).length === 0 &&
-    extractFileEnvNames(source).length === 0 &&
-    extractAllLoadSpecs(source).some(isBuiltinModuleSpec);
+    extractFileEnvNames(source, opts.fromFile ?? filePath).length === 0 &&
+    extractAllLoadSpecs(source, opts.fromFile ?? filePath).some(isBuiltinModuleSpec);
   // T10a：generated 事实快照的 drift 候选（每函数级，统一在拿到 varAbs 后判定）
   const driftCandidates: DriftCandidate[] = [];
   // 返回后置：符号返回（body  widen）之外，eval 执行态调用点 result 也要对账
@@ -265,6 +275,8 @@ function checkSourceInner(
       source: ReturnContractSource;
       /** ABS-01：契约内 binder 表（跨槽 ref 解析） */
       binders?: Map<string, NudoConstraint>;
+      /** 被调方源码形参名（rel 调用点常量化的位置映射） */
+      params?: string[];
     }
   >();
   /** 已对 return 后置报过违例的函数——调用点对账跳过，避免同文双计 */
@@ -338,15 +350,32 @@ function checkSourceInner(
   });
   // 契约解析统一走分析会话（source/fromFile/loadModule/autoBind/projectDir/
   // 指纹全进键；重复调用命中同一会话条目，不再每调用面各自缓存）。
+  // checkSource 内同一函数会反复询问有效契约；session 键构造也有成本，这里
+  // 再做一层 per-file 值缓存，并保持会话的诊断语义（被内层探测消费过的
+  // 诊断在后续读取时重放）。
+  const effectiveContractCache = new Map<
+    string,
+    { eff: EffectiveContract | undefined; diags: ContractDiag[] }
+  >();
   const effectiveContractCached = (
     fnName: string,
-  ): EffectiveContract | undefined =>
-    resolveEffectiveContract(source, fnName, {
+  ): EffectiveContract | undefined => {
+    const hit = effectiveContractCache.get(fnName);
+    if (hit !== undefined) {
+      for (const d of hit.diags) {
+        if (isContractDiagConsumed(d)) replayContractDiag(d);
+      }
+      return hit.eff;
+    }
+    const resolved = resolveEffectiveContractWithDiags(source, fnName, {
       loadModule: refineLoad,
       fromFile: refineFrom,
       ...(autoBind !== undefined ? { autoBind } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
     });
+    effectiveContractCache.set(fnName, resolved);
+    return resolved.eff;
+  };
   /**
    * handwritten 返回契约记账（skip 分支 / 正常分支两处消费点共用）：
    * 显示名优先取源码声明名（既有输出契约零改动）；侧车合取无名单 → 组合式
@@ -369,9 +398,10 @@ function checkSourceInner(
     );
     // ABS-01：依赖式返回契约（return > x）引用的名字必须是形参 / 顶层局部
     // ——跨面 fail-closed（与 @nudo:assume 同口径），不得静默退化成「证不出」
+    const relMeta = returns.relational ? extractFn(source, fnName, file) : undefined;
     const relNames = returns.relational ? termVarNamesOf(returns.relational.term) : [];
     if (relNames.length > 0) {
-      const meta = extractFn(source, fnName, file);
+      const meta = relMeta;
       const { bindable, surface } = anchorSurfaceOf(meta);
       const missing = relNames.filter((n) => !bindable.has(n));
       if (missing.length > 0) {
@@ -392,6 +422,7 @@ function checkSourceInner(
       constraint: returns,
       source: contractSource,
       ...(binderTable ? { binders: new Map(Object.entries(binderTable)) } : {}),
+      ...(returns.relational ? { params: relMeta?.params ?? [] } : {}),
     });
     return { display, contractSource };
   };
@@ -486,6 +517,25 @@ function checkSourceInner(
       : mergedSkips !== opts.skips
         ? { ...opts, ...(mergedSkips !== undefined ? { skips: mergedSkips } : {}) }
         : opts;
+  const preRoot = opts.precomputedRootEval;
+  const canUsePreRoot =
+    preRoot !== undefined &&
+    (opts.skips === undefined || opts.skips.size === 0) &&
+    sidecarSkips.size === 0 &&
+    sidecarOpaques.length === 0 &&
+    Object.keys(checkOpts.inject?.mocks ?? {}).length === 0 &&
+    Object.keys(checkOpts.inject?.envGlobals ?? {}).length === 0 &&
+    Object.keys(checkOpts.inject?.replacements ?? {}).length === 0 &&
+    (checkOpts.inject?.replacementTargets?.length ?? 0) === 0 &&
+    Object.keys(checkOpts.inject?.asOverrides ?? {}).length === 0 &&
+    (checkOpts.inject?.asOverrideTargets?.length ?? 0) === 0 &&
+    (checkOpts.inject?.opaqueOverrides?.length ?? 0) === 0;
+  /** Entry may-throw may reuse the captured root run only when checkSource
+   * itself can safely reuse it; otherwise force the original fresh evaluation. */
+  const mayThrowOpts =
+    preRoot !== undefined && !canUsePreRoot
+      ? { ...checkOpts, precomputedRootEval: undefined }
+      : checkOpts;
   /**
    * L2 **申报集合** = 源码 `@nudo:throws` ∪ 有效接口的 throws（并集口径）。
    *
@@ -525,6 +575,23 @@ function checkSourceInner(
    * 差异 = actual 行：兜底是固定 `name(…) throws …`，成功路是
    * formatEntrySigLine 的真实签名行）。
    */
+  /**
+   * P4 near-strict：入口是否带显式契约（侧车 fn / generated 侧车 /
+   * `@nudo:contract` / `@nudo:throws`）。有契约 ⇒ L2 保持 error；
+   * 未约束入口 ⇒ 降 warning。
+   */
+  const entryHasExplicitContract = (name: string): boolean =>
+    effectiveContractCached(name) !== undefined ||
+    declaredThrowsForEntry(source, name) !== undefined;
+  const entryMayThrowSeverity = (
+    name: string,
+  ): "error" | "warning" => {
+    if (entryThrowsMode === "warning") return "warning";
+    if (entryThrowsMode === "near-strict" && !entryHasExplicitContract(name)) {
+      return "warning";
+    }
+    return "error";
+  };
   const pushEntryMayThrowIssue = (
     name: string,
     gateDisplay: string,
@@ -533,7 +600,7 @@ function checkSourceInner(
   ): CheckIssue => {
     const loc = findFnLoc(file, name);
     const issue: CheckIssue = {
-      severity: entryThrowsMode === "warning" ? "warning" : "error",
+      severity: entryMayThrowSeverity(name),
       code: DIAG.entryMayThrow,
       message: `${name} (export): may throw ${gateDisplay}`,
       actual,
@@ -580,6 +647,20 @@ function checkSourceInner(
   // 签名行的「有声明面」判据（见 synthetic 分支）：类入口名一次算好
   //（入口表的 `class` 形态 = 以类声明名导出的类）。
   const localClassEntries = new Set(entryInfos.filter((e) => e.form === "class").map((e) => e.name));
+  /** Candidates for nudo:contract-entry-only (emitted after call records are known). */
+  const entryOnlyCandidates: Array<{ name: string }> = [];
+  /**
+   * 非可调用 CJS 别名槽（`exports.version = version` 的普通值绑定）：入口表
+   * 保留这些槽名用于导出面/执法对齐，但它们没有函数体可泛化；`entryInfos`
+   * 的 cjs-slot + Identifier 正是「解析不到可调用声明」的兜底形态（可调用
+   * 别名在索引里已改判为 function / class 形态）。check 对它们静默跳过，
+   * 不得发误导性的 nudo:no-signature。
+   */
+  const nonCallableAliasEntries = new Set(
+    entryInfos
+      .filter((e) => e.form === "cjs-slot" && e.node.type === "Identifier")
+      .map((e) => e.name),
+  );
   for (const name of names) {
     // #152：@nudo:assume 校验 + 入口前提种子（无 assume → undefined，零行为变化）
     const assumePhi = assumePremisesPhiOf(name, source, file, issues);
@@ -677,26 +758,73 @@ function checkSourceInner(
     }
     // assume 前提喂独立槽：generalize 内部 callTranspiledExportFull 的入口
     // invoke 动态域内 div 等关系折叠消费（currentAssumePremises）
-    const g = runSeeded(() =>
-      generalizeFromAst(name, source, {
-        file,
-        refine: {
-          loadModule: refineLoad,
-          fromFile: refineFrom,
-          ...(autoBind !== undefined ? { autoBind } : {}),
-          ...(projectDir !== undefined ? { projectDir } : {}),
-        },
-        depsFp,
-        sidecarFp,
-        modules: opts.modules,
-        ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
-      }),
-    );
+    // P1.2.7：body 求值期收集契约 readonly 目标（对象字段 / 只读写容器）上的
+    // 写、删与 mutator 调用；仅映射 nudo:readonly-write，其余成员诊断照旧走
+    // module/callsite 通道。
+    const bodyWriteDiags: EvalMemberDiag[] = [];
+    const prevMemberDiag = setMemberDiagCollector((d) => bodyWriteDiags.push(d));
+    let g: PolyFn | undefined;
+    try {
+      g = runSeeded(() =>
+        generalizeFromAst(name, source, {
+          file,
+          refine: {
+            loadModule: refineLoad,
+            fromFile: refineFrom,
+            ...(autoBind !== undefined ? { autoBind } : {}),
+            ...(projectDir !== undefined ? { projectDir } : {}),
+          },
+          depsFp,
+          sidecarFp,
+          modules: opts.modules,
+          ...(checkOpts.inject ? { inject: checkOpts.inject } : {}),
+          ...(canUsePreRoot && preRoot !== undefined
+            ? { precomputedEvalRun: preRoot.run }
+            : {}),
+        }),
+      );
+    } finally {
+      setMemberDiagCollector(prevMemberDiag);
+    }
+    if (g) {
+      const seenWrites = new Set<string>();
+      for (const d of bodyWriteDiags) {
+        if (d.code !== DIAG.readonlyWrite) continue;
+        const line = d.line ?? d.origin?.line;
+        const column = d.column ?? d.origin?.column;
+        const key = `${d.kind}:${d.name}:${line ?? 0}:${column ?? 0}`;
+        if (seenWrites.has(key)) continue;
+        seenWrites.add(key);
+        issues.push({
+          severity: "error",
+          code: DIAG.readonlyWrite,
+          fn: name,
+          message:
+            d.kind === "method"
+              ? `Cannot call mutating method '${d.name}' on a readonly array or tuple`
+              : `Cannot write or delete readonly '${d.name}'`,
+          ...(line !== undefined ? { line } : {}),
+          ...(column !== undefined ? { column } : {}),
+        });
+      }
+    }
     if (!g) {
+      if (nonCallableAliasEntries.has(name)) continue;
       const isEntryCandidate =
         entryNames.has(name) ||
         name === "default" ||
         (entryNames.has("default") && isDefaultExportName(source, name));
+      if (
+        opts.emitContractEntryOnly &&
+        isEntryCandidate &&
+        (name === "default" ||
+          name.includes(".") ||
+          localClassEntries.has(name) ||
+          extractFn(source, name, file) !== undefined) &&
+        effectiveContractCached(name) === undefined
+      ) {
+        entryOnlyCandidates.push({ name });
+      }
       if (isEntryCandidate && entryThrowsMode !== "off") {
         const paramCount = estimateEntryParamCount(source, name, file);
         const anyParams = Array.from({ length: paramCount }, () =>
@@ -708,7 +836,7 @@ function checkSourceInner(
           symbolic: abs({ k: "any" }, undefined, undefined, "path"),
           formals: [],
         } as unknown as PolyFn;
-        const effects = collectEntryMayThrows(source, name, synthetic, file, phi, checkOpts);
+        const effects = collectEntryMayThrows(source, name, synthetic, file, phi, mayThrowOpts);
         const throwsDisplayFallback = formatThrowsAbs(mayThrowEffectsToAbs(effects));
         const declared = declaredThrowsMerged(name);
         const remaining = filterGateThrows(effects, declared, ignoreThrows);
@@ -759,10 +887,20 @@ function checkSourceInner(
       name === "default" ||
       (entryNames.has("default") && isDefaultExportName(source, name)) ||
       (name.includes(".") && entryNames.has(name));
+    if (
+      opts.emitContractEntryOnly &&
+      isEntry &&
+      (name === "default" ||
+        name.includes(".") ||
+        extractFn(source, name, file) !== undefined) &&
+      effectiveContractCached(name) === undefined
+    ) {
+      entryOnlyCandidates.push({ name });
+    }
     // L2 入口 throws：any/nullish 危险操作的效果（design-cli-semantics §3）
     let throwsDisplay: string | undefined;
     if (isEntry && entryThrowsMode !== "off") {
-      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
+      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, mayThrowOpts));
       // 展示层始终上屏未过滤 throws（门禁过滤 ≠ 藏事实）
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
       const declared = declaredThrowsMerged(name);
@@ -775,7 +913,7 @@ function checkSourceInner(
       }
     } else if (isEntry) {
       // 展示层仍上屏 throws（off 只关执法，不藏事实）
-      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, checkOpts));
+      const effects = runSeeded(() => collectEntryMayThrows(source, name, g, file, phi, mayThrowOpts));
       throwsDisplay = formatThrowsAbs(mayThrowEffectsToAbs(effects));
     }
 
@@ -1242,31 +1380,50 @@ function checkSourceInner(
   const evalAnalyze = evalAnalyzeOpts(checkOpts);
   /** 模块**装载期必然抛**的句法证据（A#1）；只在 `module-throw` 回落时勘测 */
   let moduleThrow: DefiniteModuleThrow | undefined;
+  const toCallRecord = (r: EvalCallRecord): AbsCallRecord => ({
+    fnName: r.fnName,
+    args: r.args,
+    result: r.result,
+    callLoc: r.callLoc,
+  });
+  let topLevelEvalCalls: EvalCallRecord[] = [];
   try {
-    const evalAttempt = tryRunTranspiledDetailed(source, evalAnalyze);
-    const evalRun = evalAttempt.run;
-    // 回落原因可观测（Bug 380 的 detailed 面）：`module-throw` 是**程序自己
-    // 的抛**（NudoThrow），导出全丢 ⇒ 下面按**句法证据**判「装载必抛」并
-    // fail-closed（见 `definiteModuleThrowOf`）。
-    if (evalRun === undefined && evalAttempt.fallback?.reason === "module-throw") {
-      moduleThrow = definiteModuleThrowOf(file);
-    }
-    if (evalRun !== undefined) unsupportedRecords = unsupportedRecordsOf(evalRun);
-    evalBindings = evalRun ? bindingsOf(evalRun) : undefined;
-    if (evalBindings) {
-      for (const [k, v] of evalBindings) {
-        if (v && typeof v === "object" && "shape" in (v as object) && "conf" in (v as object)) {
-          varAbs.set(k, v as Abs);
+    if (canUsePreRoot && preRoot !== undefined) {
+      const run = preRoot.run;
+      unsupportedRecords = unsupportedRecordsOf(run);
+      evalBindings = bindingsOf(run);
+      topLevelEvalCalls = [...preRoot.calls];
+      for (const rec of preRoot.assignRecords) records.push(rec);
+      if (evalBindings) {
+        for (const [k, v] of evalBindings) {
+          if (v && typeof v === "object" && "shape" in (v as object) && "conf" in (v as object)) {
+            varAbs.set(k, v as Abs);
+          }
         }
+        callRecords.push(...preRoot.calls.map(toCallRecord));
+        bodyCallRecords.push(...bCalls.slice(0, bodyCallCount).map(toCallRecord));
       }
-      const toRecord = (r: EvalCallRecord): AbsCallRecord => ({
-        fnName: r.fnName,
-        args: r.args,
-        result: r.result,
-        callLoc: r.callLoc,
-      });
-      callRecords.push(...bCalls.slice(bodyCallCount).map(toRecord));
-      bodyCallRecords.push(...bCalls.slice(0, bodyCallCount).map(toRecord));
+    } else {
+      const evalAttempt = tryRunTranspiledDetailed(source, evalAnalyze);
+      const evalRun = evalAttempt.run;
+      // 回落原因可观测（Bug 380 的 detailed 面）：`module-throw` 是**程序自己
+      // 的抛**（NudoThrow），导出全丢 ⇒ 下面按**句法证据**判「装载必抛」并
+      // fail-closed（见 `definiteModuleThrowOf`）。
+      if (evalRun === undefined && evalAttempt.fallback?.reason === "module-throw") {
+        moduleThrow = definiteModuleThrowOf(file);
+      }
+      if (evalRun !== undefined) unsupportedRecords = unsupportedRecordsOf(evalRun);
+      evalBindings = evalRun ? bindingsOf(evalRun) : undefined;
+      topLevelEvalCalls = bCalls.slice(bodyCallCount);
+      if (evalBindings) {
+        for (const [k, v] of evalBindings) {
+          if (v && typeof v === "object" && "shape" in (v as object) && "conf" in (v as object)) {
+            varAbs.set(k, v as Abs);
+          }
+        }
+        callRecords.push(...topLevelEvalCalls.map(toCallRecord));
+        bodyCallRecords.push(...bCalls.slice(0, bodyCallCount).map(toCallRecord));
+      }
     }
   } catch {
     /* B 失败 fail-closed（无 Abs 兜底） */
@@ -1349,28 +1506,46 @@ function checkSourceInner(
         varAbs,
         // 只用**顶层执行态**记录：函数体求值期（generalize）的记录只作
         // drift 的无顶层证据回退（BUG-023），不得改写调用点实参解析
-        bCalls: bCalls.slice(bodyCallCount),
+        bCalls: topLevelEvalCalls,
         ...(autoBind !== undefined ? { autoBind } : {}),
         ...(projectDir !== undefined ? { projectDir } : {}),
+        ...(opts.inject ? { inject: opts.inject } : {}),
       });
   issues.push(...callIssues);
 
   // 调用点 result 对 return 后置再对账（eval 执行态精确值 ⊭ 声明）。
   // 符号返回常被循环/抽象参数 widen——这里补上「有具体调用点」时的确定违例。
   // 入口符号面已报过的函数不再按调用点重复报（同码同文双计）。
-  if (returnContracts.size > 0 && callRecords.length > 0) {
+  //
+  // `rel(...)` 返回义务额外处理：
+  // - 顶层调用记录：实参可常量化 ⇒ 交既有证明通道裁决（确定违约 error /
+  //   确定满足不公告）；不可判定 ⇒ 保留原关系约束走既有 `unproven-return`；
+  // - 函数体内调用记录（bodyCallRecords）：只处理**可常量化**的关系义务
+  //   （只补确定结论，不为符号调用新增 warning 噪音）。
+  if (
+    returnContracts.size > 0 &&
+    (callRecords.length > 0 || bodyCallRecords.length > 0)
+  ) {
     const seenRet = new Set<string>();
-    for (const rec of callRecords) {
+    const recheckCall = (rec: AbsCallRecord, onlyResolvedRel: boolean): void => {
       const rc = returnContracts.get(rec.fnName);
-      if (!rc) continue;
-      if (returnViolated.has(rec.fnName) || fnTrialPendingReturnChecks.has(rec.fnName)) continue;
-      const k = `${rec.fnName}\0${formatAbs(rec.result)}`;
-      if (seenRet.has(k)) continue;
+      if (!rc) return;
+      if (returnViolated.has(rec.fnName) || fnTrialPendingReturnChecks.has(rec.fnName)) return;
+      const isRel = rc.constraint.relational !== undefined;
+      const resolvedConstraint = isRel
+        ? resolveRelationalConstraintAtCall(rc.constraint, rec.args, rc.params ?? [])
+        : undefined;
+      if (onlyResolvedRel && resolvedConstraint === undefined) return;
+      const effectiveConstraint = resolvedConstraint ?? rc.constraint;
+      // 关系义务的裁决依赖调用实参（同一 result 在不同实参下结论可不同：
+      // clampAbove(1,5) 与 clampAbove(5,1) 都返回 5）⇒ 去重键必须带上实参。
+      const k = `${rec.fnName}\0${formatAbs(rec.result)}${isRel ? `\0${rec.args.map((a) => formatAbs(a)).join(",")}` : ""}`;
+      if (seenRet.has(k)) return;
       seenRet.add(k);
       const retIssues = checkReturnConstraint(
         rec.fnName,
         rc.display,
-        rc.constraint,
+        effectiveConstraint,
         rec.result,
         {
           // #369 / #372：issue 构造处带函数声明位置（被违约函数的声明处）
@@ -1382,7 +1557,9 @@ function checkSourceInner(
       );
       if (retIssues.some((i) => i.severity === "error")) returnViolated.add(rec.fnName);
       issues.push(...retIssues);
-    }
+    };
+    for (const rec of callRecords) recheckCall(rec, false);
+    for (const rec of bodyCallRecords) recheckCall(rec, true);
   }
 
   // T10a：固化生成段 drift——generated 快照 ≠ 今日重算 → warning
@@ -1478,6 +1655,26 @@ function checkSourceInner(
   // 求值能观察到这次改动，也没有判定会读到改动之前的占位（见
   // flushFnReturnTrials 处的说明）。
   flushFnReturnTrials();
+
+  if (opts.emitContractEntryOnly && entryOnlyCandidates.length > 0) {
+    const calledNames = new Set<string>();
+    for (const r of callRecords) calledNames.add(r.fnName);
+    for (const r of bodyCallRecords) calledNames.add(r.fnName);
+    for (const r of opts.from ?? []) calledNames.add(r.fnName);
+    const defaultLocal = defaultExportLocalName(source, file);
+    for (const c of entryOnlyCandidates) {
+      if (calledNames.has(c.name)) continue;
+      if (c.name === "default" && defaultLocal !== undefined && calledNames.has(defaultLocal)) continue;
+      const loc = findFnLoc(file, c.name);
+      issues.push({
+        severity: "info",
+        code: DIAG.contractEntryOnly,
+        message: `export '${c.name}' has no contract root and no call-site domain (entry-only)`,
+        ...(loc.line !== undefined ? { line: loc.line } : {}),
+        ...(loc.column !== undefined ? { column: loc.column } : {}),
+      });
+    }
+  }
 
   const errors = issues.filter((i) => i.severity === "error").length;
   const warnings = issues.filter((i) => i.severity === "warning").length;

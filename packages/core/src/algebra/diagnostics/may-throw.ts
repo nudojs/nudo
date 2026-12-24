@@ -63,13 +63,29 @@ const mayThrowSlot = createScopedSlot<MayThrowCtx>(
 );
 
 function ctx(): MayThrowCtx {
-  return mayThrowSlot.get();
+  return syncCtxStack[syncCtxStack.length - 1] ?? mayThrowSlot.get();
 }
 
 /** 隔离一次分析的 may-throw 收集（check / analyzer 入口包一层） */
 export function runWithMayThrowSession<T>(body: () => T): T {
+  if (syncCtxStack.length > 0) return runWithMayThrowSessionSync(body);
   return mayThrowSlot.runFresh(body);
 }
+
+/**
+ * 同步求值路径（runTranspiled / check-may-throw）的隔离入口：纯栈写入，
+ * 不创建 AsyncContextFrame；若外层已有同步会话则嵌套推入新帧。
+ */
+export function runWithMayThrowSessionSync<T>(body: () => T): T {
+  syncCtxStack.push({ collector: null, tryFrames: [] });
+  try {
+    return body();
+  } finally {
+    syncCtxStack.pop();
+  }
+}
+
+const syncCtxStack: MayThrowCtx[] = [];
 
 export function setMayThrowCollector(
   c: ((e: MayThrowEffect) => void) | null,

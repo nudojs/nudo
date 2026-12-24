@@ -4,11 +4,11 @@
  */
 
 import type { Abs, Shape, Confidence } from "./abs.ts";
-import { absKey, facetKey } from "./key/abs-key.ts";
+import { absKey, facetKey, predKey, termKey } from "./key/abs-key.ts";
 import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit } from "./abs.ts";
 import { noteDerivationJoin } from "./derivation.ts";
 import { enumOwnKeys, setPropFlags, getPropFlags } from "./builtins/invariants.ts";
-import { $objAccessor, lookupObjAccessor, migrateAccessors } from "./accessors.ts";
+import { lookupObjAccessor, migrateAccessors, registerObjAccessor } from "./state/accessor-table.ts";
 import { getFnImpl, isAbsApplyResult } from "./abs-fn.ts";
 import { recordMayThrow, formatThrowsAbs, errorTypeAbs } from "./diagnostics/may-throw.ts";
 import { NudoThrow } from "./diagnostics/nudo-throw.ts";
@@ -22,6 +22,9 @@ import {
   truncatedAbs,
 } from "./call-budget.ts";
 import { classInstanceInnerOf, getEvalClass } from "./state/class-registry.ts";
+import { noteHeapBorn } from "./state/heap-birth.ts";
+import { noteHeapWrite } from "./state/heap-barrier.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./state/heap-side-tables.ts";
 
 /**
  * Bug 84：internal 标记私有槽（私有字段 "#x" 混淆键落实例内层 obj）。
@@ -401,7 +404,9 @@ export function objOf(
   const shape: ObjShape = { k: "obj", slots };
   if (opts?.index) shape.index = opts.index;
   if (opts?.open) shape.open = true;
-  return { shape, conf: "exact" };
+  const a: Abs = { shape, conf: "exact" };
+  noteHeapBorn(a);
+  return a;
 }
 
 export function isObj(a: Abs): a is Abs & { shape: ObjShape } {
@@ -483,6 +488,7 @@ export function getInstanceProto(o: Abs): Abs | undefined {
 
 /** 记实例的 [[Prototype]]（构造期捕获 / setPrototypeOf 更新） */
 export function setInstanceProto(o: Abs, proto: Abs): void {
+  noteHeapWrite(o);
   instanceProtoTable.set(o as object, proto);
 }
 
@@ -568,6 +574,7 @@ export function setProtoAbs(o: Abs, proto: Abs): Abs {
     return o;
   }
   if (isObj(o)) {
+    noteHeapWrite(o);
     (o.shape as { open?: boolean }).open = true;
     // 记录原型（对象原型）：super 派发 / 原型链查找用（Bug 19）
     protoTable.set(o, proto);
@@ -608,8 +615,16 @@ function enumSlotsOf(over: Abs): Record<string, Slot> {
 export function spread(base: Abs, over: Abs): Abs {
   if (!isObj(base) && !isObj(over)) {
     // 其中一侧 unknown：结果 open + 保留已知（未知侧的键集未知 ⇒ 标记）
-    if (isObj(over)) return markKeySetOpenAbs({ shape: { ...over.shape, open: true }, conf: confJoin(base.conf, over.conf) });
-    if (isObj(base)) return markKeySetOpenAbs({ shape: { ...base.shape, open: true }, conf: confJoin(base.conf, over.conf) });
+    if (isObj(over)) {
+      const out: Abs = { shape: { ...over.shape, open: true }, conf: confJoin(base.conf, over.conf) };
+      noteHeapBorn(out);
+      return markKeySetOpenAbs(out);
+    }
+    if (isObj(base)) {
+      const out: Abs = { shape: { ...base.shape, open: true }, conf: confJoin(base.conf, over.conf) };
+      noteHeapBorn(out);
+      return markKeySetOpenAbs(out);
+    }
     return unknown;
   }
   if (!isObj(over)) {
@@ -630,6 +645,7 @@ export function spread(base: Abs, over: Abs): Abs {
         // 忽略源：base 原样（无 base 的裸 spread 由调用方保证 base 非空）
         if (!isObj(base)) return unknown;
         const out: Abs = { shape: { ...base.shape }, conf: confJoin(base.conf, over.conf) };
+        noteHeapBorn(out);
         return keySetIncompleteAbs(base) ? markKeySetOpenAbs(out) : out;
       }
     }
@@ -640,6 +656,7 @@ export function spread(base: Abs, over: Abs): Abs {
       const shape: ObjShape = { k: "obj", slots };
       if (base.shape.open) shape.open = true;
       const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
+      noteHeapBorn(out);
       return keySetIncompleteAbs(base) ? markKeySetOpenAbs(out) : out;
     }
     // 既有保守路径：over 不可判定 → open。但源键集**可判**的形态保持旧口径：
@@ -654,6 +671,7 @@ export function spread(base: Abs, over: Abs): Abs {
       shape: { ...base.shape, open: true },
       conf: confJoin(base.conf, "partial"),
     };
+    noteHeapBorn(out);
     return keySetIncompleteAbs(base) || keySetIncompleteAbs(over) || !keyFaceKnown
       ? markKeySetOpenAbs(out)
       : out;
@@ -663,7 +681,9 @@ export function spread(base: Abs, over: Abs): Abs {
     // enumerable:false 自有键与 internal 私有槽不拷贝。
     // BUG-1071：base 不可判 ⇒ 结果自有键集未知 ⇒ 标记。
     const shape: ObjShape = { ...over.shape, slots: enumSlotsOf(over), open: true };
-    return markKeySetOpenAbs({ shape, conf: confJoin(base.conf, over.conf) });
+    const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
+    noteHeapBorn(out);
+    return markKeySetOpenAbs(out);
   }
 
   const slots: Record<string, Slot> = { ...base.shape.slots };
@@ -679,6 +699,7 @@ export function spread(base: Abs, over: Abs): Abs {
     shape.index = over.shape.index ?? base.shape.index;
   }
   const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
+  noteHeapBorn(out);
   // 已标不完备的一侧把标记带进结果（`{...x, a: 1}` 的链式 spread）
   return keySetIncompleteAbs(base) || keySetIncompleteAbs(over) ? markKeySetOpenAbs(out) : out;
 }
@@ -769,8 +790,9 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     shape: { k: "obj", slots, ...(view !== undefined ? { view } : {}) },
     conf,
   };
+  noteHeapBorn(joined);
   if (sameDefs) {
-    for (const [k, def] of sameDefs) $objAccessor(joined, k, def.get ?? null, def.set ?? null);
+    for (const [k, def] of sameDefs) registerObjAccessor(joined, k, def.get ?? null, def.set ?? null);
   }
   return joined;
 }
@@ -866,7 +888,7 @@ export function makeSum(
       if (samePrim) return abs(first.shape, undefined, undefined, "path");
     }
   }
-  const members = flattenSum([a, b], keyCache);
+  const members = flattenSumPair(a, b, keyCache);
   // 构造器不变量：sum 不得空 members。双空（或 flatten 后为空）折 never
   //——下游分发 helper 对 members.map(...).reduce 无初值会抛宿主 TypeError。
   if (members.length === 0) return never;
@@ -895,17 +917,47 @@ export function makeSum(
     noteUnionWidthTruncation(members.length);
     return truncatedAbs();
   }
-  return {
+  const out: Abs = {
     shape: { k: "sum", members },
     conf: confJoin(a.conf, b.conf),
   };
+  noteHeapBorn(out);
+  return out;
 }
 
-function flattenSum(xs: Abs[], keyCache?: Map<Abs, string>): Abs[] {
+function flattenSumPair(a: Abs, b: Abs, keyCache?: Map<Abs, string>): Abs[] {
+  const aSum = a.shape.k === "sum";
+  const bSum = b.shape.k === "sum";
+  if (!aSum && !bSum) {
+    // 双普通成员是 makeSum 常态：免临时 out 数组 push/索引。
+    if (a === b) return [a];
+    const leafEq = sameLeafForSumDedupe(a, b);
+    if (leafEq === true) return [a];
+    if (leafEq === false) return [a, b];
+    const kx = keyCache ? cachedSumDedupeKey(a, keyCache) : sumDedupeKey(a);
+    const ky = keyCache ? cachedSumDedupeKey(b, keyCache) : sumDedupeKey(b);
+    return kx === ky ? [a] : [a, b];
+  }
   const out: Abs[] = [];
-  for (const x of xs) {
-    if (x.shape.k === "sum") out.push(...x.shape.members);
-    else out.push(x);
+  if (a.shape.k === "sum") {
+    for (const x of a.shape.members) out.push(x);
+  } else {
+    out.push(a);
+  }
+  if (b.shape.k === "sum") {
+    for (const x of b.shape.members) out.push(x);
+  } else {
+    out.push(b);
+  }
+  if (out.length === 0) return out;
+  // 双成员是 makeSum 常态：直接算两个键，免 Set 分配/哈希与 deduped 数组。
+  if (out.length === 2) {
+    const x = out[0]!;
+    const y = out[1]!;
+    if (x === y) return [x];
+    const kx = keyCache ? cachedSumDedupeKey(x, keyCache) : sumDedupeKey(x);
+    const ky = keyCache ? cachedSumDedupeKey(y, keyCache) : sumDedupeKey(y);
+    return kx === ky ? [x] : out;
   }
   // 去重按结构 key，不能按「shape 粗等」——`fn:2`/`sum:2`/`other` 会把
   // 不同重载 / 不同数组元素 / 不同 brand 塌缩成一个（历史 soundness bug）。
@@ -936,8 +988,68 @@ function cachedSumDedupeKey(a: Abs, keyCache: Map<Abs, string>): string {
   keyCache.set(a, key);
   return key;
 }
+/** 结构路径数上限：与 harvest-dts 的 MAX_JOIN_PATHS 同口径。
+ *
+ * `absKey`/`identitySuffix` 的 `seen` 是路径级（只断环、不记忆共享节点）：
+ * 共享 DAG（如收割的 `typescript` 命名空间 500+ 导出 / 递归簇）上键长随
+ * 路径数指数增长（单个成员实测 48MB，join 整个命名空间直接 OOM）。只对
+ * 超过上限的对象改用**对象身份**键：同一对象仍能去重；两个结构相等但
+ * 不同的超限对象不再合并（保留两臂是保守的并集超近似，绝不假精确）。
+ */
+const MAX_SUM_KEY_PATHS = 256;
 
-/** makeSum 去重键：结构键 + 递归的 fn 实现身份与 conf。
+/** 结构路径数（按对象身份断环，不记忆共享访问——与键生成同口径）。 */
+function sumKeyPathCost(a: Abs, cap: number, stack: Set<object>): number {
+  if (cap <= 0) return 1;
+  if (stack.has(a)) return 1;
+  stack.add(a);
+  try {
+    const s = a.shape;
+    const kids: Abs[] = [];
+    if (s.k === "arr") kids.push(s.element);
+    else if (s.k === "tuple") {
+      kids.push(...s.elements);
+      if (s.rest) kids.push(s.rest);
+    } else if (s.k === "sum") kids.push(...s.members);
+    else if (s.k === "obj") {
+      for (const sl of Object.values(s.slots)) kids.push(sl.value);
+      if (s.index) kids.push(s.index.key, s.index.value);
+    } else if (s.k === "fn") {
+      kids.push(...(s.paramTypes ?? []));
+      if (s.returnType) kids.push(s.returnType);
+      if (s.slots) for (const sl of Object.values(s.slots)) kids.push(sl.value);
+    } else if (s.k === "brand") {
+      // 带 qid 的收割身份 brand：键只看 qid + args，不展开 shape。
+      if (s.qid !== undefined) kids.push(...(s.args ?? []));
+      else kids.push(s.shape);
+    } else if (s.k === "eff") {
+      kids.push(s.inner);
+      if (s.rejected) kids.push(s.rejected);
+    }
+    let total = 1;
+    for (const k of kids) {
+      total += sumKeyPathCost(k, cap - total, stack);
+      if (total > cap) return total;
+    }
+    return total;
+  } finally {
+    stack.delete(a);
+  }
+}
+
+const bigSumKeyIds = new WeakMap<Abs, number>();
+let nextBigSumKeyId = 1;
+function bigSumKeyId(a: Abs): number {
+  let id = bigSumKeyIds.get(a);
+  if (id === undefined) {
+    id = nextBigSumKeyId++;
+    bigSumKeyIds.set(a, id);
+  }
+  return id;
+}
+
+/**
+ * makeSum 去重键：结构键 + 递归的 fn 实现身份与 conf。
  *
  * absShapeKey 是**纯结构**键（env-loader 的「同一 env 声明」去重依赖它；
  * 不含函数体/conf）。makeSum 还必须区分「结构相同但值不同」的情形：
@@ -947,7 +1059,63 @@ function cachedSumDedupeKey(a: Abs, keyCache: Map<Abs, string>): string {
  * - 每个 Abs 节点的 conf 进键（同结构不同置信度不是同一值）。
  */
 function sumDedupeKey(a: Abs): string {
-  return `${absShapeKey(a)}${identitySuffix(a)}`;
+  const sk = a.shape.k;
+  if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") {
+    return `${absKey(a)}|c:${a.conf}`;
+  }
+  if (sumKeyPathCost(a, MAX_SUM_KEY_PATHS, new Set()) > MAX_SUM_KEY_PATHS) {
+    return `big#${bigSumKeyId(a)}|c:${a.conf}`;
+  }
+  // absKey 与 identitySuffix 各自会创建环检测 Set；复用同一个集合（两者
+  // finally 均会清理自身入栈节点）可省一次分配。
+  const seen = new Set<object>();
+  return `${absKey(a, seen)}${identitySuffix(a, seen)}`;
+}
+
+/**
+ * 两个叶子 Abs 的 sumDedupeKey 相等性快判（省去结构键字符串构造）。
+ * 返回 `undefined` 表示含 facets / 复杂形态，交给完整键路径判定；返回布尔
+ * 时与 `sumDedupeKey(a) === sumDedupeKey(b)` 严格等价。
+ */
+function sameLeafForSumDedupe(a: Abs, b: Abs): boolean | undefined {
+  const sa = a.shape;
+  const sb = b.shape;
+  const ak = sa.k;
+  const bk = sb.k;
+  const isLeaf = (k: string): boolean =>
+    k === "prim" || k === "never" || k === "any" || k === "unknown";
+  if (!isLeaf(ak) || !isLeaf(bk)) return undefined;
+  if (a.facets !== undefined || b.facets !== undefined) {
+    if (a.facets !== b.facets) return undefined;
+  }
+  if (ak !== bk) return false;
+  if (ak === "prim" && (sa as { type: string }).type !== (sb as { type: string }).type) {
+    return false;
+  }
+  if (a.conf !== b.conf) return false;
+  const pa = a.pred;
+  const pb = b.pred;
+  if (pa !== pb) {
+    if (pa === undefined || pb === undefined) return false;
+    // op==="true"/"false" 的 predKey 恒为 T/F（不同对象亦同键）
+    const simpleSame =
+      (pa.op === "true" && pb.op === "true") || (pa.op === "false" && pb.op === "false");
+    if (!simpleSame && predKey(pa) !== predKey(pb)) return false;
+  }
+  const ta = a.term;
+  const tb = b.term;
+  if (ta !== tb) {
+    if (ta === undefined || tb === undefined) return false;
+    if (ta.op === "lit" && tb.op === "lit") {
+      const va = ta.value;
+      const vb = tb.value;
+      if (typeof va !== "symbol" && typeof vb !== "symbol") {
+        return Object.is(va, vb);
+      }
+    }
+    if (termKey(ta) !== termKey(tb)) return false;
+  }
+  return true;
 }
 
 /** per-process fn impl id（同 impl = 同一函数值；$copy 副本共享 impl）。 */
@@ -961,41 +1129,47 @@ function fnImplIdOf(impl: object): number {
 }
 
 /** 递归收集每个节点的 conf + fn 实现身份（sumDedupeKey 的附加面）。 */
-function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
-  if (seen.has(a)) return "";
-  seen.add(a);
+function identitySuffix(a: Abs, seen?: Set<object>): string {
+  const sk = a.shape.k;
+  // 叶子 shape 无 Abs 子节点：键只有 conf，不进 seen（省递归每节点的 Set 操作）。
+  if (sk === "prim" || sk === "never" || sk === "any" || sk === "unknown") {
+    return `|c:${a.conf}`;
+  }
+  const activeSeen = seen ?? new Set<object>();
+  if (activeSeen.has(a)) return "";
+  activeSeen.add(a);
   try {
     let out = `|c:${a.conf}`;
     const s = a.shape;
     switch (s.k) {
       case "arr":
-        out += identitySuffix(s.element, seen);
+        out += identitySuffix(s.element, activeSeen);
         break;
       case "tuple": {
-        out += `|t:${s.elements.map((e) => identitySuffix(e, seen)).join(",")}`;
-        if (s.rest) out += `|tr:${identitySuffix(s.rest, seen)}`;
+        out += `|t:${s.elements.map((e) => identitySuffix(e, activeSeen)).join(",")}`;
+        if (s.rest) out += `|tr:${identitySuffix(s.rest, activeSeen)}`;
         break;
       }
       case "fn": {
         const impl = getFnImpl(a);
         out += impl ? `|impl#${fnImplIdOf(impl as object)}` : "|impl:none";
         if (s.paramTypes) {
-          out += `|p:${s.paramTypes.map((t) => identitySuffix(t, seen)).join(",")}`;
+          out += `|p:${s.paramTypes.map((t) => identitySuffix(t, activeSeen)).join(",")}`;
         }
-        if (s.returnType) out += `|r:${identitySuffix(s.returnType, seen)}`;
+        if (s.returnType) out += `|r:${identitySuffix(s.returnType, activeSeen)}`;
         if (s.slots) {
           for (const k of Object.keys(s.slots).sort()) {
-            out += `|s:${k}${identitySuffix(s.slots[k]!.value, seen)}`;
+            out += `|s:${k}${identitySuffix(s.slots[k]!.value, activeSeen)}`;
           }
         }
         break;
       }
       case "obj": {
         for (const k of Object.keys(s.slots).sort()) {
-          out += `|o:${k}${identitySuffix(s.slots[k]!.value, seen)}`;
+          out += `|o:${k}${identitySuffix(s.slots[k]!.value, activeSeen)}`;
         }
         if (s.index) {
-          out += `|ik:${identitySuffix(s.index.key, seen)}|iv:${identitySuffix(s.index.value, seen)}${s.index.fromWrite ? "|iw" : ""}`;
+          out += `|ik:${identitySuffix(s.index.key, activeSeen)}|iv:${identitySuffix(s.index.value, activeSeen)}${s.index.fromWrite ? "|iw" : ""}`;
         }
         break;
       }
@@ -1003,26 +1177,26 @@ function identitySuffix(a: Abs, seen: Set<object> = new Set()): string {
         // 收割产物（带 qid）按身份取键 ⇒ 去重键的附加面同口径：成员面是共享 DAG，
         // 按路径展开 = 指数级（同 absKey）。实参是小值，照常进。
         if (s.qid !== undefined) {
-          out += `|q|a:${(s.args ?? []).map((x) => identitySuffix(x, seen)).join(",")}`;
+          out += `|q|a:${(s.args ?? []).map((x) => identitySuffix(x, activeSeen)).join(",")}`;
         } else {
-          out += identitySuffix(s.shape, seen);
+          out += identitySuffix(s.shape, activeSeen);
         }
         break;
       case "eff": {
-        out += identitySuffix(s.inner, seen);
-        if (s.rejected) out += `|rj:${identitySuffix(s.rejected, seen)}`;
+        out += identitySuffix(s.inner, activeSeen);
+        if (s.rejected) out += `|rj:${identitySuffix(s.rejected, activeSeen)}`;
         out += s.unsettled ? "|uns" : "";
         break;
       }
       case "sum":
-        out += `|m:${s.members.map((m) => identitySuffix(m, seen)).join(",")}`;
+        out += `|m:${s.members.map((m) => identitySuffix(m, activeSeen)).join(",")}`;
         break;
       default:
         break;
     }
     return out;
   } finally {
-    seen.delete(a);
+    activeSeen.delete(a);
   }
 }
 
@@ -1038,7 +1212,7 @@ let fnImplIdSeq = 0;
  * **纯结构**契约——fn 实现身份不进键（env-loader 的「同一声明」去重依赖
  * 结构相等）。makeSum/flattenSum 的去重键另有 sumDedupeKey 附加 impl 身份。
  */
-export function absShapeKey(a: Abs, seen: Set<object> = new Set()): string {
+export function absShapeKey(a: Abs, seen?: Set<object>): string {
   return absKey(a, seen);
 }
 
@@ -1059,7 +1233,9 @@ export type FnAbs = Abs & {
 export function fnOf(params: string[], name?: string): Abs {
   const shape: Shape = { k: "fn", params };
   if (name) (shape as { name?: string }).name = name;
-  return { shape, conf: "exact" };
+  const a: Abs = { shape, conf: "exact" };
+  noteHeapBorn(a);
+  return a;
 }
 
 /**
@@ -1182,8 +1358,14 @@ function shapeBrief(a: Abs): string {
       return s.name;
     case "eff":
       return s.eff;
-    case "sum":
-      return s.members.map(shapeBrief).join("|");
+    case "sum": {
+      let out = "";
+      for (let i = 0; i < s.members.length; i++) {
+        if (i > 0) out += "|";
+        out += shapeBrief(s.members[i]!);
+      }
+      return out;
+    }
     default:
       return "·";
   }
@@ -1243,10 +1425,11 @@ function annotateJoinPath(a: Abs, b: Abs, result: Abs): Abs {
  * 缺省不出现时输出与旧实现逐字节相同。
  */
 function withJoinPathNote(result: Abs, note: string): Abs {
-  if (result.facets !== undefined) {
-    return { ...result, facets: cloneAbsFacets(result.facets), pathNote: note };
-  }
-  return { ...result, pathNote: note };
+  const out: Abs = result.facets !== undefined
+    ? { ...result, facets: cloneAbsFacets(result.facets), pathNote: note }
+    : { ...result, pathNote: note };
+  noteHeapBorn(out);
+  return out;
 }
 
 /**
@@ -1381,6 +1564,7 @@ export function joinValuesFold(els: Abs[]): Abs | undefined {
 const nullProtoMarks = new WeakMap<object, true>();
 
 export function markNullProtoObj(o: Abs): Abs {
+  noteHeapWrite(o);
   nullProtoMarks.set(o as object, true);
   return o;
 }
@@ -1388,6 +1572,50 @@ export function markNullProtoObj(o: Abs): Abs {
 export function isNullProtoObj(o: Abs): boolean {
   return nullProtoMarks.has(o as object);
 }
+
+registerHeapSideCodec({
+  name: "null-proto",
+  capture(target) {
+    return nullProtoMarks.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) nullProtoMarks.delete(target as object);
+    else nullProtoMarks.set(target as object, true);
+  },
+});
+
+registerHeapSideCodec({
+  name: "proto-table",
+  capture(target) {
+    return protoTable.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) protoTable.delete(target as object);
+    else protoTable.set(target as object, state as Abs);
+  },
+});
+
+registerHeapSideCodec({
+  name: "instance-proto-table",
+  capture(target) {
+    return instanceProtoTable.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) instanceProtoTable.delete(target as object);
+    else instanceProtoTable.set(target as object, state as Abs);
+  },
+});
+
+registerHeapSideCodec({
+  name: "user-fn-slot-owners",
+  capture(target) {
+    return userFnSlotOwners.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state === HEAP_SIDE_ABSENT) userFnSlotOwners.delete(target as object);
+    else userFnSlotOwners.add(target as object);
+  },
+});
 
 /**
  * ToPrimitive 前置闸门（Bug 381）：**纯判定**——闭 null-proto 且无自有

@@ -19,14 +19,14 @@
 | CheckJson 缓存 | `nudo check` 在**无 `--from`** 时可读写整文件报告；**默认关闭**（投毒面） |
 | effectiveContract 整文件表 | `contract` 命名空间：导出名 → 契约 JSON 或 implicit 负缓存 `null` |
 | 启用 | `package.json#nudo.cache: true`（→ `.nudo/cache`）/ 自定义目录字符串 / `NUDO_CACHE_DIR`；`false`/`off` 关闭；对象形态 `{ dir?, sign? }`（dir 自定义根 + sign 签名开关） |
-| **条目签名（opt-in）** | `package.json#nudo.cache.sign: true` + 密钥 env `NUDO_CACHE_KEY`：逐条 HMAC-SHA256（域分离派生密钥材料）。验签失败 / 缺 sig → **fail-open 当 miss**（回算覆盖，不 throw）；signed/unsigned **键空间分离**（storage key 再哈希）⇒ 轮换 = 同路径全 miss，无孤儿清理。**sign 开而 key 缺席、或 sign 形状非法 ⇒ 配置错误拒绝运行**（`DiskCacheSignError`；CLI 面 check/contract/health 进各自 usage-error 通道，`--json` 信封非空）——安全旋钮不静默降级 |
+| **条目签名（opt-in）** | `package.json#nudo.cache.sign: true` + 密钥 env `NUDO_CACHE_KEY`：逐条 HMAC-SHA256（域分离派生密钥材料）。验签失败 / 缺 sig → **fail-open 当 miss**（回算覆盖，不 throw）；signed/unsigned **键空间分离**（storage key 再哈希）⇒ 轮换 = 同路径全 miss，无孤儿清理。**sign 开而 key 缺席、或 sign 形状非法 ⇒ 配置错误拒绝运行**（`DiskCacheSignError`；CLI 面 check/test/contract/health/export 进各自 usage-error 通道，`--json` 信封非空）——安全旋钮不静默降级 |
 | callSiteBudget | `package.json#nudo.analysis.callSiteBudget`（默认 3）；超限 symbolic `#widened` |
 
 加速边界（诚实声明）：
 
-- 服务的是：`contract` **打印/契约读取**冷启动、opt-in 的 `check` 冷路径、以及 harvest 依赖层（L2 已落地）。
-- **不**加速：`test` / `contract --emit` / `health` 的完整 evaluator 分析；`export` 整条投影链。
-- Abs 本体、AST、PolyFn、AnalysisResult、截断/opaque/mock 改道的**分析**结果——**不进磁盘**。
+- 服务的是：`contract` **打印/契约读取**冷启动、`contract --emit` 直写分支 `emitContract` 结果冷启动（含 dry-run / 写盘副作用复用）、`contract --emit` root 驱动派生分支 `deriveFromRoot` 结果冷启动、`export` 整条投影链（`guard`/`schema`/`standard` 与 nudo 权威的 `.d.ts`、包契约输入 `*.nudo.js` 的 `.d.ts` 投影、有效性闸门结果，含 `--out` 写盘副作用重放；tsc 权威声明通道不缓存）、opt-in 的 `check` 冷路径、opt-in 的 `test` 报告冷路径（`CaseJson` + 断言报告 + env 失败记录）、opt-in 的 `health` 报告冷路径（`HealthReport`）、包契约导出图冷路径，以及 harvest 依赖层（L2 已落地）。
+- **不**加速：`export` 的 tsc 权威通道（`--dts-authority tsc` 或 TS 输入落到 tsc 声明发射，声明文本依赖编译器与工程环境，不进本层键范围）；`test --freeze` / `test --abs` / `test --from` / `health --from`；`emitContract` 的 `--from` / 缓冲源 / 自定义 loader 调用（现场证据/内存源/自定义 loader 不入盘）；`deriveFromRoot` 的自定义 loader 调用；阻断级导出诊断（契约装载/冲突/降级阻断）不入盘。
+- Abs 本体、AST、PolyFn、AnalysisResult、截断/opaque/mock 改道的**分析**结果——**不进磁盘**（`test`/`health`/`export` 只存可 JSON 化的报告/投影结果，不存 Abs）。
 
 ### 与 check / 契约配置的关系
 
@@ -74,8 +74,13 @@ L2 依赖磁盘      ~/.cache/nudo/deps/   node_modules 投影  ← 跨项目（
 | 层 | 缓存什么（值形态） | 默认 |
 |---|---|---|
 | L1 contract | 整文件 `fns` 表 + implicit 负缓存（plain JSON） | 随 `nudo.cache` 开启 |
-| L1 derive | 导出约束投影（无 Abs） | 设计已列，随 L1 基建 |
+| L1 package-contract | 成功加载的包契约导出图（`PackageContractGraph`）+ 闭包内容哈希 | 随 `nudo.cache` 开启；`export --format dts`、`contract --health` 与依赖包契约解析冷启动 |
+| L1 derive | `deriveFromRoot` 派生行（roots / dsl / prelude / imports / 约束投影；无 Abs） | 随 `nudo.cache` 开启；默认 loader + 依赖闭包完整；`--fn` 名单进键；剥掉约束对象上的链式方法后落盘 |
 | L1 check | `CheckJson`（`serializeCheckJson`） | **`false`**，需显式开 |
+| L1 test | `CaseJson` + 断言报告数据 + env 加载失败记录（无 Abs/AnalysisResult） | 随 `nudo.cache` 开启；仅普通分析形态（`--from` / `--freeze` / `--abs` 不读不写） |
+| L1 health | `HealthReport`（不含 `file`；`configShape` 命中时实时重算） | 随 `nudo.cache` 开启；`--from` 不读不写 |
+| L1 export | 投影结果（guard/schema/standard 的 `code`/`declaration`/`diagnostics`/`entries`；nudo 权威 dts 的 `chunks`/`dtsValidity`/`gateBlocked`/`unevidencedParams`/`unpublishedExports`；包契约输入 dts 投影 `code`/`dtsValidity`/`gateBlocked`；无 Abs/AST/AnalysisResult） | 随 `nudo.cache` 开启；投影面全格式、nudo 权威 dts 与 `*.nudo.js` 投影；tsc 权威通道不缓存；`--out`/`--json` 只是渲染形态，命中时按当前调用形态重放（`--out` 重放写盘）；包契约条目的缓存项目按 `node_modules` 外沿消费者项目解析 |
+| L1 contract-emit | `emitContract` 结果（`written`/`skipped`/`issues`/`finalContent`/`diff` 等，无 Abs/AnalysisResult） | 随 `nudo.cache` 开启；仅默认磁盘 loader + 无 `--from`/缓冲源/自定义 loader；非 dryRun 命中补执行原子写盘 |
 | L2 harvest | **HarvestJson**（纯 JSON 签名投影；读回 materialize 为 mock Abs 导出表） | **已落地**（harvest 路径默认走盘） |
 
 L2 harvest 落地形态（与实现对齐）：
@@ -90,7 +95,7 @@ L2 harvest 落地形态（与实现对齐）：
 | 值 | `HarvestJson` 签名投影（modules/globals → `HarvestSig`）；读回 `materializeHarvestJson` → mock Abs 导出表（丢 pred/conf） |
 | 降级链（B2） | 磁盘 miss / harvest 失败 / `@types/node` 缺失 → 手写 `@nudojs/env` node 面，结果标 **`degraded: true`**；重叠处手写 wins（`mergeHarvestUnderEnv`） |
 | 进程内缓存 | 成功 + 终态失败（`not-found`/`no-dts`/`failed`）都进 L0 Map，防重试风暴；`disabled`（`NUDO_HARVEST_NODE=off`）**从不缓存** |
-| 仍不进盘 | 降级/失败结果只在进程内（不写 HarvestJson）；Abs 本体 / AST / evaluator / AnalysisResult；`test`/`export` 整条链 |
+| 仍不进盘 | 降级/失败结果只在进程内（不写 HarvestJson）；Abs 本体 / AST / evaluator / AnalysisResult；`export` 的 tsc 权威声明通道 |
 
 前提（L2 不变式，仍有效）：harvest 出口稳定为可 JSON 化签名表；磁盘层只缓存签名投影，不缓存 Abs 本体。
 
@@ -105,6 +110,13 @@ globalPrefix = "nudo-" + kind + "-v" + schema + "@" + analysisAbi
 L2 harvest : prefix + pkg + version + harvestKnobs + dtsClosureHash
 L1 contract   : prefix + relFile + srcSha256 + sidecarFp + diskDepsFp + autoBind
 L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoBind
+L1 test    : sha256(ANALYSIS_ABI + "test" + L1 check base + bothPathsSelection + diagnosticsTier)
+L1 health  : sha256(ANALYSIS_ABI + "health" + L1 check base + diagnosticsTier)
+L1 export  : sha256(ANALYSIS_ABI + "export" + L1 check base + diagnosticsTier + format + projectionFlags(dtsAuthority|dtsGate|dtsGateEnv / includeReturn|dialect|brandRegistry))
+L1 export-package-dts : sha256(ANALYSIS_ABI + "export-package-dts" + relativize(contractPath, projectDir) + loadedFingerprint + trusted + dtsAuthority + dtsGate + dtsGateEnv)
+L1 contract-emit : sha256(ANALYSIS_ABI + "contract-emit" + L1 check base + diagnosticsTier + mode + all + orderedFnNames + cwdHash)
+L1 package-contract : package-contract-v1 + entryRelPath + pkgRootRelPath + trusted|restricted + entrySrcSha256 + budgets
+L1 derive : sha256(ANALYSIS_ABI + "derive" + L1 contract base + sidecarContentSha + sortedFnNames)
 ```
 
 红线：
@@ -126,11 +138,22 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 | `autoBind` 变 | 进 L1 键 → miss |
 | emit 白名单变 | 不进 contract 键；**磁盘命中不得绕过白名单** |
 | `analysisAbi` / schema / typescript 升 | 全局前缀变 → 全 miss |
-| 损坏 JSON / 未知节点 | miss，不 throw |
+| 损坏 JSON / 未知节点 | miss，不 throw（package-contract 图解码/导出校验失败、test/health 条目结构非法同样 miss） |
+| package-contract 闭包任一文件内容变 | 条目录入全部闭包文件 sha256，命中前逐文件重哈希；任一不符 → miss 重执行 |
+| `test --both-paths` / `--only` 选择变 | 进 test 键（排序去重后的函数名集）→ miss 重算 |
+| `health` 的 package.json 配置形状变 | 不进键；命中时实时重算 `configShape`（有则覆盖、无则清除），不带出陈旧形状 |
+| `test` / `health` / `emitContract` 的 `--from` 注入 | 跳过缓存读写（外部调用证据不可作为整报告/发射结果复用） |
+| `contract --emit` 的 `mode` / `--all` / `--fn` 名单 / cwd 变 | 进 contract-emit 键（fn 名单保序）→ miss 重算；命中且非 dryRun 时补执行 `writeFileAtomic` |
+| `deriveFromRoot` 的源/侧车/依赖/`--fn` 名单变 | 进 derive 键 → miss 重算；结果含函数闭包（如 `lazy`）或 `graphError` 时不入盘，损坏/结构非法 fail-open 重算 |
+| `export` 的格式/选项/权威/闸门环境变 | 格式、`--include-return`、`--dialect`、`--brand-registry`、`--dts-authority`、`--dts-gate` 与闸门 TypeScript 版本/最近 tsconfig/ambient 声明指纹进 export 键 → miss 重算；`--out` 目录与 `--json` 渲染形态不进键；命中轮按当前调用形态重放（`--out` 补执行写盘、display 路径按当前 cwd 重算）；tsc 权威通道不读写 |
+| `export` 缓存条目损坏/结构非法/版本不符 | fail-open 重算（不抛错），不污染产物 |
+| 派生分支首次写下游侧车 | 下游 `.nudo.js` 进入依赖闭包 ⇒ 首轮写盘后的下一次调用会 regenerate 一次，之后键稳定命中 |
 | 截断 / opaque 证据 | 不读不写 |
 | 用户删缓存目录 | 全 miss，行为不变 |
 
 **不做**主动逐出图：磁盘层靠键完备性；内存层的 dep-parent 逐出与磁盘职责不重叠。
+
+`nudo check --isolated` 子进程设 `NUDO_ISOLATED_CHILD=1`（+ `NUDO_DEPS_CACHE_DIR=off`）：`diskCacheRoot` 恒返回 undefined，所有共享磁盘缓存不读不写。
 
 **投毒红线（check 门禁）**：结构合法的假 `CheckJson` 可制造假阴性。因此 L1 check **默认关**；开启后仅用于可信本地/CI；`.nudo/cache` 必须 `gitignore`；不可信 runner 上用 `NUDO_CACHE=0` 或保持 `check: false`。**签名面（2026-11 起）**：不可信 runner 但仍想复用缓存时开 `nudo.cache.sign: true` + CI secret 的 `NUDO_CACHE_KEY`——篡改条目验签失败当 miss 回算，伪造的「绿」永远进不了门禁；密钥永不进仓库/缓存目录，轮换 = 全量 miss（无脏命中）。
 
@@ -139,6 +162,12 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 ## 未决 / 未实施
 
 - ~~L2 harvest 磁盘层~~ **已落地**：HarvestJson 签名投影 + materialize mock Abs；键 = pkg+version+knobs+dtsClosureHash；`harvestPackageCached` 自动走 L2。
+- L1 package-contract 图缓存已落地（P4.2 首片）：仅存成功加载的导出图（`PackageContractGraph` 数据编解码，不存 Abs/源码），键绑定入口/包根身份、`trusted` 模式、执行预算与入口内容哈希；命中前对闭包文件逐一重哈希校验，未命中/校验失败 fail-open 回原运行时（受限解释器或可信 worker/bwrap）；由 `nudo.cache` 显式开启并继承 `nudo.cache.sign`。
+- L1 test / health 报告缓存已落地（P4.2 第二片）：`nudo test` 缓存 `CaseJson` + 断言报告 + env 加载失败记录（`test` 命名空间；`--both-paths` 选择进键；`--from` / `--freeze` / `--abs` 不读写）；`nudo health` 缓存 `HealthReport`（`health` 命名空间；不含 `file`，`configShape` 命中时实时重算；`--from` 不读写）；两者继承 `nudo.cache.sign`，配置错误时 CLI 预检 fail-closed。
+- L1 contract-emit 缓存已落地（P4.2 第三片）：`emitContract` 缓存直写分支结果（`contract-emit` 命名空间；键绑定源码/侧车/依赖/env/analysis 配置/能力档 + `mode`/`all`/有序 `fnNames`/cwd；`--from`/缓冲源/自定义 loader 不读写）；命中非 dryRun 时补执行原子写盘；继承 `nudo.cache.sign`。
+- L1 derive 缓存已落地（P4.2 第五片）：`deriveFromRoot` 缓存 `roots`/`DerivedExport` 行（`derive` 命名空间；键绑定源码/autoBind/侧车内容/依赖闭包/项目 env 名/有序去重 `fnNames`；约束对象上的链式方法在落盘前剥离，含 `lazy` 等函数闭包或 `graphError` 不入盘；损坏/结构非法 fail-open 现场重算；默认 loader 以外不读写）；`emitDerivedFromRoot` 与 `contract --emit` root 驱动分支消费该缓存。
+- L1 export 缓存已落地（P4.2 第六片）：`nudo export` 投影结果写入 `export` 命名空间（源码分析入口的键复用源码/侧车/依赖/env/analysis 配置/能力档 + `diagnostics` 档，并绑定格式/投影选项；`.d.ts` 绑定权威请求、闸门开关与 TypeScript 版本/最近 tsconfig/ambient 声明指纹；包契约输入 `*.nudo.js` 绑定包契约加载指纹与同一闸门指纹、缓存项目按 `node_modules` 外沿消费者项目解析）；命中跳过分析器/投影包/有效性闸门，按当前调用形态重放（stdout/`--out`/`--json`，`--out` 补写盘、诊断与 stderr 文案单源）；tsc 权威通道不缓存；损坏/结构非法 fail-open；CLI 预检 `nudo.cache.sign` fail-closed（覆盖 `node_modules` 包契约输入）。
+- `nudo.cache.sign` 预检收口（P4.4 第二片）：`nudo contract` 的 `--api-docs` 与其治理/注册表模式（`--api-hash` / `--api-diff` / `--health` / `--registry`）在分析/加载前按缓存所属项目做签名预检（目录、`package.json`、显式 `*.nudo.js` 与 `node_modules` 内消费者项目均覆盖），缺 key 或非布尔 `sign` 走各自 usage-error 信封且不写 `--out`；`package-contract` 图缓存解析不再吞掉 `DiskCacheSignError`（服务/library 面 fail-closed）；隔离 check 子进程（`NUDO_ISOLATED_CHILD=1`）缓存被禁用且刻意剥离 `NUDO_CACHE_KEY`，跳过签名预检（signed 项目仍可隔离运行，不读写缓存）。
 - L2 与 env 包生成路径（`@nudojs/harvester`）的 round-trip 验收、`typescript` 版本进 ABI 的完整 CI 策略。
 - `.nudo/cache` 与契约侧「隐式 refine 跨会话缓存」的用户文档边界：契约文件进 git，缓存不进——已定原则。
 - 精确依赖反向逐出、远程缓存、跨 ABI 迁移器：**明确不做**。
@@ -149,7 +178,7 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 
 > **状态：评估（非实施）**。问题：重复 `check` 的墙钟里，进程冷启动占比多大、值不值得为摊薄它引入新的常驻形态。
 
-### 输入数据（`docs/reports/dx-metrics.md`，2026-11-03 本机）
+### 输入数据（2026-11-03 本机 `dx-metrics` 实测；原始报告已随 docs 清理移出，数据内联如下）
 
 | 量 | 值 |
 |---|---|
@@ -177,10 +206,32 @@ L1 check   : prefix + relFile + stableSrcSha256 + diskDepsFp + sidecarFp + autoB
 
 ---
 
+### 公开缓存基准
+
+`pnpm build && pnpm run benchmark:cache`（`benchmark/cache/run.mts`）在生成式 fixture 上跑真实 CLI 进程：无缓存 / 冷缓存 / 热缓存（CI restore）/ CI 单文件编辑，同时记录子进程 max RSS 与 `.nudo-cache` 体积/命名空间；报告写 `docs/reports/cache-perf-baseline.{md,json}`（gitignored）。`benchmark/cache/README.md` 说明各 workload 的可加速边界与噪声口径。
+
 ## 源码锚点
 
 - packages/service/src/disk-cache.ts
 - packages/service/src/__tests__/disk-cache.test.ts
+- packages/nudojs/src/commands/cache-inputs.ts
+- packages/nudojs/src/commands/test-cache.ts
+- packages/nudojs/src/commands/health-cache.ts
+- packages/service/src/emit/contract-emit-cache.ts
+- packages/service/src/emit/contract-derive-cache.ts
+- packages/nudojs/src/__tests__/test-cache-roundtrip.e2e.test.ts
+- packages/nudojs/src/__tests__/health-cache-roundtrip.e2e.test.ts
+- packages/nudojs/src/__tests__/contract-emit-cache.e2e.test.ts
+- packages/nudojs/src/__tests__/contract-derive-cache.e2e.test.ts
+- packages/service/src/__tests__/package-contract-cache-sign.test.ts
+- packages/nudojs/src/__tests__/contract-cache-sign-coverage.e2e.test.ts
+- packages/nudojs/src/__tests__/export-cache.e2e.test.ts
+- packages/nudojs/src/commands/export-cache.ts
+- packages/service/src/__tests__/contract-emit-cache.test.ts
+- packages/service/src/emit/__tests__/contract-derive-cache.test.ts
+- benchmark/cache/run.mts
+- benchmark/cache/generate-fixture.mts
+- benchmark/cache/README.md
 - packages/service/src/harvest-json.ts
 - packages/service/src/harvest-disk.ts
 - packages/service/src/harvest-node.ts

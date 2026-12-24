@@ -34,10 +34,12 @@ import {
   genOuterFreeWriteNames,
   genFreeWriteWrap,
   genSuspendTail,
+  genLiveTail,
 } from "./emit.ts";
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
 import { transpileFnBodyStmts, emitFnBlockBody, paramNamesOf } from "./stmt/fn-body.ts";
 import { asyncBodyPlan } from "./async-plan.ts";
+import { genBodyPlan } from "./gen-plan.ts";
 import { NudoUnsupportedError } from "../unsupported.ts";
 import { declaredValueSource, noteUnsupported } from "./degrade.ts";
 import { carryTsSidecars } from "../../contract/ts-sidecar-keys.ts";
@@ -215,6 +217,28 @@ function scopePrivateNames(node: unknown, scope: string): unknown {
   return carryTsSidecars(src, out);
 }
 
+const privateNameBodyCache = new WeakMap<object, boolean>();
+
+/** 预检：子树是否存在本类需要改写的 PrivateName（嵌套类边界与
+ *  `scopePrivateNames` 一致：嵌套类自有私有名作用域独立，不进改写）。 */
+function subtreeHasPrivateName(node: unknown): boolean {
+  if (Array.isArray(node)) {
+    for (const n of node) if (subtreeHasPrivateName(n)) return true;
+    return false;
+  }
+  if (!node || typeof node !== "object") return false;
+  const rec = node as Record<string, unknown>;
+  const type = rec.type;
+  if (type === "PrivateName") return true;
+  if (type === "ClassDeclaration" || type === "ClassExpression") return false;
+  for (const k of Object.keys(rec)) {
+    if (k === "loc" || k === "start" || k === "end" || k === "range" || k === "extra") continue;
+    const v = rec[k];
+    if (v && typeof v === "object" && subtreeHasPrivateName(v)) return true;
+  }
+  return false;
+}
+
 /**
  * 类体成员 → $class spec 片段（类声明与类表达式共用，Bug 80）。
  * 返回 spec 行（不含 `let C = $class(...)` 包装）与静态块后置语句
@@ -226,6 +250,8 @@ export function classSpecOf(
     body: { body: unknown[] };
     superClass?: unknown;
     decorators?: unknown[];
+    start?: number;
+    end?: number;
   },
   depth: number,
   opts: TranspileOptions,
@@ -263,7 +289,31 @@ export function classSpecOf(
   // Bug 11：保留 superClass 节点——Identifier 走活引用（TDZ 语义），
   // 其余表达式（字面量/{}/箭头/…）发 transpile 源码，定义期求值。
   const superClassNode = stmt.superClass as { type: string; name?: string } | null | undefined;
-  const methods = scopePrivateNames(stmt.body.body, name) as Array<{
+  // 无私有名的类直接复用原 AST（无需深拷贝；私有名改写是唯一原因）。
+  // 源文本类体不含 '#' 即确定无 PrivateName（字符串/注释/URL 里的 '#' 只
+  // 触发一次只读 AST 扫描，仍可免深拷贝）；无 source/位置时保守深拷贝。
+  const classBody = stmt.body.body;
+  let hasPrivateName: boolean;
+  if (
+    typeof opts.source !== "string" ||
+    typeof stmt.start !== "number" ||
+    typeof stmt.end !== "number"
+  ) {
+    hasPrivateName = true;
+  } else if (!opts.source.slice(stmt.start, stmt.end).includes("#")) {
+    hasPrivateName = false;
+  } else {
+    const hit = privateNameBodyCache.get(classBody as object);
+    if (hit !== undefined) {
+      hasPrivateName = hit;
+    } else {
+      hasPrivateName = subtreeHasPrivateName(classBody);
+      privateNameBodyCache.set(classBody as object, hasPrivateName);
+    }
+  }
+  const methods = (hasPrivateName
+    ? scopePrivateNames(stmt.body.body, name)
+    : stmt.body.body) as Array<{
     type: string;
     key?: unknown;
     params?: unknown[];
@@ -432,6 +482,8 @@ export function classSpecOf(
     : opts.constNames;
   const methodOptsBase: TranspileOptions = {
     ...opts,
+    // 类体恒为 strict mode code（原生 ClassDefinitionEvaluation）
+    strictMode: true,
     inLoop: 0,
     inTry: 0,
     // 方法体是新函数边界：return 不携带外层 if 臂退出信号
@@ -442,6 +494,7 @@ export function classSpecOf(
     constNames: selfConstNames,
     // Bug 52：方法体是新生成器边界——外层 try 不覆盖体内 yield
     yieldTryCtx: 0,
+    inGenLive: false,
   };
 
   // 未建模成员（装饰器 / accessor）降级为 **unknown 数据槽**：成员仍然存在，
@@ -786,9 +839,11 @@ export function classSpecOf(
           if (!noteUnsupported(opts, e, `${name}.${mname}`, m as unknown as Node)) throw e;
           setBody = `${indent(depth + 4)}$unknown();`;
         }
-        const aliasNames = collectForkBindingNamesForEmit(accBody ? [accBody] : [], withForkShadowNames(opts, accVarParams)).filter(
-          (n) => !accVarParams.has(n),
-        );
+        const aliasNames = collectForkBindingNamesForEmit(
+          accBody ? [accBody] : [],
+          withForkShadowNames(opts, accVarParams),
+          false,
+        ).filter((n) => !accVarParams.has(n));
         // N3：setter 形参带默认值/解构——经 __nudoArgs 槽统一绑定（与
         // emitParamBindingFromArgs 同机制）：原生 `o.s = undefined` 触发默认值
         //（此前默认值静默丢弃折 undefined），解构 setter 参此前成自由标识符
@@ -810,8 +865,10 @@ export function classSpecOf(
       }
       continue;
     }
-    // ctor 有显式 `return __this`（下方追加）——不得加隐式 return 抢行
-    const isCtor = m.kind === "constructor" || mname === "constructor";
+    // 只有非计算 `constructor` 才是类构造器（`["constructor"]()` 是普通原型
+    // 方法，原生会覆盖 prototype.constructor 数据属性）。用 m.kind 判而不按
+    // mname 判，避免把计算键字面量 "constructor" 误当构造器。
+    const isCtor = m.kind === "constructor";
     const mHasArgs = fnBodyHasOwnArguments({
       body: m.body as Node,
       params: m.params as Node[] | undefined,
@@ -844,13 +901,25 @@ export function classSpecOf(
       ? asyncBodyPlan(m.body as Node | undefined, opts.disableAsyncGen)
       : undefined;
     const cmAsyncGen = cmPlan !== undefined && cmPlan.hasAwait && cmPlan.allSafe;
+    // A1 步骤 4：生成器类方法的宿主生成器真挂起可行性。
+    const cmGenPlan =
+      m.generator === true
+        ? genBodyPlan(m.body as Node | undefined, opts.disableGenLive === true || opts.disableAsyncGen === true)
+        : undefined;
+    const cmGenLive =
+      m.generator === true &&
+      m.async !== true &&
+      cmGenPlan !== undefined &&
+      cmGenPlan.hasYield &&
+      cmGenPlan.allSafe;
     const bindOpts: TranspileOptions = cmAsyncGen
       ? {
           ...bindOptsBase,
+          inGenLive: cmGenLive,
           inAsyncBody: true,
           asyncForAwaitGates: cmPlan!.forAwaitGates,
         }
-      : bindOptsBase;
+      : { ...bindOptsBase, inGenLive: cmGenLive };
     let bodyStmts: string;
     const methodSkipKey = !isCtor ? skipKeyOf(mname) : undefined;
     try {
@@ -863,7 +932,11 @@ export function classSpecOf(
               m.body as Node | undefined,
               depth + 3,
               bindOpts,
-              { implicitReturn: !isCtor, varParams: paramNamesOf(mParamsNodes) },
+              {
+                implicitReturn: !isCtor,
+                varParams: paramNamesOf(mParamsNodes),
+                ...(isCtor ? { tailReturn: thisSlot } : {}),
+              },
             );
     } catch (e) {
       // 方法体级隔离：一个方法用了未建模语法，不连坐同类其它成员/字段，
@@ -905,11 +978,17 @@ export function classSpecOf(
     // $join 折回（opts = 类外层作用域的 aliasGroups）。
     if (m.generator) {
       const genNames = genOuterFreeWriteNames(m.body, paramNamesOf(mParamsNodes), opts);
-      bodyStmts = [
-        `${indent(depth + 4)}return $gen(() => {`,
-        genFreeWriteWrap(bodyStmts, genNames, indent(depth + 4), opts),
-        `${indent(depth + 4)}}${genSuspendTail(genNames, opts, m.async === true)});`,
-      ].join("\n");
+      bodyStmts = cmGenLive
+        ? [
+            `${indent(depth + 4)}return $gen(function* () {`,
+            bodyStmts,
+            `${indent(depth + 4)}}${genLiveTail(genNames, opts, m.async === true)});`,
+          ].join("\n")
+        : [
+            `${indent(depth + 4)}return $gen(() => {`,
+            genFreeWriteWrap(bodyStmts, genNames, indent(depth + 4), opts),
+            `${indent(depth + 4)}}${genSuspendTail(genNames, opts, m.async === true)});`,
+          ].join("\n");
     }
     if (m.static) {
       // Bug 159：static async 方法须进 $async 包装（原生 static async 方法

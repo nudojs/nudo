@@ -61,13 +61,13 @@ const KNOWN_INTERNAL_NAMES: ReadonlyArray<readonly [RegExp, string, string]> = [
   // ---- 序号族（StmtEmitState 袋 + tryTmpSeq；statement.ts / fn-body.ts）----
   [entry("__swBody\\d+|__nudoSw\\d+|__fir\\d+|__nudoLv\\d+"), "__nudoSw0", "stmt/statement.ts + fn-body.ts（switch 共享体/标签/for-in 接收者/循环变量槽，StmtEmitState 序号）"],
   [entry("__nudoTm_\\d+|__nudoE_\\d+"), "__nudoTm_0", "stmt/statement.ts try 临时（tryTmpSeq 计数器）"],
-  [entry("__(soft|cv|rethrow|post)___nudoTm_\\d+|__xs(___nudoTm_\\d+)?"), "__cv___nudoTm_0", "stmt/statement.ts try 软效果槽（`__<tag>_${markName}` 复合，markName=__nudoTm_<n>）"],
+  [entry("__(soft|cv|rethrow|post|ret)___nudoTm_\\d+|__xs(___nudoTm_\\d+)?"), "__cv___nudoTm_0", "stmt/statement.ts + try-stmt.ts try 软效果/抽象 throw 回放槽（`__<tag>_${markName}` 复合，markName=__nudoTm_<n>）"],
   // ---- stmt/statement.ts 杂项 ----
   [entry("__e"), "__e", "stmt/statement.ts:428 标签循环 break 重抛的 catch 绑定（写死）"],
   [entry("__lp"), "__lp", "stmt/statement.ts 循环 pack 载体"],
   [entry("__n"), "__n", "stmt/statement.ts 解构/序号基名"],
   [
-    entry("__nudoRet|__nudoFnRet|__nudoDwFirst|__nudoDefaultFn|__nudoDefaultClass|__nudoNonCtor|__packCopyMemo"),
+    entry("__nudoRet|__nudoFnRet|__nudoDwFirst|__nudoDefaultFn|__nudoDefaultClass|__nudoNonCtor|__packCopyMemo|__unpackCopyMemo|__gRestoreMemo"),
     "__nudoRet",
     "stmt/statement.ts + fn-body.ts（返回载体/默认导出名/非构造守卫/pack memo）",
   ],

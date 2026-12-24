@@ -201,7 +201,7 @@ nudo test src/ --both-paths --only add,clamp   # limit synthesis to named functi
 
 ## Machine-readable and algebra faces
 
-`--json` emits `CaseJson` v1 — **single file only**; cannot combine with `--abs` or `--freeze` — with `version` / `file` / `summary` / `functions[].cases[]` (extensional `args` / `result` / `throws`, plus lossless `argsAbs` / `resultAbs` / `intension` where available) and an `assertions` summary on top. Excerpt (trimmed):
+`--json` emits `CaseJson` v1 — one file emits bare `CaseJson`; multiple files (or a directory expanding to several) emit a `CaseJsonMulti` envelope (`kind:"multi"`, aggregate `summary`, per-file `reports[]`, top-level `pathErrors[]` / `targetErrors[]`); cannot combine with `--abs` or `--freeze` — with `version` / `file` / `summary` / `functions[].cases[]` (extensional `args` / `result` / `throws`, plus lossless `argsAbs` / `resultAbs` / `intension` where available) and an `assertions` summary on top. Excerpt (trimmed):
 
 ```json
 {
@@ -261,7 +261,7 @@ Observation is not a separate verb — it lives in `check` signatures, `test` ca
 | `--only <names>` | With `--both-paths`: limit synthesis to the named functions (comma-separated) |
 | `--dry-run` | With `--freeze`: print a unified diff instead of writing |
 | `--exit-on-diff` | With `--freeze --dry-run`: exit `1` when the diff is non-empty |
-| `--json` | `CaseJson` (single file; not with `--abs` / `--freeze`) |
+| `--json` | `CaseJson` (single file) or `CaseJsonMulti` (multi-file; not with `--abs` / `--freeze`) |
 | `--abs` | Algebra face (as `check --abs`), then the case report |
 
 Full flag and exit-code tables: [CLI Reference](../api/cli-reference.md#nudo-test).

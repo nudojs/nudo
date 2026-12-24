@@ -1158,7 +1158,7 @@ afterAll(() => {
     expect(result.capabilities.completionProvider.triggerCharacters).toEqual([".", "@"]);
     expect(result.capabilities.diagnosticProvider).toEqual({
       interFileDependencies: false,
-      workspaceDiagnostics: false,
+      workspaceDiagnostics: true,
     });
   }
   {
@@ -1239,7 +1239,11 @@ describe("createNudoServer — error paths", () => {
     const result = await handler(mock, "textDocument/diagnostic")({
       textDocument: { uri: "file:///definitely/not/open.js" },
     });
-    expect(result).toEqual({ kind: "full", items: [] });
+    expect(result).toEqual({
+      kind: "full",
+      items: [],
+      resultId: expect.any(String),
+    });
   }
   {
     const mock = startServer();

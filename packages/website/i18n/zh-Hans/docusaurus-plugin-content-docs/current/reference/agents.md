@@ -82,10 +82,12 @@ npx nudojs check file.js --json
   "actions": [
     { "kind": "callsite", "label": "use a value satisfying the constraint", "hint": "ms > 0" },
     { "kind": "relax", "label": "relax the precondition (edit *.nudo.js / @nudo:contract)" },
-    { "kind": "draft", "command": "nudo contract --draft", "label": "emit a sidecar draft you can edit" }
+    { "kind": "draft", "command": "nudo contract --draft file.js", "label": "emit a sidecar draft you can edit" }
   ]
 }
 ```
+
+只要动作带目标，命令就以信封的文件为目标，可直接执行。契约族诊断码（`nudo:contract-load`、`-param-mismatch`、`-conflict`、`-deprecated`、`-lint`、`-missing`、`-version-mismatch` 等）在 `check --json`、`test --json` 与 `contract --lint / --coverage / --health --json` 中使用同一套词汇；逐码表见 [Agent API](../api/agent.md#nudo-check)。
 
 ## 少样本修复对（该这么改，别那么改）
 

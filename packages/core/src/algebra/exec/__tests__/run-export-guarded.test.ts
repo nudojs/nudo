@@ -24,6 +24,7 @@ import {
 import { absFunction } from "../../abs-fn.ts";
 import { numLit, litValue, type Abs } from "../../abs.ts";
 import {
+  NudoLoopSignal,
   NudoReturn,
   NudoThrow,
   pushLoopExit,
@@ -355,6 +356,19 @@ describe("runExportCallGuarded — Abs fn export", () => {
     expectThrowsFace(r, { k: "brand", name: "RangeError" });
     expect(takeLoopExits()).toEqual([]);
     expect(takeThrowExits()).toEqual([]);
+  });
+});
+
+describe("控制信号误捕/形态不变", () => {
+  it("NudoReturn/NudoLoopSignal 仍 instanceof Error 且保留 name/message", () => {
+    const ret = new NudoReturn(numLit(1));
+    expect(ret).toBeInstanceOf(Error);
+    expect((ret as unknown as { name?: string }).name).toBe("NudoReturn");
+    expect((ret as unknown as { message?: string }).message).toBe("nudo:return");
+    const sig = new NudoLoopSignal("break");
+    expect(sig).toBeInstanceOf(Error);
+    expect((sig as unknown as { name?: string }).name).toBe("NudoLoopSignal");
+    expect((sig as unknown as { message?: string }).message).toBe("nudo:loop");
   });
 });
 

@@ -46,7 +46,7 @@ export function transpileBlockAsThunk(stmt: Statement, depth: number, opts: Tran
     // C2.1：循环体内的 return 是函数提前返回，不是 thunk 的表达式值。
     // if 臂 thunk 内（conditionalFlow>0）同口径——$loopReturn 走函数退出
     // 侧信道，裸 JS return 的 thunk 值会被语句位 $fork 丢弃。
-    if ((opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0) {
+    if ((opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0 || opts.returnAsExit === true) {
       return `() => { $loopReturn(${rec}); }`;
     }
     return `() => ${rec}`;

@@ -1,67 +1,27 @@
 #!/usr/bin/env node
 /**
- * nudo CLI — 命令面按 design-cli-semantics.md §1。
+ * nudo CLI entry.
  *
- * 正门：check / test / contract / export / health
- * 观察是 check signatures + test case 报告 + IDE，不是一级动词。
- * harvest 不是产品动词：@types 补洞走分析自动路径，env 包生成用 @nudojs/harvester。
- *
- * 本文件只做 program 注册与全局错误处理；命令实现在 commands/*.ts。
+ * Startup is split into dynamic-import chunks: `--version` loads only the
+ * version helper, and a concrete verb loads only its command module plus the
+ * shared command runtime. Root help / unknown commands still load the full
+ * command set so the command listing and error contract stay unchanged.
  */
-import { Command } from "commander";
-import { formatVersionOutput } from "./version.ts";
-import { registerCheckCommand } from "./commands/check-command.ts";
-import { registerTestCommand } from "./commands/test.ts";
-import { registerContractCommand } from "./commands/contract.ts";
-import { registerExportCommand } from "./commands/export.ts";
-import { registerHealthCommand } from "./commands/health.ts";
-import { registerInitCommand } from "./commands/init.ts";
-import { applyCheckHelpGroups } from "./check-help-groups.ts";
-import { armCliMemoryBudget } from "./memory-budget.ts";
+const rawArgs = process.argv.slice(2);
+const args =
+  rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
 
-const program = new Command();
+async function main(): Promise<void> {
+  if (args[0] === "--version" || args[0] === "-V") {
+    const { formatVersionOutput } = await import("./version.ts");
+    console.log(formatVersionOutput());
+    return;
+  }
+  const { runCli } = await import("./cli-main.ts");
+  await runCli();
+}
 
-// pnpm run nudo -- <args> 在 argv[2] 注入 `--`（commander
-// 会把其后旗标当位置参数）——只滤这一个。用户显式
-// `--` 终止符（variadic 旗标与位置参数的分界，BUG-024）
-// 必须保留：旧实现滤掉所有 `--`，使 `nudo check --from
-// a.js -- b.js` 退化为吞噬写法。
-const argv =
-  process.argv[2] === "--"
-    ? [process.argv[0], process.argv[1], ...process.argv.slice(3)]
-    : process.argv;
-
-program
-  .name("nudo")
-  .description("JavaScript types, computed — check / test / contract / export / health")
-  .version(formatVersionOutput())
-  .addHelpText(
-    "after",
-    `
-Setup   nudo init [path]     (write an adoption baseline nudo config into package.json)
-Day 0   nudo check <path>   (signatures + L1/L2 gate)
-        nudo test <path>    (every inferred case)
-Day 1   nudo contract + check
-Ecosystem  nudo export [--format dts|guard|schema|standard]
-Ops     nudo health [paths]
-
-No observation verb: signatures come from check, cases from test, hover from IDE.
-`,
-  );
-
-registerCheckCommand(program);
-// #11：check --help 旗标分组（只改帮助展示，不动 check.ts 旗标定义）
-applyCheckHelpGroups(program);
-registerTestCommand(program);
-registerContractCommand(program);
-registerExportCommand(program);
-registerHealthCommand(program);
-registerInitCommand(program);
-
-// 多文件批处理的缓存驻留上界：先于任何命令分析文件接线。
-armCliMemoryBudget();
-
-program.parseAsync(argv).catch((err: unknown) => {
+main().catch((err: unknown) => {
   console.error(err instanceof Error ? (process.env.NUDO_DEBUG ? err.stack : err.message) : err);
   process.exitCode = 1;
 });

@@ -8,7 +8,7 @@ import {
   formalParamDisplayNames,
   type FormalParam,
 } from "../format/param-surface.ts";
-import { buildSemanticIndex, type EntryForm } from "../scan/semantic-index.ts";
+import { buildEntryExportIndex, type EntryForm } from "../scan/semantic-index.ts";
 import { strictRegionsOf } from "./ast-cache.ts";
 import {
   classMemberKeyOf,
@@ -27,12 +27,40 @@ const CLASS_ENTRY_FORMS: ReadonlySet<EntryForm> = new Set<EntryForm>([
   "class-value-method",
 ]);
 
+type ExtractFnResult = {
+  params: string[];
+  body: Node;
+  env: AstEnv;
+  formals: FormalParam[];
+};
+
+const extractFnCache = new WeakMap<
+  object,
+  { source: string; entries: Map<string, ExtractFnResult | undefined> }
+>();
+
 export function extractFn(
   source: string,
   fnName: string,
   fileAst?: ReturnType<typeof babelParse>,
-): { params: string[]; body: Node; env: AstEnv; formals: FormalParam[] } | undefined {
+): ExtractFnResult | undefined {
   const file = fileAst ?? babelParse(source);
+  let bucket = extractFnCache.get(file as object);
+  if (bucket === undefined || bucket.source !== source) {
+    bucket = { source, entries: new Map() };
+    extractFnCache.set(file as object, bucket);
+  }
+  if (bucket.entries.has(fnName)) return bucket.entries.get(fnName);
+  const result = extractFnUncached(source, fnName, file);
+  bucket.entries.set(fnName, result);
+  return result;
+}
+
+function extractFnUncached(
+  source: string,
+  fnName: string,
+  file: ReturnType<typeof babelParse>,
+): ExtractFnResult | undefined {
   const env = emptyEnv();
   const formalsByName = new Map<string, FormalParam[]>();
   // 源码面严格性（原生 strict mode code）：ESM 源（静态 import/export）**或**
@@ -296,6 +324,8 @@ export function extractFn(
           const keyName = ident(prop.key);
           if (!keyName) continue;
           if (prop.type === "ObjectMethod" || prop.type === "ClassMethod") {
+            // 对象 getter 是入口（与类访问器同口径）；setter 不是入口
+            if ((prop as { kind?: string }).kind === "set") continue;
             registerFnNode(keyName, prop as never);
           } else {
             registerFnNode(keyName, prop.value as never);
@@ -337,10 +367,12 @@ export function extractFn(
    * 匿名 `export default class {…}` 只有导出槽名 default、没有绑定名：入口面
    * 的继承方法扫描（Bug 64）按绑定名组织，跳过它（与旧 program.body 遍历同口径）。
    */
-  for (const [name, rawNode] of buildSemanticIndex(file).moduleClasses) {
-    const node = rawNode as ClassLikeNode;
-    if (node.type === "ClassDeclaration" && !node.id) continue;
-    if (!allClasses.has(name)) allClasses.set(name, node);
+  if (source.includes("class")) {
+    for (const [name, rawNode] of buildEntryExportIndex(file).moduleClasses) {
+      const node = rawNode as ClassLikeNode;
+      if (node.type === "ClassDeclaration" && !node.id) continue;
+      if (!allClasses.has(name)) allClasses.set(name, node);
+    }
   }
   const methodNodesOf = (
     d: ClassLikeNode,
@@ -399,7 +431,7 @@ export function extractFn(
             key?: { type?: string; name?: string; value?: unknown };
             value?: { type?: string };
           };
-          if (p.kind && p.kind !== "method") continue; // getter / setter 非入口
+          if (p.kind === "set") continue; // setter 非入口；getter 与类访问器同口径
           const k = classMemberKeyOf(p, moduleLiteralConstsOf(file));
           if (!k) continue;
           // 成员键与模块级函数同名（`export function top` + `export const api =
@@ -487,7 +519,8 @@ export function extractFn(
         n.type === "ClassPrivateMethod" ||
         n.type === "ObjectMethod") &&
       n.kind &&
-      n.kind !== "method"
+      n.kind !== "method" &&
+      n.kind !== "get"
     ) {
       continue;
     }
@@ -544,7 +577,7 @@ export function extractFn(
       }
       const key = ident((p as unknown as { key?: unknown }).key);
       if (!key || env.fns.has(key)) continue; // 真顶层函数优先，不被对象成员覆盖
-      if (p.type === "ObjectMethod" && (!p.kind || p.kind === "method")) {
+      if (p.type === "ObjectMethod" && (!p.kind || p.kind === "method" || p.kind === "get")) {
         registerFnNode(key, p as never);
       } else if (p.type === "ObjectProperty") {
         const v = (p as unknown as { value?: Node }).value;
@@ -567,7 +600,7 @@ export function extractFn(
   // 类扫描负责；右值不是函数字面量的项（`exports.greet = boom` 的标识符右值）
   // 在 registerFnNode 的类型门处跳过。已登记的名字优先 ⇒ 这里只补定位缺口，
   // 不改既有定位结果。
-  for (const entry of buildSemanticIndex(file).entryInfos) {
+  for (const entry of buildEntryExportIndex(file).entryInfos) {
     if (CLASS_ENTRY_FORMS.has(entry.form) || env.fns.has(entry.name)) continue;
     const valueNode: Node = entry.node.type === "ObjectProperty" ? entry.node.value : entry.node;
     registerFnNode(entry.name, valueNode as never);

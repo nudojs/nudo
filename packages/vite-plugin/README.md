@@ -45,6 +45,8 @@ File selection is two-stage:
 
 The plugin runs **before** Vite's `esbuild` transform, so it sees the original source of a `.ts` file (type annotations included). `@nudo:` directives that live in comments stay visible to the analysis, a `.ts` file is judged exactly like the same file written in `.js`, and diagnostic line numbers refer to your source file rather than to the transpiled output. Source the analyzer cannot parse (for example decorators) is reported as a single `Failed to analyze` warning; the build is not interrupted.
 
+Dependencies that analysis reads outside Vite's module graph — sidecars (`*.nudo.js`/`*.nudo.ts`), path-env templates, project `package.json` and `@nudo:`-loaded modules — are registered with `addWatchFile` for watch builds. In dev, edits to those files invalidate and re-transform the affected source modules through `hotUpdate` / `handleHotUpdate`; ordinary runtime module HMR is unchanged.
+
 ## Diagnostics & failOnError
 
 - **Diagnostics tier** follows `package.json#nudo.analysis.diagnostics` when set. With a project `nudo` config present but no explicit tier, the plugin uses the same `analysisConfig` default as the LSP (`mode=directives` → `errors`; `exports`/`all` → `default`). Without a project config the plugin keeps its historical `default` tier (errors + warnings) so ad-hoc files still surface warnings in build logs.

@@ -37,7 +37,8 @@
  * - 解构模式收集与 `scope-collect.ts::collectPatternNames` 同形实现，未直接
  *   import，避免 algebra/scan → exec/transpile 的反向依赖与该模块的加载副作用。
  */
-import { VISITOR_KEYS, type File, type Node } from "@babel/types";
+import type { File, Node } from "@babel/types";
+import { VISITOR_KEYS } from "./ast-keys.ts";
 import { literalConstValuesOf, memberKeyNameOf } from "./member-keys.ts";
 
 export type SymbolId = string & { readonly __brand: "SymbolId" };
@@ -418,6 +419,15 @@ export interface EntryInfo {
   readonly stmt: Node;
 }
 
+export interface BindingIndex {
+  readonly symbols: ReadonlyMap<SymbolId, SymbolInfo>;
+  readonly declarations: ReadonlyMap<SymbolId, Node>;
+  readonly declarationInits: ReadonlyMap<SymbolId, Node>;
+  readonly scopes: ReadonlyMap<string, ScopeInfo>;
+  readonly scopeBindings: ReadonlyMap<string, ReadonlyMap<string, readonly SymbolId[]>>;
+  readonly occurrences: readonly NameOccurrence[];
+}
+
 export interface SemanticIndex {
   readonly symbols: ReadonlyMap<SymbolId, SymbolInfo>;
   /** NodeId = `${scopeUid}@${start}`；每个名字引用位（含私有名）→ 绑定身份。 */
@@ -494,12 +504,13 @@ export interface SemanticIndex {
    * 语句位的 `id = {…}` 重赋值的字面量与初始字面量的键取并集（每个字面量
    * 各自 last-wins 后按首次出现序去重；`const` 重赋值运行时必抛，不收）。
    *
-   * 入口表与 `cjsObjectExportMembers` 只收可调用成员（入口按名登记、有签名、
-   * 做 L2）；这里收每个**有值**的成员——数据属性 / 方法，访问器不是值 ⇒ 不收
-   * （BUG-996 口径）。键的定名口径同入口表：静态键 ∪ 绑定到顶层字面量 const
-   * 的计算键（`entryKeyOf`）；定不出名的成员不在这里（可调用的见
-   * `unnamedExportMembers`）。导出名表（`localNamedExports`）据此登记非可调用
-   * 成员键——check 的入口环境同名绑定合并要它们——不再另写一份对象扫描。
+   * 入口表与 `cjsObjectExportMembers` 收可调用成员与 getter（getter 是读值
+   * 入口；setter 不是入口）；这里收每个**有值**的成员——数据属性 / 方法 /
+   * getter（setter-only 原生读 undefined ⇒ 不收）。键的定名口径同入口表：
+   * 静态键 ∪ 绑定到顶层字面量 const 的计算键（`entryKeyOf`）；定不出名的成员
+   * 不在这里（可调用的见 `unnamedExportMembers`）。导出名表（`localNamedExports`）
+   * 据此登记非可调用成员键——check 的入口环境同名绑定合并要它们——不再另写
+   * 一份对象扫描。
    */
   readonly exportedObjectMembers: ReadonlyMap<SymbolId, readonly string[]>;
   readonly members: ReadonlyMap<SymbolId, MemberTable>;
@@ -556,6 +567,13 @@ export interface EntryExportIndex {
   readonly entryInfos: readonly EntryInfo[];
   /** 导出可达对象 / 类上键不能静态定名的可调用成员。 */
   readonly unnamedExportMembers: readonly UnnamedExportMember[];
+  /** Normalized export slots / import bindings / exported object member keys. */
+  readonly exportSlotInfos: ReadonlyMap<ExportSlot, ExportSlotInfo>;
+  readonly imports: ReadonlyMap<string, ImportBindingInfo>;
+  readonly exportedObjectMembers: ReadonlyMap<SymbolId, readonly string[]>;
+  readonly namespaceMembers: ReadonlyMap<string, readonly string[]>;
+  readonly exportSpecifiers: readonly ExportSpecifierInfo[];
+  readonly moduleClasses: ReadonlyMap<string, Node>;
 }
 
 type AnyNode = {
@@ -684,33 +702,6 @@ function endOf(n: AnyNode): number {
 function nameOf(n: AnyNode | undefined): string | undefined {
   const v = n?.name;
   return typeof v === "string" ? v : undefined;
-}
-
-/**
- * 子节点序 = Babel 遍历序：先按 `VISITOR_KEYS[type]` 的键序，其后是 Babel 未
- * 登记、但持有节点的键（保持覆盖面是 Babel 的超集）。遍历序是事实序：名字
- * 出现位（{@link SemanticIndex.occurrences}）与声明登记序都按它给出，所以不能
- * 依赖对象键序（`SwitchCase` 的键序是 consequent 在前，Babel 先访问 test）。
- */
-function childrenOf(n: AnyNode): Array<{ key: string; node: AnyNode }> {
-  const out: Array<{ key: string; node: AnyNode }> = [];
-  const push = (key: string): void => {
-    if (SKIP_KEYS.has(key)) return;
-    const v = n[key];
-    if (Array.isArray(v)) {
-      for (const item of v) if (isNode(item)) out.push({ key, node: item });
-    } else if (isNode(v)) {
-      out.push({ key, node: v });
-    }
-  };
-  const listed: readonly string[] | undefined =
-    (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""];
-  if (listed) for (const key of listed) push(key);
-  for (const key of Object.keys(n)) {
-    if (listed?.includes(key)) continue;
-    push(key);
-  }
-  return out;
 }
 
 /**
@@ -951,11 +942,47 @@ function superClassNameOf(d: AnyNode): string | undefined {
 
 let indexCache = new WeakMap<File, SemanticIndex>();
 let entryIndexCache = new WeakMap<File, EntryExportIndex>();
+let bindingIndexCache = new WeakMap<File, BindingIndex>();
+let selectedBindingIndexCache = new WeakMap<File, Map<string, BindingIndex>>();
 
 /** 阶段 0 只在测试内使用；生产侧切换由阶段 1 接线。 */
 export function resetSemanticIndexCache(): void {
   indexCache = new WeakMap<File, SemanticIndex>();
   entryIndexCache = new WeakMap<File, EntryExportIndex>();
+  bindingIndexCache = new WeakMap<File, BindingIndex>();
+  selectedBindingIndexCache = new WeakMap<File, Map<string, BindingIndex>>();
+}
+
+/** 轻量绑定面索引（symbols/scopes/scopeBindings/declarations/occurrences）：
+ *  不建入口/导出/成员/调用表；供 Phase 4 cell 原型等只做作用域解析的消费者。
+ *  完整索引已缓存时直接复用同对象（字段是超集），否则走 bindings 模式。
+ *  `selectedNames` 可选：只保留这些名字的符号/声明/出现位（同名声明全保留，
+ *  作用域解析对同名遮蔽仍精确）；显著缩小大文件上的索引面。 */
+export function buildBindingIndex(
+  file: File,
+  selectedNames?: ReadonlySet<string>,
+): BindingIndex {
+  if (selectedNames === undefined) {
+    const hit = bindingIndexCache.get(file);
+    if (hit) return hit;
+    const fullHit = indexCache.get(file);
+    const built: BindingIndex = fullHit ?? buildIndex(file, "bindings");
+    bindingIndexCache.set(file, built);
+    return built;
+  }
+  const key = [...selectedNames].sort().join("\u0000");
+  let byKey = selectedBindingIndexCache.get(file);
+  if (byKey === undefined) {
+    byKey = new Map();
+    selectedBindingIndexCache.set(file, byKey);
+  }
+  const hit = byKey.get(key);
+  if (hit) return hit;
+  const fullHit = indexCache.get(file);
+  const anyHit = bindingIndexCache.get(file);
+  const built: BindingIndex = fullHit ?? anyHit ?? buildIndex(file, "bindings", selectedNames);
+  byKey.set(key, built);
+  return built;
 }
 
 /**
@@ -985,6 +1012,12 @@ export function buildEntryExportIndex(file: File): EntryExportIndex {
         entries: fullHit.entries,
         entryInfos: fullHit.entryInfos,
         unnamedExportMembers: fullHit.unnamedExportMembers,
+        exportSlotInfos: fullHit.exportSlotInfos,
+        imports: fullHit.imports,
+        exportedObjectMembers: fullHit.exportedObjectMembers,
+        namespaceMembers: fullHit.namespaceMembers,
+        exportSpecifiers: fullHit.exportSpecifiers,
+        moduleClasses: fullHit.moduleClasses,
       }
     : buildIndex(file, "entry");
   entryIndexCache.set(file, built);
@@ -1188,15 +1221,23 @@ function collectNamespaceMembers(
 
 function buildIndex(file: File, mode: "full"): SemanticIndex;
 function buildIndex(file: File, mode: "entry"): EntryExportIndex;
-function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryExportIndex {
+function buildIndex(file: File, mode: "bindings", selectedNames?: ReadonlySet<string>): BindingIndex;
+function buildIndex(
+  file: File,
+  mode: "full" | "entry" | "bindings",
+  selectedNames?: ReadonlySet<string>,
+): SemanticIndex | EntryExportIndex | BindingIndex {
   /** 完整索引收集绑定面与其它只读事实；入口索引只保留入口 / 导出登记所需状态。 */
   const full = mode === "full";
+  /** bindings 模式只保留作用域解析所需绑定面，跳过入口/导出/成员等扫描。 */
+  const bindings = full || mode === "bindings";
+  const selected = mode === "bindings" ? selectedNames : undefined;
   const symbols = new Map<SymbolId, SymbolInfo>();
   const refs = new Map<NodeId, SymbolId>();
   const refByOffset = new Map<number, SymbolId>();
   const exportSlots = new Map<ExportSlot, SymbolId>();
-  /** 完整索引的导出槽表；入口索引只需要边界本地名（见 collectExportSlotInfos）。 */
-  const exportSlotInfos = full ? new Map<ExportSlot, ExportSlotInfo>() : undefined;
+  /** 导出槽表（非 bindings 模式都需要；见 collectExportSlotInfos）。 */
+  const exportSlotInfos = mode !== "bindings" ? new Map<ExportSlot, ExportSlotInfo>() : undefined;
   /** 见 {@link SemanticIndex.cjsSlotAliases}（collectExportSlotInfos 顶层语句扫描写入）。 */
   const cjsSlotAliasesNamed = full ? new Map<string, string>() : undefined;
   let cjsSlotAliasDefaultInner: string | undefined;
@@ -1264,7 +1305,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   };
   root.varScope = root;
   const programNode = (rootNode as { program?: AnyNode }).program ?? rootNode;
-  if (full) {
+  if (bindings) {
     scopes.set(root.uid, {
       uid: root.uid, parentUid: undefined, block: programNode as unknown as Node,
     });
@@ -1280,7 +1321,8 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   let namespaceDepth = 0;
   const programBody = (rootNode as { program?: { body?: AnyNode[] } }).program?.body ?? [];
   /** 顶层 `const k = "dyn"`（BUG-385：据此给计算键 `[k]` 定名）。 */
-  const literalConsts = literalConstValuesOf(programBody as unknown as Node[]);
+  const literalConsts =
+    mode === "bindings" ? new Map<string, string>() : literalConstValuesOf(programBody as unknown as Node[]);
   /** 索引口径的成员键：静态键（见 staticKeyOf）；计算键 `[k]` 不解析。 */
   const staticObjectKeyOf = (p: AnyNode): string | undefined =>
     staticKeyOf(p.key, p.computed === true);
@@ -1349,15 +1391,13 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
    * walk 的槽赋值分支补记（声明可以晚于赋值）。
    */
   const boundaryLocals = new Set<string>();
-  /** 入口索引只需重复槽的首登语义（不建槽信息对象）：记已登记的槽名。 */
-  const entrySlotSeen = full ? undefined : new Set<string>();
 
   /**
    * 导出槽表先于 walk 建立：入口表登记点要读「以本地绑定名到达模块边界」的
    * 事实，而导出语句可以晚于声明（`function f() {}` 之后的 `export { f }`）。
    * 槽表只读 programBody，不依赖 walk 状态。
    */
-  collectExportSlotInfos();
+  if (mode !== "bindings") collectExportSlotInfos();
 
   /** 标识符右值解析到的模块级可调用声明（形态 / 值节点 / 顶层语句）。 */
   interface ReferencedDeclaration {
@@ -1463,13 +1503,16 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   function declare(
     frame: Frame, name: string, node: AnyNode, kind: SymbolKind, form: BindingForm = "name",
   ): SymbolId {
+    if (selected !== undefined && !selected.has(name)) {
+      return "" as SymbolId;
+    }
     const id = symbolIdOf(frame.uid, startOf(node), name);
     declaredIds.set(node, id);
-    if (full) bindingForms.set(node, form);
+    if (bindings) bindingForms.set(node, form);
     if (!symbols.has(id)) {
       symbols.set(id, { id, name, kind, scopeUid: frame.uid, declarationStart: startOf(node) });
     }
-    if (full) declarations.set(id, node as unknown as Node);
+    if (bindings) declarations.set(id, node as unknown as Node);
     if (!frame.bindings.has(name)) frame.bindings.set(name, id);
     let byName = scopeBindings.get(frame.uid);
     if (byName === undefined) {
@@ -1601,6 +1644,16 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
    * `var`（collectDeclarations / 循环头 / VariableDeclarator 分支只管其余种类）。
    */
   function hoistVarDeclarations(nodes: readonly unknown[], frame: Frame): void {
+    const visitChildValue = (value: unknown): void => {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+          const child = value[i];
+          if (isNode(child)) walk(child);
+        }
+      } else if (isNode(value)) {
+        walk(value);
+      }
+    };
     const walk = (n: AnyNode): void => {
       if (opensVarScope(n.type ?? "")) return;
       if (n.type === "VariableDeclaration") {
@@ -1611,7 +1664,19 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
         }
         return; // 初始化式里的函数 / 类体是独立作用域
       }
-      for (const c of childrenOf(n)) walk(c.node);
+      const listed = (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""];
+      if (listed !== undefined) {
+        for (let i = 0; i < listed.length; i++) {
+          const key = listed[i]!;
+          if (SKIP_KEYS.has(key)) continue;
+          visitChildValue((n as AnyNode)[key]);
+        }
+      }
+      for (const key in n) {
+        if (!Object.hasOwn(n, key)) continue;
+        if (listed?.includes(key) === true || SKIP_KEYS.has(key)) continue;
+        visitChildValue((n as AnyNode)[key]);
+      }
     };
     for (const n of nodes) if (isNode(n)) walk(n);
   }
@@ -1648,7 +1713,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
           const nm = nameOf(s.local);
           if (!nm) continue;
           declare(frame, nm, s.local, "import");
-          if (!full) continue;
+          if (mode === "bindings") continue;
           if (s.type === "ImportSpecifier") {
             const imported = isNode(s.imported) ? nameOf(s.imported) ?? nm : nm;
             imports.set(nm, {
@@ -1839,6 +1904,9 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
    * `{...base, helper(){…}}` 又可能留下重复记录。这里先展开 + 去重，
    * 下游（`objectKeyMembers`）只按**最终**成员的形态判可调用性。
    * `keyOf` 定不出名的键（动态计算键）⇒ 不参与去重（保留，不猜）。
+   *
+   * get / set 成对声明按原生语义合并为同一访问器：入口节点取 getter（getter
+   * 体是读值来源），setter 声明在后也不得顶掉它。
    */
   function finalObjectMembersOf(
     obj: AnyNode, keyOf: (p: AnyNode) => string | undefined = staticObjectKeyOf,
@@ -1857,19 +1925,23 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
         at.set(keyName, out.length);
         out.push(p);
       } else {
-        out[idx] = p;
+        const prev = out[idx]!;
+        const prevKind = typeof prev.kind === "string" ? prev.kind : "method";
+        const nextKind = typeof p.kind === "string" ? p.kind : "method";
+        const paired =
+          (prevKind === "get" && nextKind === "set") ||
+          (prevKind === "set" && nextKind === "get");
+        out[idx] = paired ? (prevKind === "get" ? prev : p) : p;
       }
     }
     return out;
   }
 
   /**
-   * 最终成员里的可调用**候选**键。BUG-996 同口径：getter / setter 是访问器，
-   * 不是可调用入口。`isFunctionValue(p)` 对 ObjectMethod 恒为 true，只看 type
-   * 会把 `get f() {}` / `set f(v) {}` 登记成入口 ⇒ check 造出假的
-   * `nudo:entry-may-throw` / `nudo:opaque-result`（与 service 侧
-   * `analyzer-ast.ts` 的 `prop.kind !== "method"` 判据一致）。
-   * 只有**最终**成员是访问器 / 非函数时才排除（被覆盖的旧成员不再复活）。
+   * 最终成员里的可调用**候选**键（与类访问器同口径）：getter 是函数入口、
+   * setter 不是（与 getter 共用属性名，拆不出第二个侧车键）。只有**最终**成员
+   * 是 setter / 非函数时才排除（被覆盖的旧成员不再复活；get / set 成对时
+   * `finalObjectMembersOf` 保留 getter 节点）。
    *
    * 值侧是标识符的成员也是候选（`{ lit: fn }` / `{ [k]: fn }`）：可调用性
    * 由登记点按 `referencedDeclarationOf` 解析模块级声明后判定——解析不到
@@ -1881,7 +1953,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
     const out: MemberRef[] = [];
     for (const p of finalObjectMembersOf(obj, keyOf)) {
       const kind = typeof p.kind === "string" ? p.kind : "method";
-      if (kind === "get" || kind === "set") continue;
+      if (kind === "set") continue;
       const key = keyOf(p);
       const value = isNode(p.value) ? p.value : undefined;
       const callable = isFunctionValue(p) || isFunctionValue(value) || value?.type === "Identifier";
@@ -1892,13 +1964,14 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
 
   /**
    * 对象字面量最终成员里键不能静态定名（见 entryKeyOf）的可调用成员 ⇒ 记进
-   * unnamedExportMembers。可调用性按 objectKeyMembers 同判据：访问器 / 非函数
-   * 不是入口，也不报——报的是「本来该是入口、却没有名字」的成员。
+   * unnamedExportMembers。可调用性按 objectKeyMembers 同判据：getter 是入口
+   * 口径（无名也报）、setter / 非函数不是入口（也不报）——报的是「本来该是
+   * 入口、却没有名字」的成员。
    */
   function recordUnnamedObjectMembers(obj: AnyNode, owner: string): void {
     for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
       const kind = typeof p.kind === "string" ? p.kind : "method";
-      if (kind === "get" || kind === "set") continue;
+      if (kind === "set") continue;
       if (!(isFunctionValue(p) || isFunctionValue(p.value))) continue;
       if (entryKeyOf(p) !== undefined || !isNode(p.key)) continue;
       unnamedExportMembers.push({ node: p as unknown as Node, keyNode: p.key as unknown as Node, owner });
@@ -1907,13 +1980,14 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
 
   /**
    * 对象字面量最终成员里**有值**的成员键（见 {@link SemanticIndex.exportedObjectMembers}）：
-   * 数据属性 / 方法不论值是否可调用；访问器不是值 ⇒ 不收。
+   * 数据属性 / 方法 / getter（读值）不论值是否可调用；setter-only 原生读
+   * undefined ⇒ 不收。
    */
   function objectMemberKeysOf(obj: AnyNode): string[] {
     const out: string[] = [];
     for (const p of finalObjectMembersOf(obj, entryKeyOf)) {
       const kind = typeof p.kind === "string" ? p.kind : "method";
-      if (kind === "get" || kind === "set") continue;
+      if (kind === "set") continue;
       const key = entryKeyOf(p);
       if (key) out.push(key);
     }
@@ -1983,7 +2057,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       moduleLevel: parent.moduleLevel && !MODULE_BOUNDARY_TYPES.has(type),
     };
     if (opensVarScope(type)) frame.varScope = frame;
-    if (full) scopes.set(uid, { uid, parentUid: parent.uid, block: node as unknown as Node });
+    if (bindings) scopes.set(uid, { uid, parentUid: parent.uid, block: node as unknown as Node });
     return frame;
   }
 
@@ -2016,10 +2090,11 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   function recordOccurrence(
     node: AnyNode, name: string, frame: Frame, ctx: OccurrenceContext, inType = false,
   ): void {
+    if (selected !== undefined && !selected.has(name)) return;
     const declaredId = declaredIds.get(node);
     if (full && declaredId !== undefined) stampDeclared(node);
     const id = declaredId ?? resolveName(frame, name, inType);
-    if (full) {
+    if (bindings) {
       const parent = ctx.parent;
       const shorthand = parent?.type === "ObjectProperty" && parent.shorthand === true && parent.value === node;
       occurrences.push({
@@ -2037,7 +2112,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
     }
     if (declaredId === undefined && id !== undefined) {
       if (full) refs.set(`${frame.uid}@${startOf(node)}` as NodeId, id);
-      refByOffset.set(startOf(node), id);
+      if (mode !== "bindings") refByOffset.set(startOf(node), id);
     }
   }
 
@@ -2045,6 +2120,168 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   function specifierNameOf(raw: unknown): string | undefined {
     if (!isNode(raw)) return undefined;
     return nameOf(raw) ?? (typeof raw.value === "string" ? raw.value : undefined);
+  }
+
+  /** bindings 模式的单键子遍历（避免每节点构造 childrenOf 数组/闭包）。 */
+  function visitBindingKey(
+    node: AnyNode,
+    key: string,
+    frame: Frame,
+    nextFrameBase: Frame,
+    parentType: string,
+    inType: boolean,
+  ): void {
+    if (SKIP_KEYS.has(key)) return;
+    const raw = (node as unknown as Record<string, unknown>)[key];
+    const childInType = TYPE_ENTRY_KEYS.has(key) ||
+      (inType && TS_TYPE_SYNTAX.has(parentType) && !TS_VALUE_POSITION_KEYS.has(key));
+    const nextScopeFrame = usesParentScope(parentType, key) ? frame : nextFrameBase;
+    if (Array.isArray(raw)) {
+      for (let i = 0; i < raw.length; i++) {
+        const child = raw[i];
+        if (isNode(child)) {
+          visitBindings(child, nextScopeFrame, parentType, key, node, childInType);
+        }
+      }
+    } else if (isNode(raw)) {
+      visitBindings(raw, nextScopeFrame, parentType, key, node, childInType);
+    }
+  }
+
+  /** bindings 模式的专用遍历：只维护作用域/符号/出现位，跳过入口/导出/成员面。 */
+  function visitBindings(
+    node: AnyNode,
+    frame: Frame,
+    parentType: string,
+    parentKey: string,
+    parentNode?: AnyNode,
+    inType = false,
+  ): void {
+    const type = node.type ?? "";
+    const nextFrameBase = opensScope(type, parentType) ? childFrame(node, frame) : frame;
+    if (opensScope(type, parentType)) {
+      const nextFrame = nextFrameBase;
+      if (FUNCTION_TYPES.has(type)) {
+        if (type === "FunctionExpression" && isNode(node.id)) {
+          const nm = nameOf(node.id);
+          if (nm) declare(nextFrame, nm, node.id, "functionExpr");
+        } else if (type === "FunctionDeclaration" && isNode(node.id)) {
+          const nm = nameOf(node.id);
+          if (nm && !symbols.has(symbolIdOf(frame.uid, startOf(node.id), nm))) {
+            declare(frame, nm, node.id, "function");
+          }
+        }
+        declareTypeParams(node.typeParameters, nextFrame);
+        declareParams(node.params, nextFrame);
+        const body = isNode(node.body) ? node.body : undefined;
+        if (body?.type === "BlockStatement" && Array.isArray(body.body)) {
+          collectDeclarations(body.body, nextFrame);
+        }
+      } else if (DECLARE_FUNCTION_TYPES.has(type)) {
+        declareTypeParams(node.typeParameters, nextFrame);
+        declareParams(node.params, nextFrame);
+      } else if (CLASS_TYPES.has(type)) {
+        if (type === "ClassExpression") {
+          if (isNode(node.id)) {
+            const nm = nameOf(node.id);
+            if (nm) declare(nextFrame, nm, node.id, "classExpr");
+          }
+        } else if (isNode(node.id)) {
+          const nm = nameOf(node.id);
+          if (nm && !symbols.has(symbolIdOf(frame.uid, startOf(node.id), nm))) {
+            declare(frame, nm, node.id, "class");
+          }
+        }
+        declareTypeParams(node.typeParameters, nextFrame);
+        declarePrivateMembers(node, nextFrame);
+      } else if (TS_SIGNATURE_TYPES.has(type)) {
+        declareTypeParams(node.typeParameters, nextFrame);
+        declareParams(Array.isArray(node.params) ? node.params : node.parameters, nextFrame);
+      } else if (TS_TYPE_SCOPE_TYPES.has(type)) {
+        if (type === "TSMappedType") {
+          if (isNode(node.key)) {
+            const nm = nameOf(node.key);
+            if (nm) declare(nextFrame, nm, node.key, "typeParam");
+          }
+        } else {
+          declareTypeParams(node.typeParameters, nextFrame);
+        }
+      } else if (type === "CatchClause") {
+        declareParams([node.param], nextFrame, "catch");
+        const body = isNode(node.body) ? node.body : undefined;
+        if (Array.isArray(body?.body)) collectDeclarations(body.body, nextFrame);
+      } else if (FOR_TYPES.has(type)) {
+        const head = type === "ForStatement" ? node.init : node.left;
+        if (isNode(head) && head.type === "VariableDeclaration" && Array.isArray(head.declarations)) {
+          if (head.kind !== "var") {
+            for (const d of head.declarations) {
+              if (isNode(d)) declareDeclarator(d, nextFrame, "loop", "name");
+            }
+          }
+        }
+      } else if (type === "SwitchStatement") {
+        if (Array.isArray(node.cases)) {
+          for (const c of node.cases) {
+            if (isNode(c) && Array.isArray(c.consequent)) collectDeclarations(c.consequent, nextFrame);
+          }
+        }
+      } else if (Array.isArray(node.body)) {
+        collectDeclarations(node.body, nextFrame);
+      }
+    }
+
+    if (
+      type === "VariableDeclarator" && parentNode?.type === "VariableDeclaration" &&
+      parentNode.kind !== "var"
+    ) {
+      const kind: SymbolKind = parentNode.kind === "let" ? "let" : "const";
+      const names: FormedBindingName[] = [];
+      bindingNamesOf(node.id, names, "name");
+      for (const b of names) {
+        if (!symbols.has(symbolIdOf(frame.uid, startOf(b.node), b.name))) {
+          declare(frame, b.name, b.node, kind, b.form);
+        }
+        const id = declaredIds.get(b.node);
+        if (id !== undefined) declarationInits.set(id, node as unknown as Node);
+      }
+    }
+
+    if (type === "Program" && Array.isArray(node.body)) {
+      collectDeclarations(node.body, root);
+    }
+
+    if (type === "TSInferType") {
+      declareTypeParams(isNode(node.typeParameter) ? [node.typeParameter] : undefined, frame);
+    }
+
+    if (type === "Identifier") {
+      const nm = nameOf(node);
+      if (nm && isNameOccurrence(node, parentNode, parentType, parentKey)) {
+        recordOccurrence(node, nm, frame, {
+          parentType, parentKey, ...(parentNode ? { parent: parentNode } : {}),
+        }, inType);
+      }
+    }
+
+    if (type === "PrivateName") {
+      const idNode = isNode(node.id) ? node.id : undefined;
+      const nm = idNode ? nameOf(idNode) : undefined;
+      if (idNode && nm) recordOccurrence(idNode, `#${nm}`, frame, { parentType, parentKey, privateName: node });
+      return;
+    }
+
+    const listed: readonly string[] | undefined =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type];
+    if (listed) {
+      for (let i = 0; i < listed.length; i++) {
+        visitBindingKey(node, listed[i]!, frame, nextFrameBase, type, inType);
+      }
+    }
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (listed?.includes(key) === true) continue;
+      visitBindingKey(node, key, frame, nextFrameBase, type, inType);
+    }
   }
 
   function visit(
@@ -2190,7 +2427,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
 
     // 本地导出说明符（`export { local as exported }`，含 namespace 体内）：导出名
     // 是独立于本地绑定的身份，两面都记；导出槽的登记在下方入口面分支。
-    if (full && type === "ExportNamedDeclaration" && !isNode(node.source) && Array.isArray(node.specifiers)) {
+    if (mode !== "bindings" && type === "ExportNamedDeclaration" && !isNode(node.source) && Array.isArray(node.specifiers)) {
       for (const s of node.specifiers) {
         if (!isNode(s) || s.type !== "ExportSpecifier") continue;
         const local = specifierNameOf(s.local);
@@ -2292,12 +2529,12 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
     // 模块顶层的具名函数声明（含 `export function f` / 具名 `export default function f`）；
     // namespace 体内、函数体内嵌套的声明不在入口层。导出事实查 boundaryLocals
     //（`export { f }` 可以出现在声明之后）。
-    if (entryLevel && type === "FunctionDeclaration" && isNode(node.id)) {
+    if (mode !== "bindings" && entryLevel && type === "FunctionDeclaration" && isNode(node.id)) {
       const nm = nameOf(node.id);
       if (nm) addEntry(nm, "function", node, topStmt, boundaryLocals.has(nm));
     }
 
-    if (topLevel && type === "AssignmentExpression") {
+    if (mode !== "bindings" && topLevel && type === "AssignmentExpression") {
       const left = isNode(node.left) ? node.left : undefined;
       const chainNext = isNode(node.right) ? node.right : undefined;
       // 模块顶层**语句位**的 `id = {…}`：导出名表的键要覆盖绑定在各时刻可能
@@ -2305,7 +2542,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       // 子节点 ⇒ 进入块 / 函数 / namespace / 类静态块后不再相等（嵌套赋值
       // 不收）。这里只收集候选，walk 后按 refByOffset 解析绑定（符号种类
       // 决定 const 不收，见 walk 之后）。
-      if (full && node.operator === "=" && parentType === "ExpressionStatement" &&
+      if (node.operator === "=" && parentType === "ExpressionStatement" &&
           topStmt === parentNode && left?.type === "Identifier" &&
           chainNext?.type === "ObjectExpression") {
         topLevelLiteralAssignments.push({ leftId: left, right: chainNext });
@@ -2376,7 +2613,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       }
     }
 
-    if (topLevel && type === "ExportNamedDeclaration") {
+    if (mode !== "bindings" && topLevel && type === "ExportNamedDeclaration") {
       const decl = isNode(node.declaration) ? node.declaration : undefined;
       if (decl) {
         const names: BindingName[] = [];
@@ -2419,7 +2656,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       }
     }
 
-    if (topLevel && type === "ExportDefaultDeclaration") {
+    if (mode !== "bindings" && topLevel && type === "ExportDefaultDeclaration") {
       const d = isNode(node.declaration) ? node.declaration : undefined;
       if (d) {
         let id: SymbolId;
@@ -2445,7 +2682,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       }
     }
 
-    if (topLevel && type === "VariableDeclarator") {
+    if (mode !== "bindings" && topLevel && type === "VariableDeclarator") {
       const idNode = isNode(node.id) ? node.id : undefined;
       const init = isNode(node.init) ? node.init : undefined;
       const names: BindingName[] = [];
@@ -2500,7 +2737,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       }
     }
 
-    if (topLevel && (type === "ClassDeclaration" || type === "ClassExpression")) {
+    if (mode !== "bindings" && topLevel && (type === "ClassDeclaration" || type === "ClassExpression")) {
       if (parentType !== "VariableDeclarator" && parentType !== "AssignmentExpression" &&
           parentType !== "ExportDefaultDeclaration" && parentType !== "ExportNamedDeclaration") {
         const nm = isNode(node.id) ? nameOf(node.id) : undefined;
@@ -2566,21 +2803,54 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       }
     }
 
-    for (const child of childrenOf(node)) {
-      // 类型位置：注解 / 返回类型 / 形参表 / 类型实参 / extends / implements 之下，
-      // 或类型语法节点之内（`typeof x` 的 x 除外，是值引用）
-      const childInType = TYPE_ENTRY_KEYS.has(child.key) ||
-        (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(child.key));
-      visit(
-        child.node, usesParentScope(type, child.key) ? frame : nextFrame, type, child.key, node,
-        childInType,
-      );
+    const listedChildren: readonly string[] | undefined =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type];
+    if (listedChildren) {
+      for (let i = 0; i < listedChildren.length; i++) {
+        const key = listedChildren[i]!;
+        if (SKIP_KEYS.has(key)) continue;
+        const value = (node as AnyNode)[key];
+        const childInType =
+          TYPE_ENTRY_KEYS.has(key) ||
+          (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(key));
+        const childFrame = usesParentScope(type, key) ? frame : nextFrame;
+        if (Array.isArray(value)) {
+          for (let j = 0; j < value.length; j++) {
+            const child = value[j];
+            if (isNode(child)) visit(child, childFrame, type, key, node, childInType);
+          }
+        } else if (isNode(value)) {
+          visit(value, childFrame, type, key, node, childInType);
+        }
+      }
+    }
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (listedChildren?.includes(key) === true || SKIP_KEYS.has(key)) continue;
+      const value = (node as AnyNode)[key];
+      const childInType =
+        TYPE_ENTRY_KEYS.has(key) ||
+        (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(key));
+      const childFrame = usesParentScope(type, key) ? frame : nextFrame;
+      if (Array.isArray(value)) {
+        for (let j = 0; j < value.length; j++) {
+          const child = value[j];
+          if (isNode(child)) visit(child, childFrame, type, key, node, childInType);
+        }
+      } else if (isNode(value)) {
+        visit(value, childFrame, type, key, node, childInType);
+      }
     }
     topStmt = outerStmt;
     namespaceDepth = outerDepth;
   }
 
-  visit(rootNode, root, "", "");
+  if (mode === "bindings") visitBindings(rootNode, root, "", "", undefined, false);
+  else visit(rootNode, root, "", "");
+
+  if (mode === "bindings") {
+    return { symbols, declarations, declarationInits, scopes, scopeBindings, occurrences };
+  }
 
   /**
    * 模块顶层 `id = {…}` 重赋值按绑定符号归集（源码序）。只收 `let` / `var`：
@@ -2588,7 +2858,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
    * 是侧车绑定键集合，口径是「绑定可能是什么形状」而非当前值 ⇒ 与索引
    * `object-member-indirect` 的「不猜当前值」同一口径。
    */
-  if (full) {
+  {
     const reassignedLiteralsBySymbol = new Map<SymbolId, AnyNode[]>();
     for (const { leftId, right } of topLevelLiteralAssignments) {
       const sym = refByOffset.get(startOf(leftId));
@@ -2842,7 +3112,7 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
     // 全部值的最终成员键（导出名表的非可调用成员事实）；同一对象只登记一次。
     // `let` / `var` 绑定的顶层重赋值字面量也计入（键并集，首次出现序）——
     // 侧车绑定键集合覆盖绑定可能是什么形状，不猜当前值。
-    if (full && !exportedObjectMembers.has(def.symbolId)) {
+    if (!exportedObjectMembers.has(def.symbolId)) {
       const keys: string[] = [];
       const seen = new Set<string>();
       for (const obj of [def.obj, ...(def.reassignedLiterals ?? [])]) {
@@ -2933,7 +3203,19 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
   resolveIdentifierSlotEntries();
 
   const entries = entryInfos.map((e) => e.name);
-  if (mode === "entry") return { entries, entryInfos, unnamedExportMembers };
+  if (mode === "entry") {
+    return {
+      entries,
+      entryInfos,
+      unnamedExportMembers,
+      exportSlotInfos: exportSlotInfos!,
+      imports,
+      exportedObjectMembers,
+      namespaceMembers: collectNamespaceMembers(programBody),
+      exportSpecifiers,
+      moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
+    };
+  }
 
   /**
    * 类入口的值节点：同名静态 / 实例成员并存时取实例（入口面只登记实例方法，
@@ -3046,21 +3328,15 @@ function buildIndex(file: File, mode: "full" | "entry"): SemanticIndex | EntryEx
       exportedNode?: AnyNode,
     ): void => {
       if (!slot) return;
-      if (full) {
-        const infos = exportSlotInfos!;
-        if (infos.has(slot)) return;
-        infos.set(slot, {
-          slot,
-          local: local === "" ? NO_LOCAL : (local as LocalBinding),
-          kind,
-          ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
-          ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
-        });
-      } else {
-        const seen = entrySlotSeen!;
-        if (seen.has(slot)) return;
-        seen.add(slot);
-      }
+      const infos = exportSlotInfos!;
+      if (infos.has(slot)) return;
+      infos.set(slot, {
+        slot,
+        local: local === "" ? NO_LOCAL : (local as LocalBinding),
+        kind,
+        ...(reexport ? { source: reexport.source, imported: reexport.imported } : {}),
+        ...(exportedNode ? { exportedNode: exportedNode as unknown as Node } : {}),
+      });
       if ((kind === "value" || kind === "default") && local !== "") {
         boundaryLocals.add(local);
       }

@@ -5,7 +5,7 @@ description: AI-native DX —— 为什么 agent 在 Nudo 上更少噪音地红�
 
 # AI-native DX
 
-**读完你会知道：** Nudo 如何为 **agent 修环** 设计（不只服务人类 IDE），以及如何**客观度量**（token · 轮数 · bug）。
+**读完你会知道：** Nudo 如何为 **agent 修环** 设计（不只服务人类 IDE），以及如何**客观度量**（检出 · 控制组 · 假绿 · 诊断载荷 token）。
 
 给 agent 的一句话：**不要相信声明。跑 `nudo check --json`。`actual` 是值，`actions[]` 是下一步。**
 
@@ -58,30 +58,90 @@ Entry params print as any; unknown = inference failed.
 |------|------|----------|
 | **detectRate** | bug 在门禁上是红的比例 | agent 看得见吗？ |
 | **silentGreen** | 门禁绿但 bug 仍在 | TypeScript 失效模式 |
-| **wrongFixGreen** | 常见错误修法后门禁仍绿 | 可作弊的门禁 |
-| **diagTokens** | 首个红载荷近似 token（**仅报红时**） | 看见之后的读成本 |
-| **rounds** | **文档路径**上的门禁次数 | 迭代税 |
+| **wrongBehaviorRedRate** | 不放宽契约/类型的合理错误实现仍报红 | 门禁抓的是错误行为，不只标签？ |
+| **fixedGreenRate / cleanGreenRate** | 正确修复与另一份独立正确实现都通过；clean 红 = falsePositive | 控制组必须保持绿 |
+| **escapeHatchGreenRate** | 显式放宽契约/类型（断言、可选、`@nudo:throws`）后门禁变绿 | 可作弊门禁——策略指标，不是检出 |
+| **avgDiagTokensWhenDetected** | 首个红载荷近似 token（**仅报红时**） | 看见之后的读成本 |
 
-成对夹具（同一 bug：JS+Nudo vs TS+tsc）——`pnpm run agent-dx`：
+夹具成对：同一逻辑 bug 与同一错误行为（JS+Nudo vs TS+tsc），含 `bug`、`wrong-behavior`、`fixed`、`clean`、`escape-hatch` 变体——`pnpm run agent-dx`：
 
 ```text
-task                | detect n/ts | diagTok n/ts (when fired) | wrongFixGreen n/ts | rounds n/ts
-01-constraint       | RED/SG      | 101/0                     | true/true          | 1/0
-02-shape            | RED/RED     | 96/58                     | true/true          | 1/1
-03-assign           | RED/RED     | 98/44                     | false/true         | 1/1
-04-entry-throws     | RED/SG      | 124/0                     | false/true         | 1/0
-05-return           | RED/SG      | 96/0                      | true/true          | 1/0
+task             | bug n/ts | wrong-behavior n/ts | fixed n/ts  | clean n/ts  | escape-hatch n/ts | diagTok n/ts
+01-constraint    | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 99/0
+02-shape         | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 94/54
+03-assign        | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 96/40
+04-entry-throws  | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 304/0
+05-return        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 99/0
+06-range         | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 104/0
+07-prefix        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 115/0
+08-optional-rest | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 200/31
+09-readonly      | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 48/27
+10-class-this    | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 124/48
 
-detectRate    nudo=5/5   ts=2/5
-silentGreen   nudo=0/5   ts=3/5
-wrongFixGreen nudo=3/5   ts=5/5
+single-file (10 tasks)
+  detectRate (bug red)             nudo=10/10  ts=5/10
+  silentGreen (bug ships)          nudo=0  ts=5
+  wrongBehaviorRedRate (caught)    nudo=10/10  ts=5/10
+  wrongBehaviorGreen (unresolved)  nudo=0  ts=5
+  fixedGreenRate (must pass)       nudo=10/10  ts=10/10
+  fixedFailures                    nudo=0  ts=0
+  cleanGreenRate (must pass)       nudo=10/10  ts=10/10
+  falsePositive (clean red)        nudo=0  ts=0
+  escapeHatchGreenRate (policy)    nudo=10/10  ts=10/10
+  avgDiagTokensWhenDetected        nudo=128.3  ts=40
 ```
+
+每个 TS 变体都在全新的临时项目里单独通过 `tsc -p <tmp>/tsconfig.json`
+编译（TypeScript 6 在存在 tsconfig 时拒绝 CLI 文件参数，报 `TS5112`），在保留
+项目 compiler options 的同时避免同级变体互相碰撞。临时项目路径归一化为 `<project>`，
+因此 `diagTokens` 保持确定性。
 
 **TS 的「便宜 token」往往是沉默（SG）**——agent 根本看不见 bug。Nudo 付的是**检出**的 token。
 
+### 多文件评测（跨文件图 + 包契约）
+
+`benchmark/agent-dx/multi-file/` 成对评估一个接近真实的 ESM 模块图：`src/` 文件相互
+import，`02-retry-policy` 还 import 本地包 fixture `retry-kit`（Nudo 包契约
+`timeoutMs ≥ 100` vs TS `number`）。`base/` 是 bug 状态；`wrong-behavior/`、`fixed/`、
+`clean/` 与 `escape-hatch/` 是覆盖目录。harness 把 base + 覆盖复制进隔离项目，分别运行
+`nudo check src/` 与 `tsc -p tsconfig.json`（离线、确定性）。
+
+```text
+task                | bug n/ts | wrong-behavior n/ts | fixed n/ts  | clean n/ts  | escape-hatch n/ts | diagTok n/ts
+01-config-handoff   | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 451/38
+02-retry-policy     | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 341/0
+03-readonly-handoff | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 225/29
+04-throws-boundary  | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 511/22
+
+multi-file (4 tasks)
+  detectRate (bug red)             nudo=4/4  ts=3/4
+  silentGreen (bug ships)          nudo=0  ts=1
+  wrongBehaviorRedRate (caught)    nudo=4/4  ts=3/4
+  wrongBehaviorGreen (unresolved)  nudo=0  ts=1
+  fixedGreenRate (must pass)       nudo=4/4  ts=4/4
+  fixedFailures                    nudo=0  ts=0
+  cleanGreenRate (must pass)       nudo=4/4  ts=4/4
+  falsePositive (clean red)        nudo=0  ts=0
+  escapeHatchGreenRate (policy)    nudo=4/4  ts=4/4
+  avgDiagTokensWhenDetected        nudo=382  ts=29.7
+```
+
+`01-config-handoff` 在一个模块里漏掉 `port`，两侧都能跨 import 图检出。
+`02-retry-policy` 把来自 `defaults` 的 `timeoutMs` 穿过包契约；TS 只看到 `number`，
+因此 bug 以绿色放行。`03-readonly-handoff` 跨模块写 readonly `id`；
+`04-throws-boundary` 缺 key 时 `.trim()` 跨模块边界抛错。多文件 `diagTokens` 统计**完整红门禁输出**
+（`chars/4`；绿色时为 0；临时项目路径归一化为 `<project>`），不同于单文件 issues 块。
+
+**诚实边界：** `wrong-behavior` 不放宽契约/类型，在门禁能表达该义务时应为红；TS 在 `silentGreen`
+轴上仍为绿（计入 `wrongBehaviorRedRate`，不当作逃生口）。`escape-hatch` 使用显式放宽/断言
+（`@nudo:as any()`、可选字段、TS `as` / `!`、`@nudo:throws`），按设计可能为绿；它单独报告，
+不算检出失败。旧聚合 `wrongFixGreen` 与脚本化 `rounds` 已退役：放宽是显式策略逃生口，
+脚本夹具不是 agent 轮次。`fixed` 与 `clean` 控制组必须通过（`falsePositive` = 0）；每题的
+`fixedGreenRate` 与 `cleanGreenRate` 都会报告。
+
 ```bash
-pnpm run agent-dx                      # table
-node benchmark/agent-dx/run.mjs --json # ingest
+pnpm run agent-dx                      # single-file + multi-file tables (schema v2)
+node benchmark/agent-dx/run.mjs --json # ingest schema v2 (nudo/ts/results + multiFile)
 ```
 
 源码：[`benchmark/agent-dx/`](https://github.com/nudojs/nudo/tree/main/benchmark/agent-dx)。

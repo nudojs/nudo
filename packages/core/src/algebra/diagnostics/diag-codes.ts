@@ -92,6 +92,11 @@ export const DIAG = {
    */
   unionTruncated: "nudo:union-truncated",
   unknownInference: "nudo:unknown-inference",
+  // --- P4.3 类型 lint（`nudo check --lint`；additive warning，永不挡门禁） ---
+  /** 导出函数形参位未受显式契约约束（paramTypes = any / 缺失）。 */
+  lintUnconstrainedParam: "nudo:lint-unconstrained-param",
+  /** 导出函数签名含推导失败的真 unknown（形参或返回位）。 */
+  lintUnknownInference: "nudo:lint-unknown-inference",
   /** 形参/返回注解有源码文本，但解析器无法映射成 Abs（回落 any）。 */
   annotationUnresolved: "nudo:annotation-unresolved",
   unknownRecv: "nudo:unknown-recv",
@@ -100,6 +105,12 @@ export const DIAG = {
   // --- 成员 / 槽位 ---
   missingSlot: "nudo:missing-slot",
   noMethod: "nudo:no-method",
+  /**
+   * 写入/删除/调用 mutator 于契约声明为 `readonly` 的目标（对象字段、
+   * `array()/tuple()` 只读容器）。静态契约违规（error，挡门禁）：TS 的
+   * readonly 同口径，不改变运行时语义。
+   */
+  readonlyWrite: "nudo:readonly-write",
   // --- 契约（sidecar / 契约面） ---
   contractConflict: "nudo:contract-conflict",
   contractCycle: "nudo:contract-cycle",
@@ -108,12 +119,19 @@ export const DIAG = {
   contractEmitDenied: "nudo:contract-emit-denied",
   contractEntryOnly: "nudo:contract-entry-only",
   contractLoad: "nudo:contract-load",
+  contractLint: "nudo:contract-lint",
+  contractAnalysisFailed: "nudo:contract-analysis-failed",
+  contractJsonPayloadInvalid: "nudo:contract-json-payload-invalid",
+  contractSignature: "nudo:contract-signature",
+  contractMissing: "nudo:contract-missing",
+  contractDeprecated: "nudo:contract-deprecated",
   contractMultiDeclarator: "nudo:contract-multi-declarator",
   contractNameClash: "nudo:contract-name-clash",
   contractNotProjectable: "nudo:contract-not-projectable",
   contractParamMismatch: "nudo:contract-param-mismatch",
   contractSetterOnly: "nudo:contract-setter-only",
   contractUnderivable: "nudo:contract-underivable",
+  contractVersionMismatch: "nudo:contract-version-mismatch",
   // --- 模块 / env 加载 ---
   envHarvestConflict: "nudo:env-harvest-conflict",
   envUnresolved: "nudo:env-unresolved",
@@ -187,6 +205,7 @@ export type DiagCode = (typeof DIAG)[keyof typeof DIAG];
 export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // contract 家族
   DIAG.contractDomainExceeds,
+  DIAG.readonlyWrite,
   DIAG.contractEntryOnly,
   DIAG.contractSetterOnly,
   // 引擎内部异常的最低限度可观测面（makeSameFileFaceResolver 的
@@ -215,4 +234,8 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // 局部降级（unsupported 语法 / `@nudo:skip` 之外的显式不支持清单）：
   // 兄弟声明照常分析，但精度边界必须可见。
   DIAG.unsupportedSyntax,
+  // P4.3 类型 lint（`nudo check --lint`）：签名面派生，additive warning；
+  // 分析器 / agent 面同样可见，不得被白名单吞掉。
+  DIAG.lintUnconstrainedParam,
+  DIAG.lintUnknownInference,
 ];

@@ -25,6 +25,7 @@ import {
   type BodyReadField,
 } from "./body-read-types.ts";
 import { allocNudoBinding, exportNameRepr } from "./export-binding.ts";
+import { formatGeneratedMetadataText } from "./generated-section.ts";
 
 export type QuickfixTitleKind = "fix" | "silence" | "review" | "adjust" | "scaffold";
 
@@ -534,6 +535,11 @@ export type MaterializeInput = {
   action: CheckAction;
   /** 诊断里的 throws 类型（entry-may-throw） */
   throwsKind?: string;
+  /**
+   * 实际值（`contract-param-mismatch` 里对不上的契约形参名等）：侧车形参
+   * 改名修复（contract-family quickfix）按它对位。
+   */
+  actual?: string;
   expected?: string;
   suggestion?: string;
   /** 截断归因（nudo:recursion-truncated；#158）：cycle 时抬预算无效 */
@@ -545,6 +551,145 @@ export type MaterializeInput = {
    */
   loadModule?: (spec: string, from: string) => string | undefined;
 };
+
+/**
+ * 在 `[start, end)` 区间内扫描顶层对象字段的标识符键（对象花括号内部）。
+ * 跳过字符串/模板串/注释与嵌套结构；返回顶层键名与标识符范围。
+ */
+function topLevelObjectKeys(
+  src: string,
+  start: number,
+  end: number,
+): Array<{ key: string; keyStart: number; keyEnd: number }> {
+  const out: Array<{ key: string; keyStart: number; keyEnd: number }> = [];
+  let depth = 0;
+  let i = start;
+  const isIdentStart = (ch: string | undefined): boolean =>
+    ch !== undefined && /[A-Za-z_$]/.test(ch);
+  const isIdentPart = (ch: string | undefined): boolean =>
+    ch !== undefined && /[A-Za-z0-9_$]/.test(ch);
+  const skipString = (q: string): void => {
+    i++;
+    while (i < end) {
+      if (src[i] === "\\") {
+        i += 2;
+        continue;
+      }
+      if (src[i] === q) {
+        i++;
+        return;
+      }
+      i++;
+    }
+  };
+  while (i < end) {
+    const ch = src[i]!;
+    if (ch === "/" && src[i + 1] === "/") {
+      while (i < end && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      i += 2;
+      while (i < end && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      skipString(ch);
+      continue;
+    }
+    if (ch === "{" || ch === "(" || ch === "[") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}" || ch === ")" || ch === "]") {
+      depth--;
+      i++;
+      continue;
+    }
+    if (depth === 0 && isIdentStart(ch)) {
+      const keyStart = i;
+      while (i < end && isIdentPart(src[i])) i++;
+      const key = src.slice(keyStart, i);
+      let j = i;
+      while (j < end && /\s/.test(src[j]!)) j++;
+      if (src[j] === ":" && key !== "true" && key !== "false" && key !== "null") {
+        out.push({ key, keyStart, keyEnd: i });
+      }
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+/**
+ * 契约族 quickfix：`contract-param-mismatch` 的侧车形参改名。
+ *
+ * 只在**无歧义**时下发：诊断只报一个契约形参名、formal 列表里恰好剩一个
+ * 未使用候选、目标形参表是内联 `{ … }` 且该键是顶层标识符。别名/引号键/
+ * 多候选一律不下发（不猜）。落盘前用合成侧车复检 `nudo:contract-param-mismatch`
+ * 已消失，否则降级 `[review]`。
+ */
+function materializeContractParamRename(input: MaterializeInput): QuickfixPlan | undefined {
+  const { fn, sidecarText, sidecarPath, actual, expected, code } = input;
+  if (!fn || sidecarText === undefined || !actual || !expected) return undefined;
+  const unknowns = actual
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (unknowns.length !== 1) return undefined;
+  const from = unknowns[0]!;
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(from)) return undefined;
+  if (expected.trim().startsWith("(")) return undefined;
+  const formalNames = expected
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(s));
+  if (formalNames.length === 0) return undefined;
+
+  const decl = matchSidecarFnDecl(sidecarText, fn);
+  if (!decl) return undefined;
+  const args = scanCallArgs(sidecarText, decl.openParen);
+  if (!args) return undefined;
+  const firstArgEnd = args.commas.length > 0 ? args.commas[0]! : args.end;
+  let objStart = decl.openParen + 1;
+  while (objStart < firstArgEnd && /\s/.test(sidecarText[objStart]!)) objStart++;
+  let objEnd = firstArgEnd;
+  while (objEnd > objStart && /\s/.test(sidecarText[objEnd - 1]!)) objEnd--;
+  if (sidecarText[objStart] !== "{" || sidecarText[objEnd - 1] !== "}") return undefined;
+
+  const keys = topLevelObjectKeys(sidecarText, objStart + 1, objEnd - 1);
+  const used = new Set(keys.map((k) => k.key));
+  const hit = keys.find((k) => k.key === from);
+  if (!hit) return undefined;
+  const candidates = formalNames.filter((n) => n !== from && !used.has(n));
+  if (candidates.length !== 1) return undefined;
+  const to = candidates[0]!;
+
+  const next = sidecarText.slice(0, hit.keyStart) + to + sidecarText.slice(hit.keyEnd);
+  const cleared = sidecarClearsDiags(
+    {
+      file: input.file,
+      source: input.source,
+      sidecarPath,
+      sidecarText: next,
+      fn,
+      ...(input.loadModule ? { loadModule: input.loadModule } : {}),
+    },
+    [code],
+  );
+  return {
+    titleKind: cleared ? "fix" : "review",
+    title: cleared
+      ? `${titlePrefix("fix")} Rename sidecar parameter '${from}' to '${to}' in ${fn}`
+      : `${titlePrefix("review")} Rename sidecar parameter '${from}' to '${to}' in ${fn} — re-check after applying`,
+    edits: [],
+    sidecar: { path: sidecarPath, newText: next },
+    openPath: sidecarPath,
+  };
+}
 
 /**
  * 相对说明符解析的共享基底（service quickfix 面 ↔ lsp 侧车面共用；
@@ -1000,6 +1145,28 @@ export function materializeAction(input: MaterializeInput): QuickfixPlan | undef
       title: `${titlePrefix("adjust")} Add @nudo:budget ${dims} on ${fn}`,
       edits: r.edits,
     };
+  }
+
+  // —— 契约族（P3）：可安全物化的 quickfix ——
+  // contract-lint 的 `format`：规范化 @generated 段元数据行（只动元数据，
+  // 不碰手写契约文本，与 `nudo contract --format` 同一纯变换）。
+  if (code === DIAG.contractLint && action.kind === "format" && sidecarText !== undefined) {
+    const next = formatGeneratedMetadataText(sidecarText);
+    if (next === sidecarText) return undefined;
+    const base = sidecarPath.split(/[\\/]/).pop() ?? sidecarPath;
+    return {
+      titleKind: "fix",
+      title: `${titlePrefix("fix")} Canonicalize generated-section metadata in ${base}`,
+      edits: [],
+      sidecar: { path: sidecarPath, newText: next },
+      openPath: sidecarPath,
+    };
+  }
+
+  // contract-param-mismatch 的 `relax`：侧车形参键改名到唯一未用 formal。
+  if (code === DIAG.contractParamMismatch && action.kind === "relax") {
+    const plan = materializeContractParamRename(input);
+    if (plan) return plan;
   }
 
   // —— unknown-inference / opaque-result：scaffold draft ——

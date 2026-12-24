@@ -21,7 +21,14 @@ import {
 import type { DirectiveDiag } from "@nudojs/parser";
 import { paintOne } from "../ui.ts";
 import { projectConfigShapeIssue } from "../config-shape.ts";
-import { budgetAttributionSegs, DIAG, type AbsBudgetStats } from "@nudojs/core/internal";
+import {
+  budgetAttributionSegs,
+  beginDepFingerprintEpoch,
+  DIAG,
+  endDepFingerprintEpoch,
+  type AbsBudgetStats,
+} from "@nudojs/core/internal";
+import { prepareHealthCache, storeHealthCache } from "./health-cache.ts";
 import {
   applyCapabilitiesOption,
   collectExternalRecords,
@@ -40,7 +47,7 @@ import {
 // health — 体检
 // ---------------------------------------------------------------------------
 
-type HealthReport = {
+export type HealthReport = {
   file: string;
   functions: number;
   entryOnly: number;
@@ -230,6 +237,24 @@ async function healthFile(filePath: string, records?: CallRecord[]): Promise<Hea
     report.error = (err as Error).message;
     return report;
   }
+  const cache = await prepareHealthCache(filePath, source, {
+    hasRecords: records !== undefined,
+  });
+  if (cache.cached) {
+    const cachedReport: HealthReport = {
+      ...cache.cached.report,
+      file: displayPathOf(filePath),
+    };
+    // 配置形状是实时项目事实（不随文件输入键变化）：命中时按当前
+    // package.json 重算，陈旧 shape 必须清除而不是带出缓存。
+    const liveShape = projectConfigShapeIssue(dirname(filePath));
+    if (liveShape) {
+      cachedReport.configShape = { pkgPath: liveShape.pkgPath, message: liveShape.message };
+    } else {
+      delete cachedReport.configShape;
+    }
+    return cachedReport;
+  }
   // 683：已固化的生成见证条数（判定「有无待验证的冻结见证」）
   report.frozenWitnesses = sourceWitnesses(source).length;
   try {
@@ -355,6 +380,7 @@ async function healthFile(filePath: string, records?: CallRecord[]): Promise<Hea
   if (shape) {
     report.configShape = { pkgPath: shape.pkgPath, message: shape.message };
   }
+  storeHealthCache(cache, report);
   return report;
 }
 
@@ -792,8 +818,13 @@ async function runHealth(
     process.exitCode = 1;
     return;
   }
-  for (const filePath of files) {
-    reports.push(await healthFile(filePath, externalRecords));
+  beginDepFingerprintEpoch();
+  try {
+    for (const filePath of files) {
+      reports.push(await healthFile(filePath, externalRecords));
+    }
+  } finally {
+    endDepFingerprintEpoch();
   }
   // 683：--from 给了却**一条调用记录都没有** ⇒ 「无法判定漂移」，**不是**「无漂移」。
   // 旧口径把「零记录」当成「没有 --from」（records 为 undefined ⇒ 整段漂移检测

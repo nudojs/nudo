@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "corpus": [
+    "commander",
+    "escape-string-regexp",
+    "is-plain-obj",
+    "debug",
+    "yocto-queue",
+    "p-limit",
+    "kleur",
+    "eventemitter3",
+    "ms",
+    "lodash"
+  ],
+  "filesScanned": 61,
+  "filesWithUnsupported": 2,
+  "checkErrors": 0,
+  "warnings": 3,
+  "total": {
+    "local": 9,
+    "fallback": 0,
+    "total": 9
+  },
+  "reasons": {
+    "fork-dynamic-callee": {
+      "local": 9,
+      "fallback": 0,
+      "total": 9,
+      "files": 2
+    }
+  },
+  "files": [
+    {
+      "pkg": "debug",
+      "path": "src/common.js",
+      "warnings": 2,
+      "warningFns": [
+        "createDebug",
+        "debug"
+      ],
+      "issues": 2,
+      "total": {
+        "local": 6,
+        "fallback": 0,
+        "total": 6
+      },
+      "reasons": {
+        "fork-dynamic-callee": {
+          "local": 6,
+          "fallback": 0,
+          "total": 6
+        }
+      }
+    },
+    {
+      "pkg": "p-limit",
+      "path": "index.js",
+      "warnings": 1,
+      "warningFns": [
+        "value"
+      ],
+      "issues": 1,
+      "total": {
+        "local": 3,
+        "fallback": 0,
+        "total": 3
+      },
+      "reasons": {
+        "fork-dynamic-callee": {
+          "local": 3,
+          "fallback": 0,
+          "total": 3
+        }
+      }
+    }
+  ]
+}

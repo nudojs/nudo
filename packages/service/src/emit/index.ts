@@ -3,8 +3,9 @@
  *
  * Contract face, TypeScript `.d.ts` projection, and debug case reports. These
  * are one-way renderings of Abs (plus the `nudo contract` / `nudo export` /
- * `nudo test` product surfaces); nothing here reads a projection back into Abs.
+ * `/ nudo test` product surfaces); nothing here reads a projection back into Abs.
  */
+import "../babel/register.ts";
 
 // ─── Contract（侧车 / draft / emit / derive） ──────────────
 export {
@@ -13,6 +14,28 @@ export {
   type ContractSurfaceEntry,
   type ContractSurfaceOpts,
 } from "./contract-surface.ts";
+
+export {
+  contractCoverage,
+  type ContractCoverageEntry,
+  type ContractCoverageReport,
+  type ContractCoverageSource,
+} from "./contract-coverage.ts";
+
+export {
+  lintContractFile,
+  type ContractLintDiagnostic,
+  type ContractLintOpts,
+  type ContractLintResult,
+  type ContractLintRule,
+  type ContractLintSummary,
+} from "./contract-lint.ts";
+
+export {
+  formatContractFile,
+  type ContractFormatOpts,
+  type ContractFormatResult,
+} from "./contract-format.ts";
 
 export {
   emitContract,
@@ -54,6 +77,12 @@ export {
   typeExprToDirective,
   type TypeBinding,
 } from "../what-if.ts";
+
+export {
+  projectPackageContractDts,
+  type PackageContractDtsDiagnostic,
+  type PackageContractDtsResult,
+} from "./contract-dts.ts";
 
 // ─── DTS（外延投影，单向） ───────────────────────────────────────────
 export { dtsModuleSurface } from "./dts-surface-module.ts";
@@ -106,6 +135,7 @@ export {
   isWidenableLiteralAbs,
   lookupContractSlot,
   normalizeProjectionAbs,
+  normalizeProjectionTupleHoles,
   observedReturnFace,
   optionalContractParamRenderAbs,
   optionalSlotPrototypeCollision,
@@ -152,12 +182,14 @@ export {
 // ─── Case（debug 见证 / CaseJson / case 注入，非接口产品） ───────────
 export {
   serializeCaseJson,
+  serializeCaseJsonMulti,
   finalizeCaseJson,
   caseJsonFailureEnvelope,
   type CaseJson,
   type CaseJsonCase,
   type CaseJsonFunction,
   type CaseJsonEnvelope,
+  type CaseJsonMulti,
   type CaseJsonPathError,
 } from "./case-json.ts";
 
