@@ -84,6 +84,19 @@ const NO_RELEASE: AnalysisMemoryRelease = { kind: "none" };
  * （只有疑似超预算时才调用：一次停顿换一个可信的活跃堆读数）。
  */
 let forcedGc: (() => void) | undefined;
+const originalMemoryUsage = process.memoryUsage;
+
+/** `process.memoryUsage().heapUsed` equivalent without building the full object. */
+function currentHeapUsedBytes(): number {
+  // Tests/hosts may replace process.memoryUsage to control heap readings; keep
+  // honoring that hook exactly. Otherwise v8.getHeapStatistics().used_heap_size
+  // is the same heap metric at a fraction of the cost.
+  if (process.memoryUsage !== originalMemoryUsage) {
+    return process.memoryUsage().heapUsed;
+  }
+  return getHeapStatistics().used_heap_size;
+}
+
 function forceMajorGc(): void {
   forcedGc ??= (() => {
     try {
@@ -165,14 +178,14 @@ export function releaseAnalysisCachesUnderMemoryPressure(): AnalysisMemoryReleas
     boundariesSinceRelease++;
     return NO_RELEASE;
   }
-  if (process.memoryUsage().heapUsed < budgetBytes) {
+  if (currentHeapUsedBytes() < budgetBytes) {
     pressuredWindows = 0;
     return NO_RELEASE;
   }
   // 堆占用含未回收垃圾（重文件分析后可达活跃堆的两倍）：先强制一次全量 GC，
   // 按真实活跃堆判——否则重文件区几乎每个边界都「超预算」，白白释放乃至全清。
   forceMajorGc();
-  const liveBytes = process.memoryUsage().heapUsed;
+  const liveBytes = currentHeapUsedBytes();
   if (liveBytes < budgetBytes) {
     pressuredWindows = 0;
     return NO_RELEASE;
@@ -188,7 +201,7 @@ export function releaseAnalysisCachesUnderMemoryPressure(): AnalysisMemoryReleas
     resetParseSourceCache();
     clearAnalysisSessionCachesKeepingModules();
     forceMajorGc();
-    const afterNonModule = process.memoryUsage().heapUsed;
+    const afterNonModule = currentHeapUsedBytes();
     if (afterNonModule < budgetBytes) {
       release = {
         kind: "cold",

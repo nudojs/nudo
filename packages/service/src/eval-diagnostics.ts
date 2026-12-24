@@ -241,76 +241,80 @@ const HOST_INTRINSIC_GLOBALS = ["undefined", "NaN", "Infinity"] as const;
  * unknown-global 双报）完全保留。
  */
 
-let modeledGlobalsCache: Set<string> | undefined;
+const modeledGlobalNameCache = new Map<string, boolean>();
 
-/** core 精确建模的全局集合（懒算 + 缓存）。 */
-function coreModeledGlobals(): ReadonlySet<string> {
-  if (modeledGlobalsCache) return modeledGlobalsCache;
-  const out = new Set<string>([
-    ...NON_MODELED_BUT_ALWAYS_PRESENT,
-    ...HOST_INTRINSIC_GLOBALS,
-  ]);
-  for (const name of Object.getOwnPropertyNames(globalThis)) {
+/**
+ * 单个全局名是否被 core 精确建模（懒判定 + 按名缓存）。
+ *
+ * 原实现模块加载时遍历 `Object.getOwnPropertyNames(globalThis)`；枚举/读取
+ * 宿主全局会在冷启动提前触发 Node 内建模块懒加载（如 `MIMEParams` 拉入
+ * tty/webstreams 等 ESM 编译）。按实际出现的自由标识符惰性判定，等价语义：
+ * 仍是「宿主确有该数据属性 + core 派发表建模」。
+ */
+function isModeledGlobalName(name: string): boolean {
+  const cached = modeledGlobalNameCache.get(name);
+  if (cached !== undefined) return cached;
+  let modeled = false;
+  if (
+    (NON_MODELED_BUT_ALWAYS_PRESENT as readonly string[]).includes(name) ||
+    (HOST_INTRINSIC_GLOBALS as readonly string[]).includes(name)
+  ) {
+    modeled = true;
+  } else {
     // 访问器（accessor）全局**跳过**：读它的 getter 可能有副作用 —— node 22+
     // 的 `localStorage` / `sessionStorage` getter 会往 stderr 打一条
     // ExperimentalWarning ⇒ 污染 CLI 的 stderr（`nudo check` 的 miss/hit
     // 字节一致性钉会红）。core 已建模的全局（NAMESPACE_GLOBALS / 内建构造器
     // 身份表）**全是数据属性**，跳过访问器不丢覆盖。
     const desc = Object.getOwnPropertyDescriptor(globalThis, name);
-    if (desc && !("value" in desc)) continue;
-    let host: unknown;
-    try {
-      host = (globalThis as Record<string, unknown>)[name];
-    } catch {
-      continue; // 宿主 getter 抛（极少）⇒ 判不出，按未覆盖
-    }
-    // 1) 命名空间身份路由表（NAMESPACE_GLOBALS）
-    try {
-      if (namespaceNameOf(host) === name) {
-        out.add(name);
-        continue;
+    if (desc && "value" in desc) {
+      let host: unknown;
+      let readable = true;
+      try {
+        host = (globalThis as Record<string, unknown>)[name];
+      } catch {
+        readable = false; // 宿主 getter 抛（极少）⇒ 判不出，按未覆盖
       }
-    } catch {
-      /* 判不出 ⇒ 落下面几路 */
-    }
-    // 2) 内建构造器身份表（hostBuiltinCtorName）
-    try {
-      if (hostBuiltinCtorName(host) === name) {
-        out.add(name);
-        continue;
+      if (readable) {
+        // 1) 命名空间身份路由表（NAMESPACE_GLOBALS）
+        try {
+          if (namespaceNameOf(host) === name) modeled = true;
+        } catch {
+          /* 判不出 ⇒ 落下面几路 */
+        }
+        // 2) 内建构造器身份表（hostBuiltinCtorName）
+        if (!modeled) {
+          try {
+            if (hostBuiltinCtorName(host) === name) modeled = true;
+          } catch {
+            /* 同上 */
+          }
+        }
+        // 3) 构造面派发（evalBuiltinNew）——抛 = 域错误建模（原生恒抛）
+        if (!modeled) {
+          try {
+            if (evalBuiltinNew(name, []) !== undefined) modeled = true;
+          } catch {
+            modeled = true;
+          }
+        }
+        // 4) 全局函数面派发（evalGlobalFn）——unknown 兜底不算精确建模
+        if (!modeled) {
+          try {
+            const r = evalGlobalFn(name, []);
+            if (r !== undefined && r.shape.k !== "unknown") modeled = true;
+          } catch {
+            modeled = true;
+          }
+        }
+        // 5) Error 家族
+        if (!modeled && isErrorCtorName(name)) modeled = true;
       }
-    } catch {
-      /* 同上 */
     }
-    // 3) 构造面派发（evalBuiltinNew）——抛 = 域错误建模（原生恒抛）
-    try {
-      if (evalBuiltinNew(name, []) !== undefined) {
-        out.add(name);
-        continue;
-      }
-    } catch {
-      out.add(name);
-      continue;
-    }
-    // 4) 全局函数面派发（evalGlobalFn）——unknown 兜底不算精确建模
-    try {
-      const r = evalGlobalFn(name, []);
-      if (r !== undefined && r.shape.k !== "unknown") {
-        out.add(name);
-        continue;
-      }
-    } catch {
-      out.add(name);
-      continue;
-    }
-    // 5) Error 家族
-    if (isErrorCtorName(name)) out.add(name);
   }
-  modeledGlobalsCache = out;
-  return out;
+  modeledGlobalNameCache.set(name, modeled);
+  return modeled;
 }
-
-const KNOWN_GLOBALS: ReadonlySet<string> = coreModeledGlobals();
 
 /** require spec 可常量折叠成字符串（transpile 已接管，不报 builtin-unknown） */
 function isStaticStringExpr(node: unknown): boolean {
@@ -334,9 +338,10 @@ function isFreeUnknown(
 ): boolean {
   return (
     !declared.has(name) &&
+    !seen.has(name) &&
     !known.has(name) &&
     !name.startsWith("$") &&
-    !seen.has(name)
+    !isModeledGlobalName(name)
   );
 }
 
@@ -479,10 +484,7 @@ export function collectEvalDiagnostics(
   walkUnreachable(root as Node, unreachable);
 
   const declared = collectDeclared(file);
-  const known = new Set(KNOWN_GLOBALS);
-  if (extraKnown) {
-    for (const n of extraKnown) known.add(n);
-  }
+  const known = new Set<string>(extraKnown ?? []);
   const allBuiltinUnknown: EvalBuiltinUnknown[] = [];
   const specs: Array<{ spec: string; range: EvalLoc }> = [];
   walkBuiltinUnknown(

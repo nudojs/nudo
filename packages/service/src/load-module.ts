@@ -12,7 +12,7 @@
  */
 
 import { statSync, readFileSync, existsSync, readdirSync } from "node:fs";
-import { dirname, resolve, join, extname, basename } from "node:path";
+import { dirname, resolve, join, sep } from "node:path";
 import {
   BoundedLruMap,
   nodeNextSpecRewrites,
@@ -22,6 +22,7 @@ import {
   hasDepFingerprintEpoch,
 } from "@nudojs/core/internal";
 import { getProjectToolchainState } from "./toolchain/config.ts";
+import { fromDirOf, resolvePathAbs } from "./path-fast.ts";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { packageContractResolver } from "./package-contract.ts";
 
@@ -93,12 +94,35 @@ function packageScopeType(startDir: string): "module" | "commonjs" {
  * 局限：形态是**文件级**近似——CJS 文件里的动态 import() / ESM 文件里的
  * createRequire().require() 会被判反（说明符级的形态需由调用方按 AST 传入）。
  */
-function resolveTableOf(fromFile: string): ResolveTable {
-  const ext = extname(fromFile).toLowerCase();
+function resolveCandidatePath(fromDir: string, spec: string): string {
+  // Hot probe path: clean absolute POSIX dir + single-segment `./name`.
+  if (
+    sep === "/" &&
+    fromDir.charCodeAt(0) === 47 &&
+    !fromDir.includes("//") &&
+    !fromDir.includes("/./") &&
+    !fromDir.includes("/../") &&
+    (fromDir.length === 1 || !fromDir.endsWith("/")) &&
+    spec.startsWith("./") &&
+    spec.length > 2 &&
+    !spec.includes("\\") &&
+    spec.indexOf("/", 2) === -1
+  ) {
+    const name = spec.slice(2);
+    if (name !== "." && name !== "..") {
+      return fromDir === "/" ? `/${name}` : `${fromDir}/${name}`;
+    }
+  }
+  return resolve(fromDir, spec);
+}
+
+function resolveTableOf(fromFile: string, fromDir = fromDirOf(fromFile)): ResolveTable {
+  const dot = fromFile.lastIndexOf(".");
+  const ext = dot >= 0 ? fromFile.slice(dot).toLowerCase() : "";
   if (ext === ".mjs" || ext === ".mts") return "esm";
   if (ext === ".cjs" || ext === ".cts") return "cjs";
   if (ext === ".ts" || ext === ".tsx") return "merged";
-  return packageScopeType(dirname(resolve(fromFile))) === "module" ? "esm" : "cjs";
+  return packageScopeType(fromDir) === "module" ? "esm" : "cjs";
 }
 
 /**
@@ -126,10 +150,19 @@ export function moduleResolveCandidates(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): string[] {
-  const p = resolve(dirname(resolve(fromFile)), spec);
+  return moduleResolveCandidatesFrom(spec, fromFile, fromDirOf(fromFile), mode);
+}
+
+function moduleResolveCandidatesFrom(
+  spec: string,
+  fromFile: string,
+  fromDir: string,
+  mode?: ModuleLoadMode,
+): string[] {
+  const p = resolveCandidatePath(fromDir, spec);
   // NodeNext：`.js`/`.mjs`/`.cjs` 说明符先改写成 TS 源后缀再探测。
   const rewrites = nodeNextSpecRewrites(spec, fromFile).map((s) =>
-    resolve(dirname(resolve(fromFile)), s),
+    resolveCandidatePath(fromDir, s),
   );
   // `.d.ts` 只声明不可执行：TS 引用方写 `./index.js` 且同目录既有 `index.js`
   // 又有 `index.d.ts` 时，运行时模块必须命中可执行 JS；否则把声明文件当源码
@@ -141,7 +174,11 @@ export function moduleResolveCandidates(
   for (const r of rewrites) {
     (r.endsWith(".d.ts") ? dtsRewrites : executableRewrites).push(r);
   }
-  const table: ResolveTable = mode ? (mode === "import" ? "esm" : "cjs") : resolveTableOf(fromFile);
+  const table: ResolveTable = mode
+    ? mode === "import"
+      ? "esm"
+      : "cjs"
+    : resolveTableOf(fromFile, fromDir);
   if (table === "esm") {
     // ESM_RESOLVE：不猜扩展名、不做目录 import（Node 的 ESM 解析器口径）
     return [...executableRewrites, p, ...dtsRewrites, ...ESM_RESOLVE_EXTS.map((e) => `${p}${e}`)];
@@ -179,17 +216,18 @@ export function resolveModuleFileWithStat(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): { path: string; mtimeMs: number; size: number } | undefined {
-  const fromDir = dirname(resolve(fromFile));
+  const fromDir = fromDirOf(fromFile);
   return memoizeDepFingerprintEpoch(
     `module-file-stat:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
-    () => resolveModuleFileWithStatUncached(spec, fromFile, mode),
+    () => resolveModuleFileWithStatUncached(spec, fromFile, mode, fromDir),
   );
 }
 
 function resolveModuleFileWithStatUncached(
   spec: string,
   fromFile: string,
-  mode?: ModuleLoadMode,
+  mode: ModuleLoadMode | undefined,
+  fromDir: string,
 ): { path: string; mtimeMs: number; size: number } | undefined {
   const epochActive = hasDepFingerprintEpoch();
   const dirEntriesOf = (dir: string): ReadonlySet<string> | undefined => {
@@ -210,18 +248,32 @@ function resolveModuleFileWithStatUncached(
     );
     return cached.ok ? cached.entries : undefined;
   };
-  for (const cand of moduleResolveCandidates(spec, fromFile, mode)) {
+  const dirEntryCache = new Map<string, ReadonlySet<string> | undefined>();
+  const entriesOf = (dir: string): ReadonlySet<string> | undefined => {
+    if (!dirEntryCache.has(dir)) dirEntryCache.set(dir, dirEntriesOf(dir));
+    return dirEntryCache.get(dir);
+  };
+  const statCandidate = (
+    cand: string,
+  ): { path: string; mtimeMs: number; size: number } | undefined => {
     // Candidate extensions / TS rewrites commonly miss; during a read-only
     // batch epoch a directory listing turns repeated ENOENT stat probes into
     // one lookup while preserving real fs error semantics (listing failure
     // falls back to the stat path). Lowercase comparison keeps case-insensitive
     // filesystems on the stat path when any case-insensitive match exists.
-    const entries = dirEntriesOf(dirname(cand));
+    const sepIdx = cand.lastIndexOf(sep);
+    let dir = sepIdx >= 0 ? cand.slice(0, sepIdx) : ".";
+    const name = sepIdx >= 0 ? cand.slice(sepIdx + 1) : cand;
+    if (dir.length === 0) dir = sep;
+    else if (sep === "\\" && dir.length === 2 && dir.charCodeAt(1) === 58) {
+      dir = `${dir}\\`;
+    }
+    const entries = entriesOf(dir);
     if (
       entries !== undefined &&
-      !entries.has(basename(cand).normalize("NFC").toLowerCase())
+      !entries.has(name.normalize("NFC").toLowerCase())
     ) {
-      continue;
+      return undefined;
     }
     let st: ReturnType<typeof statSync> | undefined;
     try {
@@ -229,9 +281,31 @@ function resolveModuleFileWithStatUncached(
     } catch (e) {
       throw new ModuleReadError(cand, e);
     }
-    if (st !== undefined && !st.isDirectory()) {
-      return { path: cand, mtimeMs: st.mtimeMs, size: st.size };
-    }
+    return st !== undefined && !st.isDirectory()
+      ? { path: cand, mtimeMs: st.mtimeMs, size: st.size }
+      : undefined;
+  };
+  // Exact specifier path is the first candidate for non-TS importers; resolving
+  // it directly avoids constructing the full extension/index candidate table
+  // for common existing relative imports and sidecars.
+  const exactChecked = nodeNextSpecRewrites(spec, fromFile).length === 0;
+  const exactPath = exactChecked ? resolveCandidatePath(fromDir, spec) : undefined;
+  if (exactPath !== undefined) {
+    const exact = statCandidate(exactPath);
+    if (exact !== undefined) return exact;
+    // ESM_RESOLVE has no extension/index probing: with no NodeNext rewrites the
+    // exact path is the entire candidate list.
+    const table: ResolveTable = mode
+      ? mode === "import"
+        ? "esm"
+        : "cjs"
+      : resolveTableOf(fromFile, fromDir);
+    if (table === "esm") return undefined;
+  }
+  for (const cand of moduleResolveCandidatesFrom(spec, fromFile, fromDir, mode)) {
+    if (cand === exactPath) continue;
+    const resolved = statCandidate(cand);
+    if (resolved !== undefined) return resolved;
   }
   return undefined;
 }
@@ -293,7 +367,7 @@ export function defaultLoadModule(
   mode?: ModuleLoadMode,
 ): string | undefined {
   if (!spec.startsWith(".") && !spec.startsWith("/")) return undefined;
-  const fromDir = dirname(resolve(fromFile));
+  const fromDir = fromDirOf(fromFile);
   return memoizeDepFingerprintEpoch(
     `module-content:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
     () => defaultLoadModuleUncached(spec, fromFile, mode),
@@ -329,7 +403,7 @@ export function peekDefaultLoadModuleContent(
   mode?: ModuleLoadMode,
 ): { hit: true; value: string | undefined } | { hit: false } {
   if (!spec.startsWith(".") && !spec.startsWith("/")) return { hit: false };
-  const fromDir = dirname(resolve(fromFile));
+  const fromDir = fromDirOf(fromFile);
   const hit = peekDepFingerprintEpoch<string | undefined>(
     `module-content:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
   );
@@ -344,7 +418,7 @@ function resolveBareModulePath(
 ): string | undefined {
   if (!spec || spec.startsWith("node:") || spec.startsWith("#")) return undefined;
   try {
-    return resolveNpmJsEntryDetailed(spec, dirname(resolve(fromFile)), mode).path ?? undefined;
+    return resolveNpmJsEntryDetailed(spec, fromDirOf(fromFile), mode).path ?? undefined;
   } catch {
     return undefined;
   }
@@ -356,7 +430,7 @@ export function resolveDefaultLoadModulePath(
   fromFile: string,
   mode?: ModuleLoadMode,
 ): string | undefined {
-  const fromDir = dirname(resolve(fromFile));
+  const fromDir = fromDirOf(fromFile);
   return memoizeDepFingerprintEpoch(
     `module-path:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
     () => {
@@ -392,7 +466,7 @@ function loadExternalModuleWithMode(
   }
   const cand = resolveDefaultLoadModulePath(spec, fromFile, mode);
   if (!cand) return undefined;
-  const resolvedCand = resolve(cand);
+  const resolvedCand = resolvePathAbs(cand);
   return memoizeDepFingerprintEpoch(`module-external:${resolvedCand}`, () => {
     try {
       return readFileSync(cand, "utf-8");

@@ -11,8 +11,8 @@
  * - watch 扫描额外应用用户 include / exclude；CLI 目录目标忽略它们
  *   （「点名路径即意图」）。
  */
-import { existsSync, readdirSync, statSync, type Dirent } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, statSync, type Dirent } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DIAG } from "@nudojs/core/internal";
 import { analysisConfig, findProjectConfig } from "./evaluator/config.ts";
 import { shouldAnalyzeFile } from "./analysis-scope.ts";
@@ -269,11 +269,31 @@ export function collectTargets(
   const targets: string[] = [];
   const errors: PathError[] = [];
   const seen = new Set<string>();
+  // A directory listing yields hundreds of sibling files; resolve each
+  // directory's realpath once instead of running realpathSync per child.
+  // Symlinks keep the exact normalizeRealPath fallback.
+  const dirRealCache = new Map<string, string>();
+  const identityOf = (file: string): string => {
+    const dir = dirname(file);
+    let realDir = dirRealCache.get(dir);
+    if (realDir === undefined) {
+      realDir = normalizeRealPath(dir);
+      dirRealCache.set(dir, realDir);
+    }
+    try {
+      if (!lstatSync(file).isSymbolicLink()) {
+        return join(realDir, basename(file));
+      }
+    } catch {
+      /* missing/unreadable entry: use normalizeRealPath fallback below */
+    }
+    return normalizeRealPath(file);
+  };
   for (const p of paths) {
     const r = resolveTargetsCollect(p);
     for (const t of r.targets) {
       // realpath 归一：`src` 与 `./src/lib.js` 与符号链接写法都指向同一模块
-      const key = normalizeRealPath(t);
+      const key = identityOf(t);
       if (seen.has(key)) continue;
       seen.add(key);
       targets.push(t);

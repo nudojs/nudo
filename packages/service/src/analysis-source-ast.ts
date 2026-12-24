@@ -11,7 +11,7 @@
  * - 无 Babel 配置的项目：`prepareSharedSourceAst` 直接返回 undefined，不 parse
  *   raw、不 clone，保持既有路径与成本。
  *
- * 作用域按分析同步执行生命周期（AsyncLocalStorage；嵌套复用外层）。登记项按
+ * 作用域按分析同步执行生命周期（同步栈；嵌套复用外层）。登记项按
  * 规范化文件路径索引并核验源码文本，绝不把不同源码的 raw AST 串给编译器。
  *
  * 同一作用域还保存源工具链（Babel / SWC / esbuild）转换后的 AST/依赖
@@ -19,7 +19,6 @@
  * 直接消费同一棵转换后树，避免二次 parse/transform；作用域结束即释放，
  * 不做跨分析强引用。
  */
-import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve } from "node:path";
 import { parseSource } from "@nudojs/core";
 import { getSourceCompiler, type DependencySpecEntry } from "@nudojs/core/internal";
@@ -49,12 +48,21 @@ type SharedSourceAstScope = {
   prepared: Map<string, SharedPreparedEntry>;
 };
 
-const scopeStorage = new AsyncLocalStorage<SharedSourceAstScope>();
+let activeSourceAstScope: SharedSourceAstScope | undefined;
 
-/** 进入一次共享 raw AST / prepared 转换作用域（幂等：嵌套复用外层，保证依赖与根共享同一张表）。 */
+function currentSourceAstScope(): SharedSourceAstScope | undefined {
+  return activeSourceAstScope;
+}
+
+/** 进入一次共享 raw AST / prepared 转换作用域（同步幂等：嵌套复用外层）。 */
 export function runWithSharedSourceAstScope<R>(body: () => R): R {
-  if (scopeStorage.getStore() !== undefined) return body();
-  return scopeStorage.run({ rawAst: new Map(), prepared: new Map() }, body);
+  if (activeSourceAstScope !== undefined) return body();
+  activeSourceAstScope = { rawAst: new Map(), prepared: new Map() };
+  try {
+    return body();
+  } finally {
+    activeSourceAstScope = undefined;
+  }
 }
 
 function hasSourceTransformToolchain(filePath: string): boolean {
@@ -84,7 +92,7 @@ export function prepareSharedSourceAst(
   } catch {
     return undefined;
   }
-  const store = scopeStorage.getStore();
+  const store = currentSourceAstScope();
   if (store !== undefined) {
     store.rawAst.set(resolve(filePath), { source, ast });
   }
@@ -100,7 +108,7 @@ export function sharedSourceAstFor(
   filePath: string | undefined,
 ): File | undefined {
   if (!filePath) return undefined;
-  const entry = scopeStorage.getStore()?.rawAst.get(resolve(filePath));
+  const entry = currentSourceAstScope()?.rawAst.get(resolve(filePath));
   return entry !== undefined && entry.source === source ? entry.ast : undefined;
 }
 
@@ -114,7 +122,7 @@ export function recordPreparedTransform(
   transform: PreparedSourceTransform,
 ): void {
   if (!filePath) return;
-  const store = scopeStorage.getStore();
+  const store = currentSourceAstScope();
   if (store === undefined) return;
   store.prepared.set(resolve(filePath), { source, transform });
 }
@@ -126,7 +134,7 @@ export function preparedTransformFor(
   configFingerprint: string,
 ): PreparedSourceTransform | undefined {
   if (!filePath) return undefined;
-  const entry = scopeStorage.getStore()?.prepared.get(resolve(filePath));
+  const entry = currentSourceAstScope()?.prepared.get(resolve(filePath));
   if (
     entry === undefined ||
     entry.source !== source ||
@@ -148,7 +156,7 @@ export function withPreparedTransform<R>(
   body: () => R,
 ): R {
   if (filePath === undefined || transform === undefined) return body();
-  const store = scopeStorage.getStore();
+  const store = currentSourceAstScope();
   if (store === undefined) return body();
   const key = resolve(filePath);
   const previous = store.prepared.get(key);

@@ -27,6 +27,7 @@ import {
   resolveEffectiveContract,
   resolveEffectiveContractWithDiags,
   withContractSession,
+  withContractSessionSync,
 } from "@nudojs/core/internal";
 
 type ContractFpOptions = {
@@ -116,6 +117,11 @@ function computeFingerprints(
 /** Open a session or reuse the active one (standalone binary-identical fallback in core). */
 export function withServiceContractSession<R>(body: () => R): R {
   return withContractSession(body);
+}
+
+/** Synchronous analysis entry fast path (no AsyncLocalStorage frame). */
+export function withServiceContractSessionSync<R>(body: () => R): R {
+  return withContractSessionSync(body);
 }
 
 /** Session-aware effective contract read for service sites. */

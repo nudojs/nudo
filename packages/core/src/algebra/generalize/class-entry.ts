@@ -80,28 +80,47 @@ export function classEntryPolyFn(
   };
 }
 
-/** body 是否引用指定标识符（自递归检测；非计算 property key 不计数） */
-function bodyReferencesName(body: Node, name: string): boolean {
-  let found = false;
-  // skip 口径：跳 loc/tokens 与非计算 MemberExpression.property（`a.name`
-  // 的 name 不是对变量 name 的引用）；不跳 comments 系键、无 seen 去重
-  //（与 bodyReferenceCount 同口径，见 ast-walk.ts 的差异表）
+/** 函数体内对 `name` 的引用计数（按 body 对象缓存：同一入口的 generalize 与
+ *  L2 may-throw 会重复扫同一函数体）。 */
+const bodyNameRefCountCache = new WeakMap<object, Map<string, number>>();
+
+function bodyNameRefCount(body: Node, name: string): number {
+  let byName = bodyNameRefCountCache.get(body as object);
+  if (byName === undefined) {
+    byName = new Map();
+    bodyNameRefCountCache.set(body as object, byName);
+  }
+  const hit = byName.get(name);
+  if (hit !== undefined) return hit;
+  let count = 0;
   walkAstNodes(body, { skipLoc: true, skipNonComputedProperty: true }, (n) => {
     const o = n as { type?: string; name?: unknown };
     if (o.type === "Identifier" && o.name === name) {
-      found = true;
-      return true; // 早退整棵走查（原 found 短路）
+      count++;
     }
-    return;
   });
-  return found;
+  byName.set(name, count);
+  return count;
+}
+
+function bodyReferencesName(body: Node, name: string): boolean {
+  return bodyNameRefCount(body, name) > 0;
 }
 
 /** 函数体是否引用 `names` 中的任一标识符（非计算 property key 不计数）。
  *  识别面不依赖入口**名**：`export default (…) => fib(…)` / `export { run as go }`
  *  的入口名与声明名不同，按名字查图会漏掉分枝递归。 */
+const bodyAnyRefCache = new WeakMap<object, Map<ReadonlySet<string>, boolean>>();
+
 function bodyReferencesAnyIn(body: Node, names: ReadonlySet<string>): boolean {
   if (names.size === 0) return false;
+  let byNames = bodyAnyRefCache.get(body as object);
+  if (byNames === undefined) {
+    byNames = new Map();
+    bodyAnyRefCache.set(body as object, byNames);
+  }
+  const hit = byNames.get(names);
+  if (hit !== undefined) return hit;
   let found = false;
   walkAstNodes(body, { skipLoc: true, skipNonComputedProperty: true }, (n) => {
     const o = n as { type?: string; name?: unknown };
@@ -111,20 +130,14 @@ function bodyReferencesAnyIn(body: Node, names: ReadonlySet<string>): boolean {
     }
     return;
   });
+  byNames.set(names, found);
   return found;
 }
 
 /** 函数体内对 name 的**引用次数**（非计算 property key 不计数；与
  *  {@link bodyReferencesName} 同遍历口径）。用于识别**多自引用**递归。 */
 function bodyReferenceCount(body: Node, name: string): number {
-  let count = 0;
-  walkAstNodes(body, { skipLoc: true, skipNonComputedProperty: true }, (n) => {
-    const o = n as { type?: string; name?: unknown };
-    if (o.type === "Identifier" && o.name === name) {
-      count++;
-    }
-  });
-  return count;
+  return bodyNameRefCount(body, name);
 }
 
 /** 文件内「函数值绑定」图：每个名字 → 它绑定的函数节点。

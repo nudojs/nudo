@@ -6,7 +6,7 @@
  * compare in evaluator / analysis caches when the caller reuses the buffer).
  */
 export function stableAnalyzeKeySource(source: string): string {
-  // Scan back over trailing whitespace/newlines (usually a few chars).
+  // Fast path: ordinary last code line (ASCII-leading) needs no slicing or trim.
   let end = source.length;
   while (end > 0) {
     const ch = source.charCodeAt(end - 1);
@@ -16,7 +16,31 @@ export function stableAnalyzeKeySource(source: string): string {
     }
     break;
   }
-  const lineStart = source.lastIndexOf("\n", end - 1) + 1;
+  const lineStartFast = source.lastIndexOf("\n", end - 1) + 1;
+  let first = lineStartFast;
+  while (first < end) {
+    const ch = source.charCodeAt(first);
+    if (ch === 32 || ch === 9) {
+      first++;
+      continue;
+    }
+    break;
+  }
+  if (first < end) {
+    const c0 = source.charCodeAt(first);
+    const c1 = first + 1 < end ? source.charCodeAt(first + 1) : 0;
+    if (c0 > 32 && c0 < 127 && !(c0 === 47 && (c1 === 47 || c1 === 42))) {
+      const endsBlock =
+        end >= 2 && source.charCodeAt(end - 2) === 42 && source.charCodeAt(end - 1) === 47;
+      if (endsBlock) {
+        return stripTrailingBlockComments(source.slice(0, end)) + "\n";
+      }
+      if (end === source.length) return source;
+      if (end + 1 === source.length && source.charCodeAt(end) === 10) return source;
+      return source.slice(0, end) + "\n";
+    }
+  }
+  const lineStart = lineStartFast;
   const lastLine = source.slice(lineStart, end);
   const trimmedLast = lastLine.trim();
   // Last non-empty line is real code → normalize trailing whitespace only,

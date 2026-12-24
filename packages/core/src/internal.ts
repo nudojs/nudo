@@ -151,7 +151,8 @@ export {
   type ContractFileFingerprints, type ContractResolution,
   ContractSession, currentContractSession, registerContractFingerprints,
   resolveEffectiveContract, resolveEffectiveContractWithDiags,
-  runWithContractSession, withContractSession,
+  runWithContractSession, runWithContractSessionSync,
+  withContractSession, withContractSessionSync,
 } from "./algebra/contract/session.ts";
 
 export {

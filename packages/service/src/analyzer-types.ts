@@ -165,6 +165,8 @@ export type PreparedCheckAnalysis = {
   fileDirectives?: FileDirective[];
   seeds?: AbsMockSeeds;
   envNames?: readonly string[];
+  /** Host already ran the same project/file env preload (CLI check). */
+  envPreloaded?: boolean;
 };
 
 /** Root evaluation captured in diagnostics-only mode for checkSource reuse. */

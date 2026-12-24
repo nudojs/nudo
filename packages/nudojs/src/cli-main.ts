@@ -6,7 +6,7 @@
  * path still eagerly registers the full verb set to preserve Commander's exact
  * command list and error output.
  */
-import { Command } from "commander";
+import type { Command } from "commander";
 import { formatVersionOutput } from "./version.ts";
 
 type RegisterCommand = (program: Command) => void | Promise<void>;
@@ -57,7 +57,8 @@ function normalizedArgv(): string[] {
     : process.argv;
 }
 
-function createProgram(): Command {
+async function createProgram(): Promise<Command> {
+  const { Command } = await import("commander");
   return new Command()
     .name("nudo")
     .description("JavaScript types, computed — check / test / contract / export / health")
@@ -95,11 +96,12 @@ async function registerAllCommands(program: Command): Promise<void> {
 export async function runCli(): Promise<void> {
   const argv = normalizedArgv();
   const firstArg = argv[2];
+  const rest = argv.slice(3);
   if (
     firstArg === "check" &&
-    argv.slice(3).some((token) => token === "--help" || token === "-h")
+    rest.some((token) => token === "--help" || token === "-h")
   ) {
-    const program = createProgram();
+    const program = await createProgram();
     const { registerCheckCommandSpec } = await import("./commands/check-command-spec.ts");
     const { applyCheckHelpGroups } = await import("./check-help-groups.ts");
     registerCheckCommandSpec(program);
@@ -108,22 +110,38 @@ export async function runCli(): Promise<void> {
     return;
   }
   if (firstArg === "check") {
-    const rest = argv.slice(3);
-    const couldFast =
-      rest.length > 0 &&
-      rest.every(
-        (t) => t === "--json" || t === "--quiet" || (t.length > 0 && !t.startsWith("-")),
-      );
-    if (couldFast) {
+    const paths: string[] = [];
+    let json = false;
+    let quiet = false;
+    let simple = rest.length > 0;
+    for (const token of rest) {
+      if (token === "--json") json = true;
+      else if (token === "--quiet") quiet = true;
+      else if (token.length > 0 && !token.startsWith("-")) paths.push(token);
+      else {
+        simple = false;
+        break;
+      }
+    }
+    if (simple && paths.length > 0) {
       const { tryFastCachedCheck } = await import("./commands/check-fast.ts");
       if (tryFastCachedCheck(argv.slice(2))) return;
+      const { runCheckCommand } = await import("./commands/check-command.ts");
+      // 多文件批处理的内存预算须先于任何命令分析文件接线。
+      const { armCliMemoryBudget } = await import("./memory-budget.ts");
+      armCliMemoryBudget();
+      await runCheckCommand(paths, {
+        ...(json ? { json: true } : {}),
+        ...(quiet ? { quiet: true } : {}),
+      });
+      return;
     }
   }
   const knownCommand =
     firstArg !== undefined && Object.prototype.hasOwnProperty.call(COMMAND_LOADERS, firstArg)
       ? firstArg
       : undefined;
-  const program = createProgram();
+  const program = await createProgram();
   if (knownCommand !== undefined) {
     await registerSelectedCommand(program, knownCommand);
   } else {

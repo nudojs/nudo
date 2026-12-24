@@ -15,7 +15,6 @@ import { entryIsolationOf } from "@nudojs/core/internal";
 import { unsupportedRecordsOf, type UnsupportedSyntaxRecord } from "@nudojs/core/internal";
 import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname } from "node:path";
 import { pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
 import { evalAbsModuleGraph, type AbsGraphOptions, type AbsModuleLoadIssue } from "./abs-modules-graph.ts";
@@ -181,12 +180,17 @@ type EvalGraphScope = {
     composed: ComposedEvalModules;
   }>;
 };
-const evalGraphScope = new AsyncLocalStorage<EvalGraphScope>();
+let activeEvalGraphScope: EvalGraphScope | undefined;
 
-/** 进入一次分析的模块图作用域（analyzeFileUncached 包裹 UncachedInner；幂等）。 */
+/** 进入一次分析的模块图作用域（analyzeFileUncached 包裹 UncachedInner；同步幂等）。 */
 export function runWithEvalGraphScope<R>(body: () => R): R {
-  if (evalGraphScope.getStore() !== undefined) return body();
-  return evalGraphScope.run({ graphs: [] }, body);
+  if (activeEvalGraphScope !== undefined) return body();
+  activeEvalGraphScope = { graphs: [] };
+  try {
+    return body();
+  } finally {
+    activeEvalGraphScope = undefined;
+  }
 }
 
 /**
@@ -342,7 +346,7 @@ export function tryRunEval(
         // 解析序：显式 composed → 本次分析作用域内的同输入图 → 跨分析 memo
         // → 现组；本次分析内首次解析到的图登记进作用域（同输入的后继调用
         // 复用，不再逐入口 recompose——见 EvalGraphScope 不变量）。
-        const scope = evalGraphScope.getStore();
+        const scope = activeEvalGraphScope;
         const scoped =
           scope === undefined
             ? undefined
@@ -394,7 +398,7 @@ export function tryRunEval(
           ast.program,
           source,
         );
-        const pureFns = pureFnNamesOfAst(ast);
+        const pureFns = source.includes("@nudo:pure") ? pureFnNamesOfAst(ast) : [];
         // Bug 274（service 侧剩余半边）：mock 与 env **分表传**。
         //
         // 此前 mock 被并进 `envGlobals` 一张表 ⇒ core 收到时**分不清哪些是

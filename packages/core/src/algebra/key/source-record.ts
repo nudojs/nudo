@@ -29,7 +29,9 @@ export const SOURCE_RECORD_MAX_ENTRIES = 512;
 /** 64MB 总预算：与旧 AST 缓存 32M 字符（按 2B/char）同量级，但把 AST/fact 负载一并计入。 */
 export const SOURCE_RECORD_MAX_BYTES = 64_000_000;
 
-const states = new WeakMap<SourceRecord, SourceRecordState>();
+const STATE_SLOT: unique symbol = Symbol("nudo.sourceRecordState");
+
+type SourceRecordWithState = SourceRecord & { [STATE_SLOT]?: SourceRecordState };
 
 export class SourceRecord {
   /** 该内容唯一驻留的源码文本。 */
@@ -37,12 +39,12 @@ export class SourceRecord {
 
   constructor(source: string) {
     this.source = source;
-    states.set(this, {
+    (this as SourceRecordWithState)[STATE_SLOT] = {
       facts: new Map(),
       sourceBytes: source.length * 2,
       factBytes: 0,
       pooled: false,
-    });
+    };
   }
 
   /** 稳定内容身份；仅在读取时计算，池查找不依赖它。 */
@@ -127,7 +129,7 @@ export class SourceRecord {
 }
 
 function stateOf(record: SourceRecord): SourceRecordState {
-  const state = states.get(record);
+  const state = (record as SourceRecordWithState)[STATE_SLOT];
   if (state === undefined) throw new Error("uninitialized SourceRecord");
   return state;
 }

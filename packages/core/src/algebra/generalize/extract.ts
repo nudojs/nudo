@@ -27,12 +27,40 @@ const CLASS_ENTRY_FORMS: ReadonlySet<EntryForm> = new Set<EntryForm>([
   "class-value-method",
 ]);
 
+type ExtractFnResult = {
+  params: string[];
+  body: Node;
+  env: AstEnv;
+  formals: FormalParam[];
+};
+
+const extractFnCache = new WeakMap<
+  object,
+  { source: string; entries: Map<string, ExtractFnResult | undefined> }
+>();
+
 export function extractFn(
   source: string,
   fnName: string,
   fileAst?: ReturnType<typeof babelParse>,
-): { params: string[]; body: Node; env: AstEnv; formals: FormalParam[] } | undefined {
+): ExtractFnResult | undefined {
   const file = fileAst ?? babelParse(source);
+  let bucket = extractFnCache.get(file as object);
+  if (bucket === undefined || bucket.source !== source) {
+    bucket = { source, entries: new Map() };
+    extractFnCache.set(file as object, bucket);
+  }
+  if (bucket.entries.has(fnName)) return bucket.entries.get(fnName);
+  const result = extractFnUncached(source, fnName, file);
+  bucket.entries.set(fnName, result);
+  return result;
+}
+
+function extractFnUncached(
+  source: string,
+  fnName: string,
+  file: ReturnType<typeof babelParse>,
+): ExtractFnResult | undefined {
   const env = emptyEnv();
   const formalsByName = new Map<string, FormalParam[]>();
   // 源码面严格性（原生 strict mode code）：ESM 源（静态 import/export）**或**

@@ -35,12 +35,15 @@ import { runWithCollectorScope } from "../collector-scope.ts";
 import {
   auditSidecarContractBindings,
   formatConstraint,
+  isContractDiagConsumed,
   localNamedExports,
+  replayContractDiag,
+  type ContractDiag,
   type EffectiveContract,
 } from "../contract/contract.ts";
 import {
-  resolveEffectiveContract,
-  runWithContractSession,
+  resolveEffectiveContractWithDiags,
+  runWithContractSessionSync,
 } from "../contract/session.ts";
 import {
   enforcedReturnConstraint,
@@ -195,7 +198,7 @@ export function checkSource(
   // 契约解析会话总是按 checkSource 新开：即使宿主在更外层开了 collector
   // 作用域，两次 check 也不得共享契约缓存 / 诊断 / 跨模块面注册表。
   return runWithCollectorScope(() =>
-    runWithContractSession(() => checkSourceInScope(filePath, source, phi, opts)),
+    runWithContractSessionSync(() => checkSourceInScope(filePath, source, phi, opts)),
   );
 }
 
@@ -347,15 +350,32 @@ function checkSourceInner(
   });
   // 契约解析统一走分析会话（source/fromFile/loadModule/autoBind/projectDir/
   // 指纹全进键；重复调用命中同一会话条目，不再每调用面各自缓存）。
+  // checkSource 内同一函数会反复询问有效契约；session 键构造也有成本，这里
+  // 再做一层 per-file 值缓存，并保持会话的诊断语义（被内层探测消费过的
+  // 诊断在后续读取时重放）。
+  const effectiveContractCache = new Map<
+    string,
+    { eff: EffectiveContract | undefined; diags: ContractDiag[] }
+  >();
   const effectiveContractCached = (
     fnName: string,
-  ): EffectiveContract | undefined =>
-    resolveEffectiveContract(source, fnName, {
+  ): EffectiveContract | undefined => {
+    const hit = effectiveContractCache.get(fnName);
+    if (hit !== undefined) {
+      for (const d of hit.diags) {
+        if (isContractDiagConsumed(d)) replayContractDiag(d);
+      }
+      return hit.eff;
+    }
+    const resolved = resolveEffectiveContractWithDiags(source, fnName, {
       loadModule: refineLoad,
       fromFile: refineFrom,
       ...(autoBind !== undefined ? { autoBind } : {}),
       ...(projectDir !== undefined ? { projectDir } : {}),
     });
+    effectiveContractCache.set(fnName, resolved);
+    return resolved.eff;
+  };
   /**
    * handwritten 返回契约记账（skip 分支 / 正常分支两处消费点共用）：
    * 显示名优先取源码声明名（既有输出契约零改动）；侧车合取无名单 → 组合式

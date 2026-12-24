@@ -339,38 +339,38 @@ function usageErrorExit(
   process.exitCode = envelope.ok ? 0 : 1;
 }
 
-export function registerCheckCommand(program: Command): void {
-  registerCheckCommandSpec(program).action(
-      async (
-        paths: string[],
-        opts: {
-          watch?: boolean;
-          isolated?: boolean;
-          json?: boolean;
-          gha?: boolean;
-          gitlab?: boolean;
-          verbose?: boolean;
-          explainUnknown?: boolean;
-          abs?: boolean;
-          fn?: string;
-          assume?: string[];
-          generalize?: boolean;
-          from?: string[];
-          ignoreThrows?: string;
-          entryThrows?: string;
-          profile?: string;
-          whatIf?: string[];
-          target?: string;
-          fix?: boolean;
-          only?: string[];
-          write?: boolean;
-          dryRun?: boolean;
-          quiet?: boolean;
-          lint?: boolean;
-          capabilities?: string;
-        },
-      ) => {
-        return runWithCheckBatchCache(async () => {
+export type CheckCommandOptions = {
+  watch?: boolean;
+  isolated?: boolean;
+  json?: boolean;
+  gha?: boolean;
+  gitlab?: boolean;
+  verbose?: boolean;
+  explainUnknown?: boolean;
+  abs?: boolean;
+  fn?: string;
+  assume?: string[];
+  generalize?: boolean;
+  from?: string[];
+  ignoreThrows?: string;
+  entryThrows?: string;
+  profile?: string;
+  whatIf?: string[];
+  target?: string;
+  fix?: boolean;
+  only?: string[];
+  write?: boolean;
+  dryRun?: boolean;
+  quiet?: boolean;
+  lint?: boolean;
+  capabilities?: string;
+};
+
+export async function runCheckCommand(
+  paths: string[],
+  opts: CheckCommandOptions,
+): Promise<void> {
+  return runWithCheckBatchCache(async () => {
         // ABS-12：能力档必须在任何分析之前定档（进程级；缓存不含该维度）
         if (!applyCapabilitiesOption(opts.capabilities)) {
           process.exitCode = 1;
@@ -874,7 +874,9 @@ export function registerCheckCommand(program: Command): void {
         if (probe && multiPath && !probe.cacheEnabled) {
           console.error(CACHE_HINT);
         }
-        }, { disabled: opts.watch === true || opts.fix === true });
-      },
-    );
+  }, { disabled: opts.watch === true || opts.fix === true });
+}
+
+export function registerCheckCommand(program: Command): void {
+  registerCheckCommandSpec(program).action(runCheckCommand);
 }

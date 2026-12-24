@@ -45,7 +45,7 @@ import {
   type CallRecord,
 } from "./evaluator/call-record.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
-import { withServiceContractSession } from "./contract-session.ts";
+import { withServiceContractSessionSync } from "./contract-session.ts";
 import { pathEnvPreloadFingerprint, absolutizeEnvSpec } from "./evaluator/env-loader.ts";
 import {
   mockDirectivesToAbsSeeds,
@@ -222,7 +222,7 @@ export function analyzeFileUncached(
   // tryRunEval 复用同一张依赖图（runWithEvalGraphScope 不变量）。
   // One contract session per analysis (reused when an emitter/command opened
   // a command-level session around analysis + post-analysis reads).
-  return withServiceContractSession(() =>
+  return withServiceContractSessionSync(() =>
     runWithEvalMissingSlot(missingSlotOn, () =>
       runWithEvalGraphScope(() =>
         runWithSharedSourceAstScope(() =>

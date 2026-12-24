@@ -2296,9 +2296,8 @@ function buildIndex(
         visitBindingKey(node, listed[i]!, frame, nextFrameBase, type, inType);
       }
     }
-    const ownKeys = Object.keys(node);
-    for (let i = 0; i < ownKeys.length; i++) {
-      const key = ownKeys[i]!;
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
       if (listed?.includes(key) === true) continue;
       visitBindingKey(node, key, frame, nextFrameBase, type, inType);
     }
@@ -2823,15 +2822,43 @@ function buildIndex(
       }
     }
 
-    for (const child of childrenOf(node)) {
-      // 类型位置：注解 / 返回类型 / 形参表 / 类型实参 / extends / implements 之下，
-      // 或类型语法节点之内（`typeof x` 的 x 除外，是值引用）
-      const childInType = TYPE_ENTRY_KEYS.has(child.key) ||
-        (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(child.key));
-      visit(
-        child.node, usesParentScope(type, child.key) ? frame : nextFrame, type, child.key, node,
-        childInType,
-      );
+    const listedChildren: readonly string[] | undefined =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[type];
+    if (listedChildren) {
+      for (let i = 0; i < listedChildren.length; i++) {
+        const key = listedChildren[i]!;
+        if (SKIP_KEYS.has(key)) continue;
+        const value = (node as AnyNode)[key];
+        const childInType =
+          TYPE_ENTRY_KEYS.has(key) ||
+          (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(key));
+        const childFrame = usesParentScope(type, key) ? frame : nextFrame;
+        if (Array.isArray(value)) {
+          for (let j = 0; j < value.length; j++) {
+            const child = value[j];
+            if (isNode(child)) visit(child, childFrame, type, key, node, childInType);
+          }
+        } else if (isNode(value)) {
+          visit(value, childFrame, type, key, node, childInType);
+        }
+      }
+    }
+    for (const key in node) {
+      if (!Object.hasOwn(node, key)) continue;
+      if (listedChildren?.includes(key) === true || SKIP_KEYS.has(key)) continue;
+      const value = (node as AnyNode)[key];
+      const childInType =
+        TYPE_ENTRY_KEYS.has(key) ||
+        (inType && TS_TYPE_SYNTAX.has(type) && !TS_VALUE_POSITION_KEYS.has(key));
+      const childFrame = usesParentScope(type, key) ? frame : nextFrame;
+      if (Array.isArray(value)) {
+        for (let j = 0; j < value.length; j++) {
+          const child = value[j];
+          if (isNode(child)) visit(child, childFrame, type, key, node, childInType);
+        }
+      } else if (isNode(value)) {
+        visit(value, childFrame, type, key, node, childInType);
+      }
     }
     topStmt = outerStmt;
     namespaceDepth = outerDepth;

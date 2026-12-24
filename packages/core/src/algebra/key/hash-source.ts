@@ -3,11 +3,13 @@
  * keeps birthday collisions negligible for LRU-sized caches (hundreds of entries)
  * without paying for a full digest on every edit.
  */
-let lastHashSource: string | undefined;
-let lastHashOut: string | undefined;
+const MAX_HASH_SOURCE_CACHE = 1024;
+const MAX_HASH_SOURCE_CHARS = 64 * 1024;
+const hashSourceCache = new Map<string, string>();
 
 export function hashSource(s: string): string {
-  if (s === lastHashSource && lastHashOut !== undefined) return lastHashOut;
+  const hit = hashSourceCache.get(s);
+  if (hit !== undefined) return hit;
   let h1 = 2166136261;
   let h2 = 0x9e3779b9;
   for (let i = 0; i < s.length; i++) {
@@ -16,12 +18,17 @@ export function hashSource(s: string): string {
     h1 = Math.imul(h1, 16777619);
     h2 = Math.imul(h2 ^ c, 16777619);
   }
-  lastHashSource = s;
-  lastHashOut = `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}_${s.length.toString(36)}`;
-  return lastHashOut;
+  const out = `${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}_${s.length.toString(36)}`;
+  if (s.length <= MAX_HASH_SOURCE_CHARS) {
+    if (hashSourceCache.size >= MAX_HASH_SOURCE_CACHE) {
+      const oldest = hashSourceCache.keys().next().value;
+      if (oldest !== undefined) hashSourceCache.delete(oldest);
+    }
+    hashSourceCache.set(s, out);
+  }
+  return out;
 }
 
 export function resetHashSourceCache(): void {
-  lastHashSource = undefined;
-  lastHashOut = undefined;
+  hashSourceCache.clear();
 }

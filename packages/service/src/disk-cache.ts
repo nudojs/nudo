@@ -21,7 +21,7 @@ import {
   promises as fsp,
 } from "node:fs";
 import { join, dirname, relative, sep, isAbsolute } from "node:path";
-import { getCapabilityMode, stablePathKey } from "@nudojs/core/internal";
+import { getCapabilityMode, memoizeDepFingerprintEpoch, stablePathKey } from "@nudojs/core/internal";
 import { writeFileAtomic, writeFileAtomicAsync } from "./write-atomic.ts";
 import {
   diskCacheRoot,
@@ -101,6 +101,15 @@ export function sha256Hex(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
 
+/** Epoch-scoped content digest: same path+content in one read-only batch hashes once. */
+function memoizedContentSha(key: string, content: string): string {
+  const cached = memoizeDepFingerprintEpoch(
+    `disk-cache-content-sha:${key}`,
+    () => ({ content, sha: sha256Hex(content) }),
+  );
+  return cached.content === content ? cached.sha : sha256Hex(content);
+}
+
 // ─── 条目签名（B3 信任面） ─────────────────────────────────────────────
 // 威胁模型：`.nudo/cache` 是**跨构建共享**的磁盘状态（CI cache restore、共享
 // 卷）。攻击者能写缓存目录 ⇒ 能放进「结构合法」的 CheckJson ⇒ 假绿/假红。
@@ -143,7 +152,9 @@ function sigEquals(a: string, b: string): boolean {
 
 /** 路径段归一为 `/`（仅键构造；不触盘） */
 function toPosix(p: string): string {
-  return p.split(sep).join("/");
+  // On POSIX `split("/").join("/")` is the identity for every string; skip the
+  // two allocations on the hot path.
+  return sep === "/" ? p : p.split(sep).join("/");
 }
 
 /**
@@ -233,17 +244,54 @@ function pnpmStoreLogicalPath(posixPath: string): string | undefined {
  *
  * 入参先过 `stablePathKey`：`/c:/x` 与 `c:/x` 同键段（FIX-RESIDUAL-4）。
  */
-export function relativizePath(p: string, root?: string): string {
-  const key = stablePathKey(p);
+/** Fast common case on POSIX: already-normalized absolute root/key. */
+function fastRelativeInsideRoot(
+  rootKey: string,
+  key: string,
+): { inside: true; rel: string } | { inside: false } | undefined {
+  if (process.platform === "win32") return undefined;
+  if (!rootKey.startsWith("/") || !key.startsWith("/")) return undefined;
+  if (rootKey.length > 1 && rootKey.endsWith("/")) return undefined;
+  if (key.length > 1 && key.endsWith("/")) return undefined;
+  if (
+    key.includes("/../") || key.endsWith("/..") || key.includes("/./") ||
+    rootKey.includes("/../") || rootKey.endsWith("/..") || rootKey.includes("/./")
+  ) {
+    return undefined;
+  }
+  if (rootKey === "/") return { inside: true, rel: key.slice(1) };
+  if (key === rootKey) return { inside: true, rel: "" };
+  if (key.startsWith(`${rootKey}/`)) {
+    return { inside: true, rel: key.slice(rootKey.length + 1) };
+  }
+  return { inside: false };
+}
+
+function relativizePathDetailed(
+  key: string,
+  rootKey: string | undefined,
+): { rel: string; insideRoot: boolean } {
   const norm = toPosix(key);
-  if (root) {
-    const r = toPosix(relative(stablePathKey(root), key));
-    if (!r.startsWith("..") && !isAbsolute(r)) return r;
+  if (rootKey !== undefined) {
+    const fast = fastRelativeInsideRoot(rootKey, key);
+    if (fast !== undefined) {
+      if (fast.inside) return { rel: fast.rel, insideRoot: true };
+    } else {
+      const r = toPosix(relative(rootKey, key));
+      if (!r.startsWith("..") && !isAbsolute(r)) return { rel: r, insideRoot: true };
+    }
   }
   const logical =
     nodeModulesLogicalPath(norm) ?? monorepoLogicalPath(norm) ?? pnpmStoreLogicalPath(norm);
-  if (logical) return logical;
-  return `ext:${createHash("sha256").update(norm).digest("hex").slice(0, 16)}`;
+  if (logical) return { rel: logical, insideRoot: false };
+  return {
+    rel: `ext:${createHash("sha256").update(norm).digest("hex").slice(0, 16)}`,
+    insideRoot: false,
+  };
+}
+
+export function relativizePath(p: string, root?: string): string {
+  return relativizePathDetailed(stablePathKey(p), root ? stablePathKey(root) : undefined).rel;
 }
 
 /**
@@ -257,6 +305,8 @@ export function sanitizeCacheNamespace(ns: string): string {
 export class DiskCache {
   private readonly root: string | undefined;
   private readonly ns: string;
+  private readonly baseDir: string | undefined;
+  private readonly shardDirs = new Map<string, string>();
   /** 派生 HMAC 密钥材料；undefined = 未签名模式（旧未签名行为原样） */
   private readonly keyMat: Buffer | undefined;
   /**
@@ -272,9 +322,9 @@ export class DiskCache {
     this.root = opts.root;
     this.ns = sanitizeCacheNamespace(opts.namespace);
     this.enabled = !!opts.root;
+    this.baseDir = opts.root !== undefined ? join(opts.root, this.ns) : undefined;
     this.keyMat = opts.signKey !== undefined ? deriveSignKeyMat(opts.signKey) : undefined;
-    this.hadNamespaceAtOpen =
-      opts.root !== undefined && existsSync(join(opts.root, this.ns));
+    this.hadNamespaceAtOpen = this.baseDir !== undefined && existsSync(this.baseDir);
   }
 
   /**
@@ -290,7 +340,13 @@ export class DiskCache {
     if (!/^[a-f0-9]{16,128}$/i.test(key)) {
       throw new Error("DiskCache key must be a hex digest");
     }
-    return join(this.root!, this.ns, key.slice(0, 2), `${key}.json`);
+    const shard = key.slice(0, 2);
+    let dir = this.shardDirs.get(shard);
+    if (dir === undefined) {
+      dir = join(this.baseDir!, shard);
+      this.shardDirs.set(shard, dir);
+    }
+    return `${dir}${sep}${key}.json`;
   }
 
   get<T>(key: string): T | undefined {
@@ -448,23 +504,18 @@ function cachePathIdentity(
   root: string | undefined,
   content?: string | null,
   withProjectIdentity = false,
+  rootKey: string | undefined = root ? stablePathKey(root) : undefined,
 ): string {
-  const rel = relativizePath(p, root);
+  const { rel, insideRoot } = relativizePathDetailed(stablePathKey(p), rootKey);
   // cnt: 只对依赖段生效（依赖不进 file 字段，disk-cache.test.ts:472 钉住）。
   // 入口文件相对化失败 ⇒ 保留 ext: 路径身份，绝不与内容指纹混同（Bug 2）。
   if (!withProjectIdentity && rel.startsWith("ext:") && content != null) {
     return `cnt:${sha256Hex(content).slice(0, 16)}`;
   }
-  if (withProjectIdentity && root && !rel.startsWith("ext:") && isInsideRoot(p, root)) {
-    return `p:${sha256Hex(stablePathKey(root)).slice(0, 16)}/${rel}`;
+  if (withProjectIdentity && root && rootKey !== undefined && !rel.startsWith("ext:") && insideRoot) {
+    return `p:${sha256Hex(rootKey).slice(0, 16)}/${rel}`;
   }
   return rel;
-}
-
-/** p 是否落在 root 内（树内相对化的判据，与 relativizePath 的第一段同口径）。 */
-function isInsideRoot(p: string, root: string): boolean {
-  const r = toPosix(relative(stablePathKey(root), stablePathKey(p)));
-  return !r.startsWith("..") && !isAbsolute(r);
 }
 
 /**
@@ -479,6 +530,8 @@ export function checkCacheKey(
   opts: {
     autoBind: boolean;
     projectDir?: string;
+    /** Optional precomputed raw-source sha256 (CLI reuses it for the locator key). */
+    sourceSha256?: string;
     sidecarContent?: string | null;
     depContents?: Array<{ path: string; content: string | null }>;
     /** package.json#nudo.env 等项目维（named env 不在 path-dep 指纹里） */
@@ -495,12 +548,13 @@ export function checkCacheKey(
     };
   },
 ): string {
-  const rel = cachePathIdentity(filePath, opts.projectDir, source, true);
-  const sidecarSha = opts.sidecarContent != null ? sha256Hex(opts.sidecarContent) : "nosidecar";
+  const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
+  const rel = cachePathIdentity(filePath, opts.projectDir, source, true, rootKey);
+  const sidecarSha = opts.sidecarContent != null ? memoizedContentSha(`sidecar:${filePath}`, opts.sidecarContent) : "nosidecar";
   const depSeg = (opts.depContents ?? [])
     .map(
       (d) =>
-        `${cachePathIdentity(d.path, opts.projectDir, d.content)}\0${d.content != null ? sha256Hex(d.content) : "miss"}`,
+        `${cachePathIdentity(d.path, opts.projectDir, d.content, false, rootKey)}\0${d.content != null ? memoizedContentSha(d.path, d.content) : "miss"}`,
     )
     .join("\n");
   const envSeg = (opts.projectEnvNames ?? []).length > 0
@@ -537,7 +591,7 @@ export function checkCacheKey(
       ANALYSIS_ABI,
       rel,
       opts.autoBind ? "ab1" : "ab0",
-      sha256Hex(source),
+      opts.sourceSha256 ?? sha256Hex(source),
       sidecarSha,
       depSeg,
       envSeg,
@@ -760,15 +814,16 @@ export function contractCacheKey(
     projectEnvNames?: string[];
   },
 ): string {
-  const rel = cachePathIdentity(filePath, opts.projectDir, source, true);
+  const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
+  const rel = cachePathIdentity(filePath, opts.projectDir, source, true, rootKey);
   const sidecarSeg =
     opts.autoBind && opts.sidecarSource !== undefined
-      ? `sc:${sha256Hex(opts.sidecarSource)}`
+      ? `sc:${memoizedContentSha(`contract-sidecar:${filePath}`, opts.sidecarSource)}`
       : "sc0";
   const depSeg = (opts.depContents ?? [])
     .map(
       (d) =>
-        `${cachePathIdentity(d.path, opts.projectDir, d.content)}\0${d.content != null ? sha256Hex(d.content) : "miss"}`,
+        `${cachePathIdentity(d.path, opts.projectDir, d.content, false, rootKey)}\0${d.content != null ? memoizedContentSha(d.path, d.content) : "miss"}`,
     )
     .join("\n");
   const envSeg = (opts.projectEnvNames ?? []).length > 0

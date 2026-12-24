@@ -59,15 +59,27 @@ function estimateLocalExportsBytes(set: ReadonlySet<string>): number {
  * 被反复调用，没有 memo 时每次都是整文件 reparse + strip + 建索引。
  */
 export function localNamedExports(source: string, filename?: string): Set<string> {
+  return new Set(localNamedExportsFact(source, filename));
+}
+
+/** Zero-copy membership query for hot internal callers (same cached fact). */
+export function hasLocalNamedExport(
+  source: string,
+  name: string,
+  filename?: string,
+): boolean {
+  return localNamedExportsFact(source, filename).has(name);
+}
+
+function localNamedExportsFact(source: string, filename?: string): ReadonlySet<string> {
   // filename 归类进 fact 键（parse 模式 + 扩展名类别）：同模式的等价文件名
   // 共享同一投影，js / ts 与 cjs / mjs 等不同解析形态不串味。
   const factKey = `${LOCAL_EXPORTS_FACT_PREFIX}${filenameFactVariant(filename)}`;
-  const cached = getSourceRecord(source).getFact(
+  return getSourceRecord(source).getFact(
     factKey,
     () => projectLocalNamedExports(source, filename),
     { sizeBytes: estimateLocalExportsBytes },
   );
-  return new Set(cached);
 }
 
 function projectLocalNamedExports(source: string, filename?: string): Set<string> {

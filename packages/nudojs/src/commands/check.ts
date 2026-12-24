@@ -72,8 +72,9 @@ import {
 import {
   checkLocatorKey,
   readCheckCacheBundleReport,
+  sha256Hex,
 } from "./check-cache-locator.ts";
-import { readBatchText } from "./check-batch-cache.ts";
+import { getBatchDepSha, readBatchText } from "./check-batch-cache.ts";
 import {
   preloadPathEnvs,
   getPathEnvLoadErrors,
@@ -663,6 +664,8 @@ async function loadCheckCache(
       )
     : [];
   const depContentsForKey = [...(dep?.depContents ?? []), ...envDepContents];
+  let sourceSha: string | undefined;
+  const sourceSha256 = (): string => (sourceSha ??= sha256Hex(source));
   const cacheKey = shouldComputeCacheKey({
     useDisk,
     verbose: opts.verbose,
@@ -671,6 +674,7 @@ async function loadCheckCache(
     ? checkCacheKey(filePath, source, {
           autoBind,
           projectDir: proj?.projectDir,
+          ...(useDisk ? { sourceSha256: sourceSha256() } : {}),
           sidecarContent,
           depContents: depContentsForKey,
           projectEnvNames: envs.allEnvNames,
@@ -688,16 +692,22 @@ async function loadCheckCache(
   let locatorDepContents: Array<{ path: string; content: string | null }> | undefined;
   if (cacheKey && proj?.projectDir) {
     try {
-      const packageJsonPath = resolve(proj.projectDir, "package.json");
+      const projectDir = proj.projectDir;
+      const packageJsonPath = memoizeDepFingerprintEpoch(
+        `check-package-json-path:${projectDir}`,
+        () => resolve(projectDir, "package.json"),
+      );
       const packageJsonRaw = readBatchText(packageJsonPath);
       if (packageJsonRaw === undefined) throw new Error("package.json unreadable");
       locatorKey = checkLocatorKey({
         filePath,
         source,
+        sourceSha: sourceSha256(),
         sidecarContent,
         projectDir: proj.projectDir,
         packageJsonPath,
         packageJsonRaw,
+        packageJsonSha: getBatchDepSha(packageJsonPath, packageJsonRaw, sha256Hex),
         cwd: process.cwd(),
         entryThrows,
         ignoreThrows: ignoreThrows.join(","),
@@ -1233,6 +1243,7 @@ export async function runCheck(file: string, opts: RunCheckOptions = {}): Promis
             fileDirectives: injectedFileDirectives,
             seeds: injectedSeeds,
             envNames: cache.allEnvNames,
+            envPreloaded: true,
           }
         : undefined;
     let precomputedRootEval: CheckOptions["precomputedRootEval"];

@@ -83,13 +83,14 @@ function guardFilteredUnit<T>(
   unit: (...vals: unknown[]) => T,
   expectedCount: number,
   runtimeIndices: readonly number[],
+  extraIndices: readonly number[],
   runtimeFormalCount: number,
-  extraCount: number,
   helper: string,
   valuesHelper: string,
 ): (...vals: unknown[]) => T {
   let verified = false;
-  const filteredCount = runtimeIndices.length;
+  const filteredRuntimeCount = runtimeIndices.length;
+  const filteredTotal = filteredRuntimeCount + extraIndices.length;
   return function (this: unknown): T {
     if (!verified) {
       if (arguments.length !== expectedCount) {
@@ -101,39 +102,69 @@ function guardFilteredUnit<T>(
       }
       verified = true;
     }
-    const callArgs = new Array<unknown>(filteredCount + extraCount);
-    for (let i = 0; i < filteredCount; i++) {
+    const callArgs = new Array<unknown>(filteredTotal);
+    for (let i = 0; i < filteredRuntimeCount; i++) {
       callArgs[i] = arguments[runtimeIndices[i]!];
     }
-    for (let i = 0; i < extraCount; i++) {
-      callArgs[filteredCount + i] = arguments[runtimeFormalCount + i];
+    for (let i = 0; i < extraIndices.length; i++) {
+      callArgs[filteredRuntimeCount + i] = arguments[runtimeFormalCount + extraIndices[i]!];
     }
     return Reflect.apply(unit, this, callArgs) as T;
   };
 }
 
+function isIdentStartCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 36 ||
+    code === 95
+  );
+}
+
+function isIdentPartCode(code: number): boolean {
+  return isIdentStartCode(code) || (code >= 48 && code <= 57);
+}
+
 function usedIdentifiers(code: string): Set<string> {
   const out = new Set<string>();
-  const re = /[$A-Za-z_][$A-Za-z0-9_]*/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(code))) out.add(m[0]!);
+  const len = code.length;
+  let i = 0;
+  while (i < len) {
+    if (!isIdentStartCode(code.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const start = i++;
+    while (i < len && isIdentPartCode(code.charCodeAt(i))) i++;
+    out.add(code.slice(start, i));
+  }
   return out;
 }
 
 function filteredRuntimeFormals(
   runtimeNames: readonly string[],
+  extraNames: readonly string[],
   code: string,
-): { names: string[]; indices: number[] } {
+): { runtimeNames: string[]; runtimeIndices: number[]; extraNames: string[]; extraIndices: number[] } {
   const used = usedIdentifiers(code);
-  const names: string[] = [];
-  const indices: number[] = [];
+  const rtNames: string[] = [];
+  const rtIndices: number[] = [];
   for (let i = 0; i < runtimeNames.length; i++) {
     const name = runtimeNames[i]!;
     if (!used.has(name)) continue;
-    names.push(name);
-    indices.push(i);
+    rtNames.push(name);
+    rtIndices.push(i);
   }
-  return { names, indices };
+  const exNames: string[] = [];
+  const exIndices: number[] = [];
+  for (let i = 0; i < extraNames.length; i++) {
+    const name = extraNames[i]!;
+    if (!used.has(name)) continue;
+    exNames.push(name);
+    exIndices.push(i);
+  }
+  return { runtimeNames: rtNames, runtimeIndices: rtIndices, extraNames: exNames, extraIndices: exIndices };
 }
 
 /**
@@ -178,18 +209,21 @@ export function compileRuntimeUnit<T = unknown>(
       requireEnv("compileRuntimeUnit").runtimeArgNames(),
       code,
     );
-    const { names, indices } = filteredRuntimeFormals(runtimeNames, code);
-    const formals = [...names, ...extraNames];
+    const filtered = filteredRuntimeFormals(runtimeNames, extraNames, code);
+    const formals = [...filtered.runtimeNames, ...filtered.extraNames];
     const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
-    if (indices.length === runtimeNames.length) {
+    if (
+      filtered.runtimeIndices.length === runtimeNames.length &&
+      filtered.extraIndices.length === extraNames.length
+    ) {
       return guardUnitArity(unit, formals.length, "compileRuntimeUnit", "runtimeArgValues");
     }
     return guardFilteredUnit(
       unit,
       runtimeNames.length + extraNames.length,
-      indices,
+      filtered.runtimeIndices,
+      filtered.extraIndices,
       runtimeNames.length,
-      extraNames.length,
       "compileRuntimeUnit",
       "runtimeArgValues",
     );
@@ -211,10 +245,13 @@ export function compileRuntimeModuleUnit<T = unknown>(
       requireEnv("compileRuntimeModuleUnit").runtimeModuleArgNames(),
       code,
     );
-    const { names, indices } = filteredRuntimeFormals(runtimeNames, code);
-    const formals = [...names, ...extraNames];
+    const filtered = filteredRuntimeFormals(runtimeNames, extraNames, code);
+    const formals = [...filtered.runtimeNames, ...filtered.extraNames];
     const unit = new Function(...formals, code) as (...vals: unknown[]) => T;
-    if (indices.length === runtimeNames.length) {
+    if (
+      filtered.runtimeIndices.length === runtimeNames.length &&
+      filtered.extraIndices.length === extraNames.length
+    ) {
       return guardUnitArity(
         unit,
         formals.length,
@@ -225,9 +262,9 @@ export function compileRuntimeModuleUnit<T = unknown>(
     return guardFilteredUnit(
       unit,
       runtimeNames.length + extraNames.length,
-      indices,
+      filtered.runtimeIndices,
+      filtered.extraIndices,
       runtimeNames.length,
-      extraNames.length,
       "compileRuntimeModuleUnit",
       "runtimeModuleArgValues",
     );

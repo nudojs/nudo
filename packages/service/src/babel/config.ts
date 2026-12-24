@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { CallerMetadata, PartialConfig } from "@babel/core";
 import { isNodeModulesPath } from "@nudojs/core";
+import { fromDirOf, resolvePathAbs } from "../path-fast.ts";
 import { BoundedLruMap, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 import { babelNodeRequire, getBabelCore } from "./core.ts";
 
@@ -281,11 +282,21 @@ function refreshResolvedConfigItems(partial: PartialConfig): PartialConfig {
  * 已发现配置的 stat 指纹变化时重新加载；纯“无配置”结果按目录/文件缓存，
  * 需要检测运行期间新增配置文件时由宿主调用 `clearBabelConfigCache`。
  */
+/** Whether Babel config discovery already knows this file's directory has no config. */
+export function isBabelConfigAbsentForDir(filename: string): boolean {
+  if (!filename || !isBabelEligiblePath(filename)) return false;
+  const resolved = resolvePathAbs(filename);
+  const envSuffix = `${process.env.BABEL_ENV ?? ""}\u0000${process.env.NODE_ENV ?? ""}`;
+  const dirKey = `${fromDirOf(resolved)}\u0000${envSuffix}`;
+  return noConfigDirs.has(dirKey);
+}
+
 export function getBabelConfigState(filename: string | undefined): BabelConfigState | null {
   if (!filename || !isBabelEligiblePath(filename)) return null;
-  const resolved = resolve(filename);
+  const resolved = resolvePathAbs(filename);
   const envSuffix = `${process.env.BABEL_ENV ?? ""}\u0000${process.env.NODE_ENV ?? ""}`;
-  const dirKey = `${dirname(resolved)}\u0000${envSuffix}`;
+  const dirKey = `${fromDirOf(resolved)}\u0000${envSuffix}`;
+  if (noConfigDirs.has(dirKey)) return null;
   const key = configCacheKey(resolved);
   let refreshResolved = false;
   const hit = configCache.get(key);
@@ -301,8 +312,6 @@ export function getBabelConfigState(filename: string | undefined): BabelConfigSt
     clearConfigRequireCache(hit.trackedFiles);
     configCache.delete(key);
     refreshResolved = true;
-  } else if (noConfigDirs.has(dirKey)) {
-    return null;
   }
 
   if (!hasBabelConfigCandidate(resolved)) {

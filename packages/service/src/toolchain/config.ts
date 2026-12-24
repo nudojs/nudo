@@ -14,11 +14,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
+import { fromDirOf, resolvePathAbs } from "../path-fast.ts";
 import { isNodeModulesPath } from "@nudojs/core";
 import { BoundedLruMap, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
 import {
   clearBabelConfigCache,
   getBabelConfigState,
+  isBabelConfigAbsentForDir,
   type BabelConfigState,
 } from "../babel/config.ts";
 
@@ -365,8 +367,8 @@ export function getNonBabelToolchainState(
   filename: string | undefined,
 ): NonBabelProjectToolchainState | null {
   if (!filename || !isSourceToolchainEligiblePath(filename)) return null;
-  const resolved = resolve(filename);
-  const dir = dirname(resolved);
+  const resolved = resolvePathAbs(filename);
+  const dir = fromDirOf(resolved);
   const key = configCacheKey(dir);
   return memoizeDepFingerprintEpoch(`toolchain:nonbabel:${key}`, () => {
     const hit = configCache.get(key);
@@ -394,8 +396,21 @@ export function getProjectToolchainState(
   filename: string | undefined,
 ): ProjectToolchainState | null {
   if (!filename) return null;
-  const resolved = resolve(filename);
+  const resolved = resolvePathAbs(filename);
   const envKey = `${process.env.BABEL_ENV ?? ""}\u0000${process.env.NODE_ENV ?? ""}\u0000${process.env.SWC_ENV ?? ""}`;
+  // Once this directory is known to have no Babel config, the project state
+  // is only the directory-level non-Babel detection (same for every eligible
+  // source file). Share it by directory instead of repeating the full
+  // per-file memo lookup for every module.
+  if (
+    isSourceToolchainEligiblePath(resolved) &&
+    isBabelConfigAbsentForDir(resolved)
+  ) {
+    return memoizeDepFingerprintEpoch(
+      `toolchain:project-dir:${fromDirOf(resolved)}\u0000${envKey}`,
+      () => getNonBabelToolchainState(resolved),
+    );
+  }
   return memoizeDepFingerprintEpoch(
     `toolchain:project:${resolved}\u0000${envKey}`,
     () => {

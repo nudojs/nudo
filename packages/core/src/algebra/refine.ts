@@ -818,7 +818,7 @@ function registerSidecarParamTexts(
   }
 }
 
-const MAX_SIDECAR_FACTORY_CACHE = 64;
+const MAX_SIDECAR_FACTORY_CACHE = 128;
 const MAX_SIDECAR_FACTORY_BODY = 256 * 1024;
 const sidecarFactoryCache = new Map<
   string,
@@ -1185,7 +1185,7 @@ const nudoModuleExecCache = new Map<
  *  失败前已产生的装载诊断一并缓存 ⇒ 命中时重发（否则失败轮的诊断只在
  *  第一次 exec 时可见）。 */
 const nudoModuleFailCache = new Map<string, { error: unknown; diags: SidecarLoadDiag[] }>();
-const MAX_NUDO_MODULE_EXEC = 64;
+const MAX_NUDO_MODULE_EXEC = 256;
 /** 防病态侧车依赖图；截断时指纹不可信 → 本次不读写缓存 */
 const MAX_SIDECAR_CLOSURE = 64;
 
@@ -1334,7 +1334,7 @@ const sidecarParamTextsRegistry = new Map<
   Map<string, Map<string, SidecarBindingInfo>>
 >();
 /** 路径数上限：超出逐出最旧路径（与 nudoModuleExecCache 同口径） */
-const MAX_SIDECAR_PARAM_TEXTS_PATHS = 64;
+const MAX_SIDECAR_PARAM_TEXTS_PATHS = 256;
 /** 单路径内容版本上限：超出逐出最旧版本（长会话反复编辑侧车） */
 const MAX_SIDECAR_PARAM_TEXTS_VERSIONS = 32;
 

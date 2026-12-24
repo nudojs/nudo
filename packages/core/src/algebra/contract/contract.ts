@@ -139,8 +139,8 @@ export function takeContractDiagsSince(since: number): ContractDiag[] {
   return out;
 }
 
-/** Internal capture hook for contract/session.ts: observes emitted diags without stealing/reordering. */
-const contractDiagCapture = new AsyncLocalStorage<ContractDiag[] | undefined>();
+/** Synchronous capture stack (contract resolution is synchronous; no ALS frame per resolve). */
+let contractDiagCaptureStack: ContractDiag[][] | undefined;
 /** Diags drained from the channel; cached session entries can replay them if a later hit needs them. */
 const consumedContractDiags = new WeakSet<ContractDiag>();
 
@@ -148,8 +148,14 @@ export function captureContractDiags<T>(
   body: () => T,
 ): { value: T; diags: ContractDiag[] } {
   const diags: ContractDiag[] = [];
-  const value = contractDiagCapture.run(diags, body);
-  return { value, diags };
+  const stack = (contractDiagCaptureStack ??= []);
+  stack.push(diags);
+  try {
+    const value = body();
+    return { value, diags };
+  } finally {
+    stack.pop();
+  }
 }
 
 /** @internal contract/session.ts: was this cached diagnostic already drained? */
@@ -164,7 +170,7 @@ export function replayContractDiag(d: ContractDiag): void {
 }
 
 function collectDiag(d: ContractDiag): void {
-  contractDiagCapture.getStore()?.push(d);
+  contractDiagCaptureStack?.[contractDiagCaptureStack.length - 1]?.push(d);
   consumedContractDiags.delete(d);
   contractDiagChannel.emit(d);
 }
@@ -499,11 +505,14 @@ function isDefaultExportLocal(source: string, localName: string): boolean {
  * 解析失败 → undefined（调用方回落到尝试 exec，让加载诊断照常浮出）。
  */
 const sidecarExportNamesMemo = new Map<string, Set<string> | undefined>();
-const MAX_SIDECAR_EXPORT_NAMES_MEMO = 128;
+const MAX_SIDECAR_EXPORT_NAMES_MEMO = 256;
 
 function sidecarExportNames(sidecarSrc: string): Set<string> | undefined {
   if (sidecarExportNamesMemo.has(sidecarSrc)) {
-    return sidecarExportNamesMemo.get(sidecarSrc);
+    const hit = sidecarExportNamesMemo.get(sidecarSrc);
+    sidecarExportNamesMemo.delete(sidecarSrc);
+    sidecarExportNamesMemo.set(sidecarSrc, hit);
+    return hit;
   }
   let names: Set<string> | undefined;
   const fastNames = fastSidecarExportNames(sidecarSrc);
@@ -2322,6 +2331,11 @@ function crossBoundConflict(a: NudoConstraint, b: NudoConstraint): boolean {
  * 判定规则（常数界交叉 / eq 字面量冲突 / eq 与常数界互斥）。
  */
 function selfBoundConflict(c: NudoConstraint): boolean {
+  // Conflicts are encoded in top-level predicates (bounds / eq) or finite
+  // literal unions (which always overlap with themselves). Predicate-free
+  // primitive/structural constraints cannot self-conflict; avoid allocating
+  // bounds/eq arrays on the common `number()`/shape contract path.
+  if (c.preds.length === 0) return false;
   return crossBoundConflict(c, c);
 }
 

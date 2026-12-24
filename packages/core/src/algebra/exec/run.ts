@@ -89,7 +89,7 @@ import {
   noteModuleLoad,
   refreshLiveImports,
 } from "./live-imports.ts";
-import { errorTypeAbs, throwPayloadOf, runWithMayThrowSession } from "./may-throw.ts";
+import { errorTypeAbs, throwPayloadOf, runWithMayThrowSessionSync } from "./may-throw.ts";
 import { drainPromiseMicros, errorBrandAbs } from "../builtins.ts";
 import {
   enterModuleInit,
@@ -902,7 +902,7 @@ export function runTranspiled(
     // 与实例桥同口径（内层 collector = null）；硬抛照常冒泡，装载失败仍由
     // 调用方 fail-closed。
     const evalModuleIsolated = (o: RunTranspiledOptions): Record<string, unknown> =>
-      runWithMayThrowSession(() => runTranspiledInner(source, o));
+      runWithMayThrowSessionSync(() => runTranspiledInner(source, o));
     try {
       try {
         return evalModuleIsolated(effective);
@@ -1124,7 +1124,10 @@ function runTranspiledInner(
   ): Record<string, unknown> => {
     const ret: Record<string, unknown> = {};
     if (descriptors.analysis !== undefined) {
-      const analysis: Record<string, () => unknown> = {};
+      const analysis: Record<string, () => unknown> = Object.create(null) as Record<
+        string,
+        () => unknown
+      >;
       for (const [name, get] of descriptors.analysis) {
         Object.defineProperty(analysis, name, {
           value: get,
@@ -1728,14 +1731,14 @@ function callTargetOf(
 ): unknown {
   if (preferLocal) {
     const analysis = (exports as Record<PropertyKey, unknown>)[ANALYSIS_SLOTS];
-    if (
-      analysis !== null &&
-      typeof analysis === "object" &&
-      Object.hasOwn(analysis, name)
-    ) {
+    if (analysis !== null && typeof analysis === "object") {
+      // The analysis slot table is created with a null prototype and only
+      // contains own thunks, so a direct lookup is safe (no inherited hit).
       const read = (analysis as Record<string, unknown>)[name];
-      // 生成表值恒为 thunk（读本地绑定，保持 live 语义）
-      return typeof read === "function" ? (read as () => unknown)() : read;
+      if (read !== undefined) {
+        // 生成表值恒为 thunk（读本地绑定，保持 live 语义）
+        return typeof read === "function" ? (read as () => unknown)() : read;
+      }
     }
   }
   // own-property：name 为 toString/constructor 等 Object.prototype 成员且模块

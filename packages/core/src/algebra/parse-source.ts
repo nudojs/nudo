@@ -350,6 +350,48 @@ export function filenameParseVariant(filename: string | undefined): string {
 
 function computeSourceType(filename: string | undefined, source: string): SourceType {
   const ext = filenameExtClassFor(filename);
+  // Fast path: a leading static `import` / `export` keyword (outside any
+  // comment/string because it is the first token) proves ESM syntax without
+  // masking the whole source. Dynamic `import(` / object key `export:` still
+  // fall through to the exact masked scan below.
+  let i = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (i < source.length) {
+    const c = source.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  const matchWord = (word: string): number => {
+    if (!source.startsWith(word, i)) return -1;
+    const end = i + word.length;
+    if (end < source.length) {
+      const c = source.charCodeAt(end);
+      if (
+        (c >= 48 && c <= 57) ||
+        (c >= 65 && c <= 90) ||
+        (c >= 97 && c <= 122) ||
+        c === 36 ||
+        c === 95
+      ) {
+        return -1;
+      }
+    }
+    let j = end;
+    while (j < source.length) {
+      const c = source.charCodeAt(j);
+      if (c === 32 || c === 9 || c === 10 || c === 13) j++;
+      else break;
+    }
+    return j;
+  };
+  const impEnd = matchWord("import");
+  if (impEnd >= 0) {
+    const c = source.charCodeAt(impEnd);
+    if (c !== 40 /* ( */ && c !== 58 /* : */) return "module";
+  }
+  const expEnd = matchWord("export");
+  if (expEnd >= 0) {
+    if (source.charCodeAt(expEnd) !== 58 /* : */) return "module";
+  }
   const code = maskCommentsAndStrings(source);
   // ESM 语法（含 `import.meta`）显式优先——`.cts` / `.cjs` 里也常写
   // `export function …`（tsc 会降级成 CJS 产物，nudo 的门禁同样按模块解析）。

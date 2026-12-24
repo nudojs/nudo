@@ -2,8 +2,7 @@
  * AST 辅助：函数入口（语义索引入口表的投影）/ 形参 / 定位 / 节点 Abs 表。
  * 自 analyzer.ts 机械拆出。
  */
-import type { Node } from "@babel/types";
-import traverse from "@babel/traverse";
+import { VISITOR_KEYS, type Node } from "@babel/types";
 // ADR 0001 阶段 1 · 切片 2：service 的入口面统一经 entry-face 只读消费
 // core 语义索引（方向 service → core/internal，见 kernel-merge.md「绑定索引层」）。
 import {
@@ -24,7 +23,6 @@ import {
   getFirstDeclaratorId,
   unwrapExport,
   fnOrClassIdLoc,
-  unwrapDefaultExport,
 } from "@nudojs/parser";
 import type { BindingInfo, SourceLocation } from "./analyzer-types.ts";
 import { topLevelBindingDeclsOf } from "./entry-face.ts";
@@ -274,43 +272,59 @@ export function buildNodeTypeMap(
   env: Environment,
   nodeAbsMap: Map<Node, Abs>,
 ): void {
-  const traverseFn = unwrapDefaultExport(traverse);
-  try {
-    traverseFn(ast, {
-      enter(path) {
-        const node = path.node;
-        try {
-          const setAbs = (a: Abs): void => {
-            nodeAbsMap.set(node, a);
-          };
-          if (
-            node.type === "Identifier" &&
-            node.name !== "undefined" &&
-            path.parentPath?.node.type !== "FunctionDeclaration" &&
-            path.parentPath?.node.type !== "VariableDeclarator"
-          ) {
-            if (env.has(node.name)) {
-              setAbs(env.lookup(node.name));
+  const stack: Array<{ node: Node; parentType?: string }> = [{ node: ast }];
+  while (stack.length > 0) {
+    const item = stack.pop()!;
+    const node = item.node;
+    try {
+      const setAbs = (a: Abs): void => {
+        nodeAbsMap.set(node, a);
+      };
+      if (
+        node.type === "Identifier" &&
+        node.name !== "undefined" &&
+        item.parentType !== "FunctionDeclaration" &&
+        item.parentType !== "VariableDeclarator"
+      ) {
+        if (env.has(node.name)) {
+          setAbs(env.lookup(node.name));
+        }
+      }
+      if (node.type === "NumericLiteral") {
+        setAbs(numLit((node as { value: number }).value));
+      }
+      if (node.type === "StringLiteral") {
+        setAbs(strLit((node as { value: string }).value));
+      }
+      if (node.type === "BooleanLiteral") {
+        setAbs(boolLit((node as { value: boolean }).value));
+      }
+      if (node.type === "NullLiteral") {
+        setAbs(nullLitAbs());
+      }
+    } catch {
+      // skip nodes that fail (same per-node resilience as the traverse visitor)
+    }
+    try {
+      const keys = VISITOR_KEYS[node.type as keyof typeof VISITOR_KEYS] ?? [];
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const value = (node as unknown as Record<string, unknown>)[keys[i]!];
+        if (Array.isArray(value)) {
+          for (let j = value.length - 1; j >= 0; j--) {
+            const child = value[j] as Node | null | undefined;
+            if (child && typeof child === "object" && typeof child.type === "string") {
+              stack.push({ node: child, parentType: node.type });
             }
           }
-          if (node.type === "NumericLiteral") {
-            setAbs(numLit(node.value));
+        } else {
+          const child = value as Node | null | undefined;
+          if (child && typeof child === "object" && typeof child.type === "string") {
+            stack.push({ node: child, parentType: node.type });
           }
-          if (node.type === "StringLiteral") {
-            setAbs(strLit(node.value));
-          }
-          if (node.type === "BooleanLiteral") {
-            setAbs(boolLit(node.value));
-          }
-          if (node.type === "NullLiteral") {
-            setAbs(nullLitAbs());
-          }
-        } catch {
-          // skip nodes that fail
         }
-      },
-    });
-  } catch {
-    // traverse may fail on partial ASTs
+      }
+    } catch {
+      // malformed partial AST node: skip its children
+    }
   }
 }

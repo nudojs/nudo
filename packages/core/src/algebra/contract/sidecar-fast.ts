@@ -483,8 +483,28 @@ class Parser {
 
 class Bail extends Error {}
 
+const MAX_FAST_SIDECAR_PARSE_CACHE = 64;
+const MAX_FAST_SIDECAR_PARSE_BYTES = 64 * 1024;
+const fastSidecarParseCache = new Map<string, ParsedSidecar | undefined>();
+
 function parseSidecar(src: string): ParsedSidecar | undefined {
-  return new Parser(src).parse();
+  if (src.length > MAX_FAST_SIDECAR_PARSE_BYTES) {
+    return new Parser(src).parse();
+  }
+  if (fastSidecarParseCache.has(src)) {
+    const hit = fastSidecarParseCache.get(src);
+    // Refresh LRU order (Map insertion order).
+    fastSidecarParseCache.delete(src);
+    fastSidecarParseCache.set(src, hit);
+    return hit;
+  }
+  const parsed = new Parser(src).parse();
+  if (fastSidecarParseCache.size >= MAX_FAST_SIDECAR_PARSE_CACHE) {
+    const oldest = fastSidecarParseCache.keys().next().value;
+    if (oldest !== undefined) fastSidecarParseCache.delete(oldest);
+  }
+  fastSidecarParseCache.set(src, parsed);
+  return parsed;
 }
 
 /** Export names declared by a sidecar if it fits the strict fast grammar. */

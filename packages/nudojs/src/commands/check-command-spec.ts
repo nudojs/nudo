@@ -5,7 +5,7 @@
  * render the exact Commander help without loading check-command.ts and its
  * chunk closure. `registerCheckCommand` attaches the action handler.
  */
-import { Option, type Command } from "commander";
+import type { Command } from "commander";
 
 export function registerCheckCommandSpec(program: Command): Command {
   return program
@@ -22,11 +22,9 @@ export function registerCheckCommandSpec(program: Command): Command {
       "--quiet",
       "Suppress the signature table (issues + summary + gate exit unchanged); clean run prints one summary line",
     )
-    .addOption(
-      new Option(
-        "--lint",
-        "Typed lint warnings from Abs signatures (unconstrained any params, inference-failure unknown); additive warnings, gate exit unchanged",
-      ).helpGroup("Observation options:"),
+    .option(
+      "--lint",
+      "Typed lint warnings from Abs signatures (unconstrained any params, inference-failure unknown); additive warnings, gate exit unchanged",
     )
     .option("--gha", "GitHub Actions inline annotations (::error/::warning). Auto when GITHUB_ACTIONS=true")
     .option("--gitlab", "GitLab Code Quality JSON array (write as gl-code-quality-report.json)")

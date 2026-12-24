@@ -9,7 +9,7 @@ import { parseSource as parse } from "../parse-source.ts";
 import { foldRequireSpecArg } from "../exec/transpile.ts";
 import { resolveDepPath } from "../key/load-deps-fp.ts";
 import { guardLoadModule } from "../load-guard.ts";
-import { localNamedExports } from "./scan-named-exports.ts";
+import { hasLocalNamedExport } from "./scan-named-exports.ts";
 import { getFileFact, topLevelBindings } from "./file-facts.ts";
 
 // ---------------------------------------------------------------------------
@@ -800,6 +800,8 @@ function classBindingOf(
   exportName: string,
   fromFile: string | undefined,
 ): ClassBinding | undefined {
+  // No `class` keyword anywhere ⇒ no local class declaration to bind/export.
+  if (!source.includes("class")) return undefined;
   let file: ReturnType<typeof parse>;
   try {
     file = parse(source);
@@ -1024,7 +1026,7 @@ export function resolveExportSource(
     // ⇒ 再导出链从不再往下跳 ⇒ 被再导出的函数的契约静默失效（假绿）。
     // ESM 规则：未导出的本地绑定对模块导出表没有任何影响（星号导出只排除
     // 本地**已导出**的名字）⇒ 判据改用导出名集合（localNamedExports）。
-    if (localNamedExports(modSrc).has(fnName)) return here();
+    if (hasLocalNamedExport(modSrc, fnName)) return here();
     file = parse(modSrc);
   } catch {
     // 解析失败 → fail-closed（不跟进再导出链），与旧判据同口径

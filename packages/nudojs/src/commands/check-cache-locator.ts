@@ -46,10 +46,14 @@ export type CheckCacheBundle = {
 export type CheckLocatorKeyInput = {
   filePath: string;
   source: string;
+  /** Optional precomputed raw-source sha256 (avoids hashing the same source twice). */
+  sourceSha?: string;
   sidecarContent: string | null;
   projectDir: string;
   packageJsonPath: string;
   packageJsonRaw: string;
+  /** Optional precomputed packageJsonRaw sha256 (batch memo). */
+  packageJsonSha?: string;
   cwd: string;
   entryThrows: string;
   ignoreThrows: string;
@@ -72,11 +76,11 @@ export function checkLocatorKey(input: CheckLocatorKeyInput): string {
     [
       CHECK_LOCATOR_KEY_PREFIX,
       input.filePath,
-      sha256Hex(input.source),
+      input.sourceSha ?? sha256Hex(input.source),
       input.sidecarContent === null ? "nosidecar" : sha256Hex(input.sidecarContent),
       input.projectDir,
       input.packageJsonPath,
-      sha256Hex(input.packageJsonRaw),
+      input.packageJsonSha ?? sha256Hex(input.packageJsonRaw),
       input.cwd,
       input.entryThrows,
       input.ignoreThrows,

@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve, dirname, relative, sep } from "node:path";
+import { resolvePathAbs } from "../path-fast.ts";
 import { setSessionCacheFromProject } from "../session-cache-limits.ts";
 import {
   setEvalForkBudgetLimit,
@@ -699,9 +700,10 @@ function sanitizeProjectEnv(nudo: NudoConfig, pkgPath: string): NudoConfig {
 export function findProjectConfig(
   startDir: string,
 ): { config: NudoConfig; projectDir: string } | null {
-  let dir = resolve(startDir);
-  const root = resolve("/");
-  const memoKey = resolve(startDir);
+  const normalizedStart = resolvePathAbs(startDir);
+  let dir = normalizedStart;
+  const root = resolvePathAbs("/");
+  const memoKey = normalizedStart;
   const memoEntry: ProjectConfigMemoEntry = { chain: [], result: null };
   const memoize = (result: { config: NudoConfig; projectDir: string } | null) => {
     memoEntry.result = result;
@@ -737,7 +739,9 @@ export function findProjectConfig(
   // 假值 `nudo` 键（false/null/0/""）也停步（#936），「无 nudo 键」才继续
   // 向上（文档承诺的 monorepo 继承）。
   while (dir !== root) {
-    const pkgPath = resolve(dir, "package.json");
+    const pkgPath = resolvePathAbs(
+      dir.endsWith("/") || dir.endsWith("\\") ? `${dir}package.json` : `${dir}/package.json`,
+    );
     let statFp: string | undefined;
     try {
       statFp = pkgStatFp(pkgPath);

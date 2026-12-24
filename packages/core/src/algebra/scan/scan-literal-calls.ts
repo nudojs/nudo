@@ -28,6 +28,7 @@
  * `packages/core/src/algebra/scan/*.ts` 的**文件头注释**里（族 11 共享契约）。
  */
 
+import { VISITOR_KEYS } from "@babel/types";
 import { parseSource as parse } from "../parse-source.ts";
 import type { RefineEntry } from "../refine.ts";
 import { instantiateConstraint, type NudoConstraint } from "../constraint.ts";
@@ -37,8 +38,16 @@ import type {
 } from "../contract/contract.ts";
 import {
   resolveEffectiveContract,
+  resolveEffectiveContractWithDiags,
+  autoBindIdentityKey,
   withContractSession,
 } from "../contract/session.ts";
+import {
+  isContractDiagConsumed,
+  replayContractDiag,
+  type ContractDiag,
+} from "../contract/contract.ts";
+import { loadModuleId } from "../key/memo-identity.ts";
 import {
   contractParamBindings,
   enforcedContractOptionalIndexes,
@@ -300,8 +309,32 @@ function scanLiteralCallsInSession(
     fnName: string,
     fnSource: string,
     eiOpts: EffectiveContractOpts,
-  ): EffectiveContract | undefined =>
-    resolveEffectiveContract(fnSource, fnName, eiOpts);
+    cacheExternal = false,
+  ): EffectiveContract | undefined => {
+    if (!cacheExternal || eiOpts.fromFile === undefined) {
+      return resolveEffectiveContract(fnSource, fnName, eiOpts);
+    }
+    const key = [
+      "scan-ext-effective:v1",
+      hashSource(fnSource),
+      fnName,
+      eiOpts.fromFile,
+      String(loadModuleId(eiOpts.loadModule)),
+      autoBindIdentityKey(eiOpts.autoBind),
+      eiOpts.projectDir ?? "-",
+    ].join("\u0000");
+    const entry = memoizeDepFingerprintEpoch(
+      key,
+      (): { eff: EffectiveContract | undefined; diags: ContractDiag[] } => {
+        const resolved = resolveEffectiveContractWithDiags(fnSource, fnName, eiOpts);
+        return { eff: resolved.eff, diags: resolved.diags };
+      },
+    );
+    for (const d of entry.diags) {
+      if (isContractDiagConsumed(d)) replayContractDiag(d);
+    }
+    return entry.eff;
+  };
 
   /**
    * 同文件调用点共用的依赖内容指纹（**一次扫描一个**）。
@@ -667,7 +700,7 @@ function scanLiteralCallsInSession(
     chain: ScopeChain = [""],
     viaNew: boolean = false,
   ): void => {
-    if (!scanKnownFns.includes(fnName)) return;
+    if (!knownSet.has(fnName)) return;
 
     // 传参结构：实参字面量 Abs ≤ 形参必填 slot
     checkArgStructures(fnName, source, args, loc);
@@ -938,7 +971,14 @@ function scanLiteralCallsInSession(
         ...(ext.fromFile && opts?.autoBind !== undefined ? { autoBind: opts.autoBind } : {}),
         ...(opts?.projectDir !== undefined ? { projectDir: opts.projectDir } : {}),
       };
-      const ei = effectiveContractOf(ext.fnName, ext.source, eiOpts);
+      const ei = effectiveContractOf(
+        ext.fnName,
+        ext.source,
+        eiOpts,
+        ext.source !== source &&
+          ext.fromFile !== undefined &&
+          ext.fromFile !== opts?.fromFile,
+      );
       // HOF fn-relation arg shape check: reuse the already-computed PolyFn when
       // no contract constraint can contribute fnRels. Refine also pins non-any
       // param shapes before promote-scan, so params with such contracts are
@@ -1242,6 +1282,11 @@ function indirectCallOf(
       type?: string;
       loc?: { start: { line: number; column: number } };
     };
+    // Plain helper objects (node.extra, comments arrays, etc.) are not AST
+    // nodes and carry no binding/call facts; skipping them keeps the hot walk
+    // on executable structure only.
+    if (typeof obj.type !== "string") return;
+    if (obj.type === "CommentBlock" || obj.type === "CommentLine") return;
     // BUG-032：可选链调用在原生里与同名非可选调用完全等价（f?.() / c?.m() /
     // c.m?.() 都真正执行），AST 层是 OptionalCallExpression ⇒ 必须与
     // CallExpression 共用同一条调用点义务路径。
@@ -1290,12 +1335,6 @@ function indirectCallOf(
     // 而不是不登记——不登记会让外层绑定泄漏进来。`const` 且值静态可判才登记
     // 真值；其余（含 `let`/`var`，可被重绑）一律 unknown。
     const sid = chain[0] ?? "";
-    let bucket = localBindings.get(sid);
-    if (!bucket) {
-      bucket = new Map<string, Abs>();
-      localBindings.set(sid, bucket);
-    }
-    const ownBucket = bucket;
     // BUG-203：安装语句先于后续调用点可见（顺序走查 = 语句顺序）
     if (obj.type === "ExpressionStatement") {
       applyDefinePropertyStatement(
@@ -1306,12 +1345,17 @@ function indirectCallOf(
     if (obj.type === "VariableDeclaration") {
       const probe = scopedCtx(chain);
       const isConst = obj.kind === "const";
+      let bucket = localBindings.get(sid);
+      if (!bucket) {
+        bucket = new Map<string, Abs>();
+        localBindings.set(sid, bucket);
+      }
       for (const d of (obj.declarations as Array<Record<string, unknown>> | undefined) ?? []) {
         const id = d.id as Record<string, unknown> | undefined;
         const init = d.init as Record<string, unknown> | null | undefined;
         const abs =
           isConst && init ? parseCallArgs(probe, [init]).absArgs[0] : undefined;
-        registerPatternBindings(id, abs, ownBucket);
+        registerPatternBindings(id, abs, bucket);
       }
     }
     const childChain = scopeChainChild(chain, obj);
@@ -1322,14 +1366,38 @@ function indirectCallOf(
       // ⇒ 桶只增不弹 ⇒ `try{}catch(LIMIT){}` 之后同作用域的 `f(LIMIT)` 读到
       // 的是 catch 形参的「无信息」而不是外层 `const LIMIT = -1`：本 PR 自己
       // 要修的「遮蔽读错绑定」在反方向复现（真违例被判绿）。
-      const target = childBucket(childChain);
-      for (const n of declaredNamesOf(obj)) target.set(n, absUnknown());
+      const declared = declaredNamesOf(obj);
+      if (declared.length > 0) {
+        const target = childBucket(childChain);
+        for (const n of declared) target.set(n, absUnknown());
+      }
     }
-    for (const key of Object.keys(obj)) {
-      if (key === "loc" || key === "start" || key === "end") continue;
+    const childKeys: readonly string[] =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[obj.type] ??
+      Object.keys(obj);
+    for (let i = 0; i < childKeys.length; i++) {
+      const key = childKeys[i]!;
+      if (
+        key === "loc" ||
+        key === "start" ||
+        key === "end" ||
+        key === "extra" ||
+        key === "leadingComments" ||
+        key === "trailingComments" ||
+        key === "innerComments" ||
+        key === "comments"
+      ) continue;
       const val = obj[key];
-      if (Array.isArray(val)) val.forEach((x) => visit(x, childChain));
-      else if (val && typeof val === "object") visit(val, childChain);
+      if (Array.isArray(val)) {
+        for (let j = 0; j < val.length; j++) {
+          const x = val[j];
+          if (x && typeof x === "object" && typeof (x as { type?: unknown }).type === "string") {
+            visit(x, childChain);
+          }
+        }
+      } else if (val && typeof val === "object" && typeof (val as { type?: unknown }).type === "string") {
+        visit(val, childChain);
+      }
     }
   };
   visit(file);

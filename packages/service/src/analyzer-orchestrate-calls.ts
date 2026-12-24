@@ -42,11 +42,16 @@ import type { CallRecord } from "./evaluator/call-record.ts";
 export type CallSiteRecord = CallRecord & { callSiteFile?: string };
 
 export function collectEnvNames(filePath: string, source: string, includeProject: boolean): string[] {
-  const ast = parse(source, { filename: filePath });
-  const fileDirectives = extractFileDirectives(ast);
-  const fileEnvNames = fileDirectives
-    .filter((d) => d.kind === "env")
-    .flatMap((d) => d.envs);
+  // Every valid file-level env directive contains the literal marker; sources
+  // without it cannot contribute a file env, so avoid parsing/walking them.
+  let fileEnvNames: string[] = [];
+  if (source.includes("@nudo:env")) {
+    const ast = parse(source, { filename: filePath });
+    const fileDirectives = extractFileDirectives(ast);
+    fileEnvNames = fileDirectives
+      .filter((d) => d.kind === "env")
+      .flatMap((d) => d.envs);
+  }
   if (!includeProject) return fileEnvNames;
   const projectConfig = findProjectConfig(dirname(filePath));
   const projectEnvNames = projectConfig?.config.env ?? [];

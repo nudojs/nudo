@@ -71,6 +71,8 @@ export type LoadDepsFingerprint = {
  * - 返回对象按**只读**使用（`contents` / `paths` 数组不得原地修改）。
  */
 let depFpEpoch: Map<string, LoadDepsFingerprint> | null = null;
+/** 哨兵：Map.get 无法区分 miss 与已缓存的 undefined（文件缺失探测很常见）。 */
+const EPOCH_UNDEFINED = Symbol("nudo.depFingerprintEpoch.undefined");
 let depFpEpochMemo: Map<string, unknown> | null = null;
 const depFpEpochStack: Array<Map<string, LoadDepsFingerprint> | null> = [];
 const depFpEpochMemoStack: Array<Map<string, unknown> | null> = [];
@@ -112,9 +114,12 @@ export function endDepFingerprintEpoch(): void {
 export function memoizeDepFingerprintEpoch<T>(key: string, compute: () => T): T {
   const memo = depFpEpochMemo;
   if (memo === null) return compute();
-  if (memo.has(key)) return memo.get(key) as T;
+  const hit = memo.get(key);
+  if (hit !== undefined) {
+    return (hit === EPOCH_UNDEFINED ? undefined : hit) as T;
+  }
   const value = compute();
-  memo.set(key, value);
+  memo.set(key, value === undefined ? EPOCH_UNDEFINED : value);
   return value;
 }
 
@@ -126,8 +131,10 @@ export function hasDepFingerprintEpoch(): boolean {
 /** Read a value cached in the current read-only epoch without computing it. */
 export function peekDepFingerprintEpoch<T>(key: string): { hit: true; value: T } | { hit: false } {
   const memo = depFpEpochMemo;
-  if (memo === null || !memo.has(key)) return { hit: false };
-  return { hit: true, value: memo.get(key) as T };
+  if (memo === null) return { hit: false };
+  const hit = memo.get(key);
+  if (hit === undefined) return { hit: false };
+  return { hit: true, value: (hit === EPOCH_UNDEFINED ? undefined : hit) as T };
 }
 
 /** 防病态图；seen 已防环，此上限只限制遍历量 */
@@ -305,15 +312,23 @@ function mayHaveModuleSpec(source: string): boolean {
  * directly followed by a string literal). Standard `from "x"` / `require("x")`
  * / `import("x")` source is fully covered by the regex union above.
  */
+const AST_SPEC_IMPORT_RE = /\bimport\b/g;
+const AST_SPEC_REQUIRE_RE = /\brequire\b/g;
+const AST_SPEC_FROM_RE = /\bfrom\b/g;
+const AST_SPEC_REQUIRE_RESOLVE_RE = /\brequire\s*\.\s*resolve\b/;
+const AST_SPEC_DYNAMIC_IMPORT_LITERAL_RE = /^\s*\(\s*["']/;
+const AST_SPEC_STATIC_FROM_RE = /\bfrom\s*["']/;
+
 function astSpecsNeeded(source: string): boolean {
   if (!mayHaveModuleSpec(source)) return false;
-  if (/\brequire\s*\.\s*resolve\b/.test(source)) return true;
-  for (const m of source.matchAll(/\bimport\b/g)) {
+  if (AST_SPEC_REQUIRE_RESOLVE_RE.test(source)) return true;
+  AST_SPEC_IMPORT_RE.lastIndex = 0;
+  for (let m = AST_SPEC_IMPORT_RE.exec(source); m !== null; m = AST_SPEC_IMPORT_RE.exec(source)) {
     const rest = source.slice(m.index + 6);
     if (/^\s*\(/.test(rest)) {
       // Dynamic import: only directly quoted literals are covered by the
       // regex union; template/expression forms still need the AST fallback.
-      if (!/^\s*\(\s*["']/.test(rest)) return true;
+      if (!AST_SPEC_DYNAMIC_IMPORT_LITERAL_RE.test(rest)) return true;
       continue;
     }
     if (/^\s*["']/.test(rest)) return true;
@@ -323,13 +338,15 @@ function astSpecsNeeded(source: string): boolean {
     if (/^\s*\./.test(rest)) continue;
     const stmtEnd = rest.search(/[;\n]/);
     const head = stmtEnd >= 0 ? rest.slice(0, stmtEnd) : rest;
-    if (!/\bfrom\s*["']/.test(head)) return true;
+    if (!AST_SPEC_STATIC_FROM_RE.test(head)) return true;
   }
-  for (const m of source.matchAll(/\brequire\b/g)) {
+  AST_SPEC_REQUIRE_RE.lastIndex = 0;
+  for (let m = AST_SPEC_REQUIRE_RE.exec(source); m !== null; m = AST_SPEC_REQUIRE_RE.exec(source)) {
     const rest = source.slice(m.index + 7);
     if (!/^\s*\(\s*["']/.test(rest)) return true;
   }
-  for (const m of source.matchAll(/\bfrom\b/g)) {
+  AST_SPEC_FROM_RE.lastIndex = 0;
+  for (let m = AST_SPEC_FROM_RE.exec(source); m !== null; m = AST_SPEC_FROM_RE.exec(source)) {
     const rest = source.slice(m.index + 4);
     if (!/^\s*["']/.test(rest)) return true;
   }
@@ -344,6 +361,10 @@ function astSpecsNeeded(source: string): boolean {
  * 并集只可能比现状**多**（more misses），不会比现状**少**（never a stale hit）。
  */
 const EXTRACT_SPECS_FACT_PREFIX = "key:extractAllLoadSpecs:v1:";
+
+const SPEC_FROM_RE = /\bfrom\s*['"]([^'"]+)['"]/g;
+const SPEC_REQUIRE_RE = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+const SPEC_DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 function computeExtractAllLoadSpecs(source: string, filename?: string): string[] {
   const specs = new Set<string>();
@@ -368,12 +389,8 @@ function computeExtractAllLoadSpecs(source: string, filename?: string): string[]
       if (rec.fromPath) specs.add(rec.fromPath);
     }
   }
-  const patterns = [
-    /\bfrom\s*['"]([^'"]+)['"]/g,
-    /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ];
-  for (const re of patterns) {
+  for (const re of [SPEC_FROM_RE, SPEC_REQUIRE_RE, SPEC_DYNAMIC_IMPORT_RE]) {
+    re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(source))) specs.add(m[1]!);
   }
@@ -405,6 +422,7 @@ export function extractAllLoadSpecs(source: string, filename?: string): string[]
  * 多算的 dep 只带来额外 miss，绝不产生陈旧命中。LSP 隐式依赖登记共用。
  */
 export function sidecarSpecsOf(source: string): string[] {
+  if (!source.includes(".nudo.")) return [];
   return extractAllLoadSpecs(source).filter(
     (spec) =>
       (spec.startsWith(".") || spec.startsWith("/")) &&

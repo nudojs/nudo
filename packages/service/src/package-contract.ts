@@ -45,6 +45,7 @@ import {
   type NudoConstraint,
 } from "@nudojs/core";
 import { DIAG, memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
+import { fromDirOf } from "./path-fast.ts";
 import {
   resolveNpmNudoDetailed,
   resolveNpmJsEntryDetailed,
@@ -1394,7 +1395,7 @@ function executeTrustedContractRuntime(
           `trusted package contract relative import must target a *.nudo.js (or *.nudo.mjs) file: ${spec}`,
         );
       }
-      const target = isAbsolute(spec) ? resolve(spec) : resolve(dirname(resolve(fromFile)), spec);
+      const target = isAbsolute(spec) ? resolve(spec) : resolve(fromDirOf(fromFile), spec);
       if (!isInsideRoot(root, target)) {
         throw new PackageContractRuntimeError(
           `trusted package contract import '${spec}' escapes package root`,
@@ -2490,7 +2491,7 @@ function evaluateTrust(
 // ---------------------------------------------------------------------------
 
 function findNearestPackageRoot(fromFile: string): string | undefined {
-  const startDir = dirname(resolve(fromFile));
+  const startDir = fromDirOf(fromFile);
   return memoizeDepFingerprintEpoch(`nearest-pkg:${startDir}`, () =>
     findNearestPackageRootUncached(startDir),
   );
@@ -2858,7 +2859,7 @@ function resolvePackageContractForFileUncached(
   if (!isNodeModulesPath(fromFile)) return { kind: "none" };
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return { kind: "none" };
-  const runtimeCache = packageContractRuntimeCacheFor(dirname(resolve(fromFile)));
+  const runtimeCache = packageContractRuntimeCacheFor(fromDirOf(fromFile));
   const scan = scanPackageRoot(pkgRoot);
   const trust = evaluateTrust(
     packageNameFromRoot(pkgRoot) ?? scan.pkgName,
@@ -3068,7 +3069,7 @@ function packageContractFingerprintForFileUncached(fromFile: string): string | u
   if (!isNodeModulesPath(fromFile)) return undefined;
   const pkgRoot = findNearestPackageRoot(fromFile);
   if (!pkgRoot) return undefined;
-  const runtimeCache = packageContractRuntimeCacheFor(dirname(resolve(fromFile)));
+  const runtimeCache = packageContractRuntimeCacheFor(fromDirOf(fromFile));
   const scan = scanPackageRoot(pkgRoot);
   const trust = evaluateTrust(
     packageNameFromRoot(pkgRoot) ?? scan.pkgName,
@@ -3088,7 +3089,7 @@ function packageContractFingerprintForSpec(
   if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
     return undefined;
   }
-  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const fromDir = fromFile ? fromDirOf(fromFile) : process.cwd();
   return memoizeDepFingerprintEpoch(`pkg-fp-spec:${fromDir}\u0000${spec}`, () =>
     packageContractFingerprintForSpecUncached(spec, fromFile),
   );
@@ -3101,7 +3102,7 @@ function packageContractFingerprintForSpecUncached(
   if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
     return undefined;
   }
-  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const fromDir = fromFile ? fromDirOf(fromFile) : process.cwd();
   const runtimeCache = packageContractRuntimeCacheFor(fromDir);
   const trust = fromFile
     ? evaluateTrust(packageNameFromSpec(spec), fromFile, false)
@@ -3187,7 +3188,7 @@ function packageContractContentsForSpec(
   if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
     return undefined;
   }
-  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const fromDir = fromFile ? fromDirOf(fromFile) : process.cwd();
   return memoizeDepFingerprintEpoch(
     `pkg-contents-spec:${fromDir}\u0000${spec}`,
     () => packageContractContentsForSpecUncached(spec, fromFile),
@@ -3201,7 +3202,7 @@ function packageContractContentsForSpecUncached(
   if (!spec || spec.startsWith(".") || spec.startsWith("/") || spec.startsWith("node:")) {
     return undefined;
   }
-  const fromDir = fromFile ? dirname(resolve(fromFile)) : process.cwd();
+  const fromDir = fromFile ? fromDirOf(fromFile) : process.cwd();
   const detailed = resolveNpmNudoDetailed(spec, fromDir);
   if (detailed.error || !detailed.pkgDir || !detailed.path) return undefined;
   const trust = fromFile

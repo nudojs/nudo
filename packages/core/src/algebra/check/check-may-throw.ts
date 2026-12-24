@@ -65,6 +65,7 @@ import {
   errorTypeAbs,
   setMayThrowCollector,
   runWithMayThrowSession,
+  runWithMayThrowSessionSync,
   throwAbsToKinds,
   type MayThrowEffect,
 } from "../diagnostics/may-throw.ts";
@@ -133,7 +134,7 @@ export function collectEntryMayThrows(
     ...opts,
     inject: injectForFunctionScope(opts.inject, fnName, file),
   };
-  return runWithMayThrowSession(() => {
+  return runWithMayThrowSessionSync(() => {
     setMayThrowCollector((e) => effects.push(e));
     try {
       // P2-a：L2 throws 求值 evaluator 优先（may-throw 效果通道共享

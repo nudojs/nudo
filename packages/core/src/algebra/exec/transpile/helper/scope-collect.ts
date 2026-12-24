@@ -9,7 +9,7 @@
  * - freeAssignedCache / mutatorRecvCache（导出面：跨发射器共享的节点身份
  *   缓存，消费方一律经 helpers.ts facade 取同一绑定，不得复制）。
  */
-import type { Node, Statement, VariableDeclaration } from "@babel/types";
+import { VISITOR_KEYS, type Node, type Statement, type VariableDeclaration } from "@babel/types";
 import type { ForkCaptureScope, ForkDeclScope, TranspileOptions } from "../types.ts";
 import { isStatefulMethodName } from "../ops.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
@@ -983,11 +983,18 @@ function collectMutatedBindingsAndProps(
         collectPatternNames(left, vars);
       }
     }
-    for (const key of Object.keys(n)) {
+    const childKeys: readonly string[] =
+      (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type ?? ""] ??
+      Object.keys(n);
+    for (let i = 0; i < childKeys.length; i++) {
+      const key = childKeys[i]!;
       if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
       const child = n[key];
       if (Array.isArray(child)) {
-        for (const c of child) if (c && typeof c === "object") stack.push(c);
+        for (let j = 0; j < child.length; j++) {
+          const c = child[j];
+          if (c && typeof c === "object") stack.push(c);
+        }
       } else if (child && typeof child === "object") stack.push(child);
     }
   }

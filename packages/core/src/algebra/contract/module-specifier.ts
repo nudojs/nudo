@@ -24,7 +24,7 @@
 
 /** POSIX `path.extname` 的字符串实现（返回与 node:path 逐字一致；core 不引 path）。 */
 export function posixExtname(p: string): string {
-  const s = p.replace(/\\/g, "/");
+  const s = p.includes("\\") ? p.replace(/\\/g, "/") : p;
   let startDot = -1;
   let startPart = 0;
   let end = -1;
@@ -83,11 +83,24 @@ export const TS_SOURCE_EXTS_FOR_BARE: readonly string[] = [
  * **不看引用方**；不带产物后缀 ⇒ 空数组。
  */
 export function nodeNextSourceSpecs(spec: string): string[] {
-  const m = /\.(js|jsx|mjs|cjs)$/.exec(spec);
-  if (!m) return [];
-  const exts = SOURCE_EXTS_OF.get(`.${m[1]}`);
+  const len = spec.length;
+  let exts: readonly string[] | undefined;
+  let suffixLen = 0;
+  if (len >= 3 && spec.endsWith(".js")) {
+    exts = SOURCE_EXTS_OF.get(".js");
+    suffixLen = 3;
+  } else if (len >= 4 && spec.endsWith(".jsx")) {
+    exts = SOURCE_EXTS_OF.get(".jsx");
+    suffixLen = 4;
+  } else if (len >= 4 && spec.endsWith(".mjs")) {
+    exts = SOURCE_EXTS_OF.get(".mjs");
+    suffixLen = 4;
+  } else if (len >= 4 && spec.endsWith(".cjs")) {
+    exts = SOURCE_EXTS_OF.get(".cjs");
+    suffixLen = 4;
+  }
   if (!exts) return [];
-  const stem = spec.slice(0, -m[0].length);
+  const stem = spec.slice(0, len - suffixLen);
   return exts.map((ext) => `${stem}${ext}`);
 }
 
@@ -109,13 +122,26 @@ export function nodeNextSpecRewrites(spec: string, fromFile: string): string[] {
  * - 其它（`.ts` / `.cjs` / `.json` …）⇒ 空：路径就是文件本身。
  */
 export function tsSourceCandidatesOf(file: string): string[] {
-  const f = file.replace(/\\/g, "/");
+  const f = file.includes("\\") ? file.replace(/\\/g, "/") : file;
   const name = f.slice(f.lastIndexOf("/") + 1);
-  const m = /\.(js|jsx|mjs|cjs)$/.exec(name);
-  if (m) {
-    const exts = SOURCE_EXTS_OF.get(`.${m[1]}`);
-    if (!exts) return [];
-    return exts.map((ext) => `${f.slice(0, -m[0].length)}${ext}`);
+  let exts: readonly string[] | undefined;
+  let suffixLen = 0;
+  if (name.endsWith(".js")) {
+    exts = SOURCE_EXTS_OF.get(".js");
+    suffixLen = 3;
+  } else if (name.endsWith(".jsx")) {
+    exts = SOURCE_EXTS_OF.get(".jsx");
+    suffixLen = 4;
+  } else if (name.endsWith(".mjs")) {
+    exts = SOURCE_EXTS_OF.get(".mjs");
+    suffixLen = 4;
+  } else if (name.endsWith(".cjs")) {
+    exts = SOURCE_EXTS_OF.get(".cjs");
+    suffixLen = 4;
+  }
+  if (exts) {
+    const stem = f.slice(0, f.length - suffixLen);
+    return exts.map((ext) => `${stem}${ext}`);
   }
   // 名字里带点但不是产物后缀（`.eslintrc` 这类点文件 / `lib.d`）：不是无扩展名的
   // 模块名，也没有对应的 TS 源约定

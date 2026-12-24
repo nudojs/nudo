@@ -176,7 +176,13 @@ export async function analyzeFileCheckDiagnosticsAsync(
     if (isAnalysisMemoryBudgetArmed()) await yieldAnalysisMacrotask();
     enforceSharedWriteBoundary();
     releaseAnalysisCachesUnderMemoryPressure();
-    await preloadAnalysisEnvs(filePath, source);
+    if (prepared?.envPreloaded === true) {
+      // The CLI check host already awaited the same project/file preload; keep
+      // the watch reverse-edge registration without re-parsing env directives.
+      noteEnvPathDeps(filePath, source);
+    } else {
+      await preloadAnalysisEnvs(filePath, source);
+    }
     return asNestedRootAnalysis(() =>
       withDepFingerprintEpoch(() => {
         const internalBefore = getEvalFallbackStats().internal;
