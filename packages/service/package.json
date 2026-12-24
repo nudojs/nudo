@@ -51,9 +51,9 @@
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
-    "@babel/core": "^7.29.0",
-    "@babel/traverse": "^8.1.5",
-    "@babel/types": "^8.1.5",
+    "@babel/core": "^7.29.21",
+    "@babel/traverse": "^8.1.8",
+    "@babel/types": "^8.1.8",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
     "@nudojs/harvester": "workspace:*",
@@ -64,9 +64,9 @@
     "prepublishOnly": "tsup src/index.ts src/analysis.ts src/evaluator/evaluator-api.ts src/emit/index.ts src/package-contract-worker.ts --format esm --dts"
   },
   "devDependencies": {
-    "@babel/preset-react": "^7.28.5",
-    "@babel/preset-typescript": "^7.28.5",
-    "@types/node": "^26.6.11",
+    "@babel/preset-react": "^7.29.17",
+    "@babel/preset-typescript": "^7.29.17",
+    "@types/node": "^26.6.12",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
