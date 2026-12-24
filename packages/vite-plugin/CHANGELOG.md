@@ -1,5 +1,78 @@
 # vite-plugin-nudo
 
+## 0.7.13
+
+### Patch Changes
+
+- b494b37: Vite plugin dependency watch and HMR integration.
+  
+  - Analysis reads the sidecar (`*.nudo.js` / `*.nudo.ts`), path-env templates, the project `package.json` and `@nudo:`-loaded modules outside Vite's module graph. The plugin now registers those files via `addWatchFile` for Rollup/Vite watch builds.
+  - In dev, `hotUpdate` (Vite 6+) and `handleHotUpdate` (Vite 5) map changes to non-runtime dependency files back to the affected source modules so Vite re-transforms them; ordinary runtime module HMR stays with Vite. The dependency reverse map is cleared at `buildStart` and config resolution, retained across `watchChange`, and `addWatchFile` is skipped safely when a host context lacks it.
+- Updated dependencies [097105e]
+- Updated dependencies [4b10f08]
+- Updated dependencies [9423059]
+- Updated dependencies [134bdc3]
+- Updated dependencies [2c38ea6]
+- Updated dependencies [6273db8]
+- Updated dependencies [1226cfb]
+- Updated dependencies [ebba810]
+- Updated dependencies [13ddf48]
+- Updated dependencies [9f49dd3]
+- Updated dependencies [dd9681b]
+- Updated dependencies [8de1a9d]
+- Updated dependencies [5cf5b80]
+- Updated dependencies [93261e0]
+- Updated dependencies [6a9acc8]
+- Updated dependencies [50d7471]
+- Updated dependencies [5ae0c62]
+- Updated dependencies [9d737d9]
+- Updated dependencies [6ec1c94]
+- Updated dependencies [caf0868]
+- Updated dependencies [4cce787]
+- Updated dependencies [af9af8e]
+- Updated dependencies [77c22c5]
+- Updated dependencies [58cbdde]
+- Updated dependencies [f6aeb62]
+- Updated dependencies [1b7fb76]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [a8e5c45]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [0801793]
+- Updated dependencies [aaaa570]
+- Updated dependencies [cb54398]
+- Updated dependencies [c2fe92a]
+- Updated dependencies [b329a21]
+- Updated dependencies [e26e9ca]
+- Updated dependencies [420d3f5]
+- Updated dependencies [d724726]
+- Updated dependencies [724f03e]
+- Updated dependencies [ed11c1f]
+- Updated dependencies [7c0340d]
+- Updated dependencies [1a113c3]
+- Updated dependencies [2d1651f]
+- Updated dependencies [b4ce9d2]
+- Updated dependencies [0bb7673]
+- Updated dependencies [9baa7a1]
+- Updated dependencies [24e089e]
+- Updated dependencies [097105e]
+- Updated dependencies [cb54398]
+- Updated dependencies [6f27146]
+- Updated dependencies [cb54398]
+- Updated dependencies [452b288]
+- Updated dependencies [2a09446]
+- Updated dependencies [51d2777]
+- Updated dependencies [9376b28]
+- Updated dependencies [2d17108]
+- Updated dependencies [cb54398]
+- Updated dependencies [237b573]
+- Updated dependencies [83d5b57]
+- Updated dependencies [dd9681b]
+- Updated dependencies [83d5b57]
+- Updated dependencies [f7a7cb3]
+- Updated dependencies [c2fe92a]
+  - @nudojs/core@1.24.0
+  - @nudojs/service@1.16.0
+
 ## 0.7.12
 
 ### Patch Changes
