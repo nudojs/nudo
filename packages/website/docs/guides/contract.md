@@ -120,10 +120,7 @@ What review changed: `qty` tightened from the widened `number()` to `number().in
 **3. Gate.** The accepted sidecar auto-binds and `check` turns green — signatures now show the constrained faces:
 
 ```text
-nudo check  src/lib.js
-OK
-  0 error · 0 warning · 0 info · 3 fn
-
+nudo check  src/lib.js  OK  0 error · 0 warning · 0 info · 3 fn
 signatures
   lineTotal(qty: number, price: number) => number
   greet(user: { name: string }) => string
@@ -139,9 +136,9 @@ lineTotal(-1, 5); // ⊭ qty > 0 → nudo:constraint-violated
 ```text
 issues
   [ERROR L16 lineTotal] lineTotal[qty]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   -1  #exact
-      expected: qty > 0
-      → use a value satisfying qty > 0, or relax the precondition on qty
+    actual:   -1  #exact
+    expected: qty > 0
+    → use a value satisfying qty > 0, or relax the precondition on qty
 ```
 
 ## Contracts first (Contracts style)
@@ -280,18 +277,14 @@ wrap("hot");
 `check` compares the persisted segment against today's recomputed domain and **warns** — the call is not an error, because `generated` never enforces:
 
 ```text
-nudo check  src/tags.js
-OK
-  0 error · 2 warning · 0 info · 1 fn
-
+nudo check  src/tags.js  OK  0 error · 2 warning · 0 info · 1 fn
 signatures
   wrap(text: number) => string
-
 issues
   [WARNING L5 wrap] wrap[text]: persisted @generated segment ≠ today's call-site domain  (nudo:contract-drift)
-      → re-run nudo contract --emit to refresh the generated segment, or check the call sites of text
+    → re-run nudo contract --emit to refresh the generated segment, or check the call sites of text
   [WARNING L5 wrap] wrap[return]: persisted @generated segment ≠ today's inferred return  (nudo:contract-drift)
-      → re-run nudo contract --emit to refresh the generated segment, or check the return value
+    → re-run nudo contract --emit to refresh the generated segment, or check the return value
 ```
 
 `nudo:contract-drift` is a **warning — it does not gate exit** (the run above exits 0). Refresh when the new usage is intentional (`nudo contract --emit src/tags.js` prints the same `Updated … written: wrap` summary and the segment becomes `fn({ text: lit("hot") }, lit("(hot)"))`); with unchanged evidence the re-run is a no-op (`src/tags.js: no contract changes`).

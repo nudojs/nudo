@@ -45,11 +45,10 @@ export const scale = fn({ x: number().gt(0) }, number());
 ```text
 signatures
   scale(x: number) => number
-
 issues
   [ERROR L6 scale] scale[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: x > 0
+    actual:   0  #exact
+    expected: x > 0
 ```
 
 The evidence from `scale(5)` keeps the entry from staying bare `any`; the contract turns `x > 0` into a checkable obligation. `if` is **not** a contract — obligations come only from declarations you accept.

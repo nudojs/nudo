@@ -320,18 +320,14 @@ pnpm run nudo -- check path/to/file.js
 ### 5.3 报告示意
 
 ```
-nudo check  src/validators.js
-FAILED
-  1 error · 0 warning · 0 info · 1 fn
-
+nudo check  src/validators.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 signatures
   needsPositive(x: number) => number
-
 issues
   [ERROR L12 needsPositive] needsPositive[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   -1  #exact
-      expected: x > 0
-      → use a value satisfying x > 0, or relax the precondition on x
+    actual:   -1  #exact
+    expected: x > 0
+    → use a value satisfying x > 0, or relax the precondition on x
 ```
 
 - **signatures**：默认一行摘要且**成功也打印**；`--verbose` 展开 `term:` / `pred:` / `conf:`；代数面用 `check --abs`

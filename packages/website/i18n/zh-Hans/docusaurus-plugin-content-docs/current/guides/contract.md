@@ -120,10 +120,7 @@ export const tag = fn({ label: string() }, string());
 **3. 门禁。** 被接受的侧车自动绑定，`check` 转绿 —— 签名展示的是受约束后的面：
 
 ```text
-nudo check  src/lib.js
-OK
-  0 error · 0 warning · 0 info · 3 fn
-
+nudo check  src/lib.js  OK  0 error · 0 warning · 0 info · 3 fn
 signatures
   lineTotal(qty: number, price: number) => number
   greet(user: { name: string }) => string
@@ -139,9 +136,9 @@ lineTotal(-1, 5); // ⊭ qty > 0 → nudo:constraint-violated
 ```text
 issues
   [ERROR L16 lineTotal] lineTotal[qty]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   -1  #exact
-      expected: qty > 0
-      → use a value satisfying qty > 0, or relax the precondition on qty
+    actual:   -1  #exact
+    expected: qty > 0
+    → use a value satisfying qty > 0, or relax the precondition on qty
 ```
 
 ## 契约优先（契约层风格）
@@ -277,18 +274,14 @@ wrap("hot");
 `check` 把已固化段与今日重算的域对比并**警告** —— 调用本身不是错误，因为 `generated` 永不执法：
 
 ```text
-nudo check  src/tags.js
-OK
-  0 error · 2 warning · 0 info · 1 fn
-
+nudo check  src/tags.js  OK  0 error · 2 warning · 0 info · 1 fn
 signatures
   wrap(text: number) => string
-
 issues
   [WARNING L5 wrap] wrap[text]: persisted @generated segment ≠ today's call-site domain  (nudo:contract-drift)
-      → re-run nudo contract --emit to refresh the generated segment, or check the call sites of text
+    → re-run nudo contract --emit to refresh the generated segment, or check the call sites of text
   [WARNING L5 wrap] wrap[return]: persisted @generated segment ≠ today's inferred return  (nudo:contract-drift)
-      → re-run nudo contract --emit to refresh the generated segment, or check the return value
+    → re-run nudo contract --emit to refresh the generated segment, or check the return value
 ```
 
 `nudo:contract-drift` 是 **warning —— 不挡 exit**（上面这次运行退出码为 0）。新用法是有意的就刷新（`nudo contract --emit src/tags.js` 打印同样的 `Updated … written: wrap` 摘要，段变为 `fn({ text: lit("hot") }, lit("(hot)"))`）；证据未变时重跑为 no-op（`src/tags.js: no contract changes`）。

@@ -46,24 +46,19 @@ npx nudojs check calc.js
 ```
 
 ```text
-nudo check  calc.js
-FAILED
-  2 error · 0 warning · 0 info · 2 fn
-
+nudo check  calc.js  FAILED  2 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: any) => number | string  throws TypeError
   formatName(first: any, last: any) => string  throws TypeError
-
 issues
   [ERROR L1 scale] scale (export): may throw TypeError  (nudo:entry-may-throw)
   [ERROR L5 formatName] formatName (export): may throw TypeError  (nudo:entry-may-throw)
-
 onboarding
-  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
+  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
-    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
+  nudo init — write a near-strict baseline config (unconstrained L2 → warning)
+  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file
+  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings
 ```
 
 `onboarding` 块只出现在「纯净」项目——没有任何 `@nudo:*` 指令、任何位置都没有 `nudo` 配置。加上二者之一（下一节就会加）它即消失；门禁结果本身不变。
@@ -115,19 +110,15 @@ npx nudojs check calc.js
 ```
 
 ```text
-nudo check  calc.js
-FAILED
-  1 error · 0 warning · 0 info · 2 fn
-
+nudo check  calc.js  FAILED  1 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: number) => number
   formatName(first: string, last: string) => string
-
 issues
   [ERROR L12 scale] scale[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: x > 0
-      → use a value satisfying x > 0, or relax the precondition on x
+    actual:   0  #exact
+    expected: x > 0
+    → use a value satisfying x > 0, or relax the precondition on x
 ```
 
 违例按调用点上报。修正调用（或放宽契约）后 `check` 通过——仍会打印签名。
@@ -149,18 +140,14 @@ npx nudojs check calc.js
 ```
 
 ```text
-nudo check  calc.js
-OK
-  0 error · 0 warning · 0 info · 2 fn
-
+nudo check  calc.js  OK  0 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: number) => number
   formatName(first: string, last: string) => string
-
 (no issues)
 ```
 
-变绿了——签名照常打印；只有 `OK` / `FAILED` 行和退出码（`0`）说明门禁是否通过。闭环还剩两个落点：
+变绿了——签名照常打印；只有 header 里的 `OK` / `FAILED` 状态和退出码（`0`）说明门禁是否通过。闭环还剩两个落点：
 
 - **CI** —— 把 `nudo check` 接入 GitHub Actions：[CI 集成 → GitHub Actions](../guides/check.md#github-actions)
 - **IDE** —— VS Code 里的悬浮、内联提示与用例切换：[VS Code 指南](../guides/vscode.md)

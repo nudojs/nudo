@@ -490,15 +490,12 @@ export const sim = fn(
 
 ```text
 $ nudo check sim.js
-OK
-  0 error · 0 warning · 1 info · 1 fn
-
+nudo check  sim.js  OK  0 error · 0 warning · 1 info · 1 fn
 signatures
   sim(d: number, max: number) => number
-
 issues
   [INFO sim] sim: return contract proved via @nudo:assume d <= max  (nudo:assume-relied)
-      → @nudo:assume is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
+    → @nudo:assume is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
 ```
 
 去掉 `@nudo:assume` 行，同一文件 + 侧车**诚实保留为证不出**——warning `nudo:unproven-return`：
@@ -618,15 +615,12 @@ export const levenshtein = fn(
 
 ```text
 $ nudo check levenshtein.js --ignore-throws RangeError
-OK
-  0 error · 0 warning · 1 info · 1 fn
-
+nudo check  levenshtein.js  OK  0 error · 0 warning · 1 info · 1 fn
 signatures
   levenshtein(a: string, b: string) => 0 | number  throws RangeError
-
 issues
   [INFO levenshtein] levenshtein: return contract proved via @nudo:invariant dp[*][*] >= 0  (nudo:invariant-relied)
-      → @nudo:invariant is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
+    → @nudo:invariant is a user-supplied axiom — falsify it with concrete @nudo:case runs (nudo test)
 ```
 
 `--ignore-throws RangeError` 为合法的 `Array.from({ length: m + 1 })` array-like 长度 may-throw 拆分 L2 预期（抽象长度上界不可判，native `{ length: 2 ** 32 }` 确实抛）——签名面仍诚实保留 `throws RangeError`。
@@ -673,33 +667,24 @@ export function clampPercent(n) {
 **输出（`nudo check`）：**
 
 ```text
-nudo check  clamp.js
-OK
-  0 error · 0 warning · 0 info · 1 fn
-
+nudo check  clamp.js  OK  0 error · 0 warning · 0 info · 1 fn
 signatures
   clampPercent(n: any) => any  throws RangeError
-
 (no issues)
 ```
 
 去掉申报后，同一函数 L2 失败 —— `throw RangeError` 未消化：
 
 ```text
-nudo check  clamp.js
-FAILED
-  1 error · 0 warning · 0 info · 1 fn
-
+nudo check  clamp.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 signatures
   clampPercent(n: any) => any  throws RangeError
-
 issues
   [ERROR L1 clampPercent] clampPercent (export): may throw RangeError  (nudo:entry-may-throw)
-      actual:   clampPercent(n: any) => any    throws RangeError
-      expected: entry total, or @nudo:throws / try-catch
-      → throw RangeError → @nudo:throws RangeError / refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
-
+    actual:   clampPercent(n: any) => any    throws RangeError
+    expected: entry total, or @nudo:throws / try-catch
+    → throw RangeError → @nudo:throws RangeError / refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 docs
   nudo:entry-may-throw → https://nudojs.github.io/nudo/docs/reference/diagnostics#nudo-entry-may-throw
 ```

@@ -38,11 +38,10 @@ scale(0)          ⊭ x > 0                  // actual 0 · expected x > 0
 ```text
 signatures
   scale(x: number) => number
-
 issues
   [ERROR L7 scale] scale[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: x > 0
+    actual:   0  #exact
+    expected: x > 0
 ```
 
 [Open in the Playground](/playground).

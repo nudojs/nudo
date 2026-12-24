@@ -44,35 +44,30 @@ nudo check user.js
 ```
 
 ```text
-nudo check  user.js
-FAILED
-  2 error · 0 warning · 2 info · 3 fn
-
+nudo check  user.js  FAILED  2 error · 0 warning · 2 info · 3 fn
 signatures
   getName(user: any) => any  throws TypeError
   subtract(a: any, b: any) => number  throws TypeError
   clamp(n: any, lo: any, hi: any) => any
-
 issues
   [ERROR L1 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   getName(user: any) => any    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → property 'name' on any (unconstrained value) → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   getName(user: any) => any    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → property 'name' on any (unconstrained value) → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L5 subtract] subtract (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   subtract(a: any, b: any) => number    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   subtract(a: any, b: any) => number    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [INFO L1] export 'getName' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
   [INFO L5] export 'subtract' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
-
 onboarding
-  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
+  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
-    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
+  nudo init — write a near-strict baseline config (unconstrained L2 → warning)
+  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file
+  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings
 ```
 
 The `onboarding` block is printed only when the whole run is pristine — zero `@nudo:*` directives, zero `nudo` config — and every error is L2. It never changes the exit code and disappears once a directive or config exists.
@@ -308,8 +303,7 @@ nudo check src/ --summary
 
 # failing batch -> compact affected-file report(s) + aggregate line
 nudo check src/ --summary
-#   nudo check  src/utils.js
-#   FAILED
+#   nudo check  src/utils.js  FAILED  1 error · 0 warning · 0 info · 1 fn
 #     ...
 #   issues
 #     ...

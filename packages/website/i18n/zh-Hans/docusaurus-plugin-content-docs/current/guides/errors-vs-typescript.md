@@ -18,10 +18,7 @@ npx nudojs check errors-vs-typescript.js
 ```
 
 ```text
-nudo check  errors-vs-typescript.js
-FAILED
-  12 error · 0 warning · 1 info · 10 fn
-
+nudo check  errors-vs-typescript.js  FAILED  12 error · 0 warning · 1 info · 10 fn
 signatures
   setDelay(ms: number) => number
   greet(u: { id: number, name: string }) => string
@@ -62,10 +59,10 @@ export const setDelay = fn({ ms: number().gt(0) }, number());
 
 ```text
   [ERROR L7 setDelay] setDelay[ms]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: ms > 0
-      → use a value satisfying ms > 0, or relax the precondition on ms
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   0  #exact
+    expected: ms > 0
+    → use a value satisfying ms > 0, or relax the precondition on ms
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 2. shape 缺字段 — `greet({ id: 2 })`
@@ -91,10 +88,10 @@ export const greet = fn({ u: shape({ id: number(), name: string() }) }, string()
 
 ```text
   [ERROR L14 greet] greet[u]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   { id: 2 }  #exact
-      expected: missing field u.name
-      → add the missing field u.name
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   { id: 2 }  #exact
+    expected: missing field u.name
+    → add the missing field u.name
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 3. 重赋值丢槽 — `config = { host: "y" }`
@@ -113,10 +110,10 @@ config = { host: "y" };               // missing slot port
 
 ```text
   [ERROR L19 config] config: assignment ⊭ existing shape  (nudo:assign-mismatch)
-      actual:   { host: "y" }  #exact
-      expected: { host: "api", port: 3000 }  #exact
-      → missing slot port
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   { host: "y" }  #exact
+    expected: { host: "api", port: 3000 }  #exact
+    → missing slot port
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 4. 入口 may-throw — `user.name`
@@ -134,10 +131,10 @@ export function getName(user) {
 
 ```text
   [ERROR L21 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   getName(user: any) => any    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → property 'name' on any (unconstrained value) → @nudo:throws TypeError / refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   getName(user: any) => any    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → property 'name' on any (unconstrained value) → @nudo:throws TypeError / refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 5. 返回契约 — `> 0` 之下 `return 0`
@@ -162,10 +159,10 @@ export const bad = fn({}, number().gt(0));
 
 ```text
   [ERROR bad] bad: return value ⊭ @nudo:contract return number().gt(0)  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: return > 0
-      → return a value satisfying > 0
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   0  #exact
+    expected: return > 0
+    → return a value satisfying > 0
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 6. 真实 JS `+` — `inc("7")` vs 契约
@@ -195,15 +192,15 @@ export const incPositive = fn({ x: number().gt(0) }, number());
 
 ```text
   [ERROR L31 inc] inc (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   inc(x: any) => number | string    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → ToNumeric/ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   inc(x: any) => number | string    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → ToNumeric/ToNumber coercion of abstract operand → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L40 incPositive] incPositive[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   -1  #exact
-      expected: x > 0
-      → use a value satisfying x > 0, or relax the precondition on x
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   -1  #exact
+    expected: x > 0
+    → use a value satisfying x > 0, or relax the precondition on x
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 7. 原始类型重赋值 — `n = "str"`
@@ -221,10 +218,10 @@ n = "str"; // "str" ⊭ number
 
 ```text
   [ERROR L44 n] n: assignment ⊭ existing shape  (nudo:assign-mismatch)
-      actual:   "str"  #exact
-      expected: 2  #exact
-      → prim string ⊭ prim number
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   "str"  #exact
+    expected: 2  #exact
+    → prim string ⊭ prim number
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 8. 长度界 — `tag("")`
@@ -250,10 +247,10 @@ export const tag = fn({ s: string().min(1) }, string());
 
 ```text
   [ERROR L51 tag] tag[s]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   ""  #exact
-      expected: length(s) ≥ 1
-      → use a value whose length is ≥ 1, or relax the precondition on s
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   ""  #exact
+    expected: length(s) ≥ 1
+    → use a value whose length is ≥ 1, or relax the precondition on s
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 9. 多违例一次给全 — `arm(-1)` + `bump(0)`
@@ -286,15 +283,15 @@ export const bump = fn({ x: number().gt(0) }, number());
 
 ```text
   [ERROR L63 arm] arm[ms]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   -1  #exact
-      expected: ms > 0
-      → use a value satisfying ms > 0, or relax the precondition on ms
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   -1  #exact
+    expected: ms > 0
+    → use a value satisfying ms > 0, or relax the precondition on ms
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [ERROR L64 bump] bump[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: x > 0
-      → use a value satisfying x > 0, or relax the precondition on x
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   0  #exact
+    expected: x > 0
+    → use a value satisfying x > 0, or relax the precondition on x
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 10. 修复路径 — `fix: nudo contract --draft`
@@ -319,10 +316,10 @@ export const cooldown = fn({ ms: number().gt(0) }, number());
 
 ```text
   [ERROR L70 cooldown] cooldown[ms]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: ms > 0
-      → use a value satisfying ms > 0, or relax the precondition on ms
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   0  #exact
+    expected: ms > 0
+    → use a value satisfying ms > 0, or relax the precondition on ms
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
 ```
 
 ## 另见

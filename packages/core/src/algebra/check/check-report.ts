@@ -1128,15 +1128,70 @@ export function budgetAttributionSegs(b: {
 }
 
 /**
+ * Budget 截断后的归因说明行（check 面与 health 面共用文案）。
+ * 只返回 `→ ...` 文本。
+ */
+function budgetGuidanceText(b: NonNullable<CheckReport["budget"]>): string {
+  const onlyLoop =
+    b.loopTruncated &&
+    !b.callTruncated &&
+    !b.evalCallTruncated &&
+    !b.forkTruncated &&
+    !b.unionTruncated;
+  // 只有联合宽度触发：归因行不得指向抬预算（宽度上限不是旋钮）
+  const onlyUnion =
+    b.unionTruncated &&
+    !b.cycleTruncated &&
+    !b.loopTruncated &&
+    !b.callTruncated &&
+    !b.evalCallTruncated &&
+    !b.forkTruncated;
+  return b.cycleTruncated
+    ? `→ some results widened to unknown (not a contract failure) — includes call cycles (same abstract args; a budget cannot lift them)`
+    : onlyLoop
+      ? `→ loop state widened (iteration budget, not a contract failure) — @nudo:budget does not apply; make the bound data-dependent or pin with @nudo:case / @nudo:contract`
+      : onlyUnion
+        ? `→ a union of possible values widened to unknown (width bound, not a contract failure) — @nudo:budget does not apply; narrow the value earlier or pin with @nudo:case`
+        : `→ some results widened to unknown (not a contract failure) — raise @nudo:budget / nudo.analysis.maxForks or simplify recursion`;
+}
+
+/** 单条签名的人类面展示文本。 */
+function signatureDisplayLine(s: CheckReport["signatures"][number]): string {
+  const paramStr =
+    s.paramTypes && s.paramTypes.length > 0
+      ? s.params.map((p, i) => `${p}: ${s.paramTypes![i] ?? "any"}`).join(", ")
+      : s.params.join(", ");
+  const throwsStr = s.throws ? `  throws ${s.throws}` : "";
+  // display 是**人类面口径**的 shape 渲染（Bug 413 起与机器面同源），
+  // 可含嵌套 `=>`；禁止用 `=>` regex 抠返回（HOF 会误截成 `? }`）。
+  const displayBase = s.display.replace(/\s+throws\s+[\s\S]+$/, "").trim();
+  const shapeK = s.abs?.shape?.k;
+  const looksLikeFakeAny =
+    shapeK === "any" && displayBase.length > 0 && !/^any(\b|$)/.test(displayBase);
+  // 返回位：截断的声明域已换成注解原文（`returnType`）时不得再重渲 abs
+  // （重渲 = 几万字符的有界展开）；其余照旧按 abs 渲。
+  const retStr =
+    !looksLikeFakeAny && shapeK
+      ? s.returnType || formatShape(s.abs) || displayBase.replace(/\s+#\w+$/, "").trim()
+      : displayBase.replace(/\s+#\w+$/, "").trim();
+  return `${s.name}(${paramStr}) => ${retStr}${throwsStr}`;
+}
+
+/**
  * Nudo 原生报告：Abs 签名表 + actual ⊭ expected。
  * 不是 tsc 输出的换皮。
+ *
+ * 默认人类面即无损紧凑排版：去掉装饰性空行与多余缩进，header 单行，
+ * 但保留全部签名、budget 归因、issue 字段、修复命令、onboarding 与
+ * 可点击 docs 链接。不添加第二套人类格式；机器面用 --json / --gitlab。
  */
-export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = {}): string {
+export function formatCheckReport(
+  r: CheckReport,
+  opts: { verbose?: boolean } = {},
+): string {
   const lines: string[] = [];
-  lines.push(`nudo check  ${r.file}`);
-  lines.push(r.ok ? "OK" : "FAILED");
   lines.push(
-    `  ${r.summary.errors} error · ${r.summary.warnings} warning · ${r.summary.infos} info · ${r.summary.functions} fn`,
+    `nudo check  ${r.file}  ${r.ok ? "OK" : "FAILED"}  ${r.summary.errors} error · ${r.summary.warnings} warning · ${r.summary.infos} info · ${r.summary.functions} fn`,
   );
 
   // A2：预算截断必须上屏——用户要能知道结果何时被 widen。
@@ -1144,58 +1199,16 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
   // 空段 ⇔ 纯 cycle 触发的兜底段由共享构建器负责。
   if (r.budget?.truncated) {
     const b = r.budget;
-    const onlyLoop =
-      b.loopTruncated &&
-      !b.callTruncated &&
-      !b.evalCallTruncated &&
-      !b.forkTruncated &&
-      !b.unionTruncated;
-    // 只有联合宽度触发：归因行不得指向抬预算（宽度上限不是旋钮）
-    const onlyUnion =
-      b.unionTruncated &&
-      !b.cycleTruncated &&
-      !b.loopTruncated &&
-      !b.callTruncated &&
-      !b.evalCallTruncated &&
-      !b.forkTruncated;
     const { segs } = budgetAttributionSegs(b);
-    lines.push("");
-    lines.push("budget");
-    lines.push(`  truncated  ${segs.join(" · ")}`);
-    lines.push(
-      r.budget.cycleTruncated
-        ? `  → some results widened to unknown (not a contract failure) — includes call cycles (same abstract args; a budget cannot lift them)`
-        : onlyLoop
-          ? `  → loop state widened (iteration budget, not a contract failure) — @nudo:budget does not apply; make the bound data-dependent or pin with @nudo:case / @nudo:contract`
-          : onlyUnion
-            ? `  → a union of possible values widened to unknown (width bound, not a contract failure) — @nudo:budget does not apply; narrow the value earlier or pin with @nudo:case`
-            : `  → some results widened to unknown (not a contract failure) — raise @nudo:budget / nudo.analysis.maxForks or simplify recursion`,
-    );
+    lines.push(`budget  truncated  ${segs.join(" · ")}`);
+    lines.push(`  ${budgetGuidanceText(b)}`);
   }
 
   // 签名始终上屏（成功也不静默）；入口 any 不得打成 unknown（design §1.1）
   if (r.signatures.length > 0) {
-    lines.push("");
     lines.push("signatures");
     for (const s of r.signatures) {
-      const paramStr =
-        s.paramTypes && s.paramTypes.length > 0
-          ? s.params.map((p, i) => `${p}: ${s.paramTypes![i] ?? "any"}`).join(", ")
-          : s.params.join(", ");
-      const throwsStr = s.throws ? `  throws ${s.throws}` : "";
-      // display 是**人类面口径**的 shape 渲染（Bug 413 起与机器面同源），
-      // 可含嵌套 `=>`；禁止用 `=>` regex 抠返回（HOF 会误截成 `? }`）。
-      const displayBase = s.display.replace(/\s+throws\s+[\s\S]+$/, "").trim();
-      const shapeK = s.abs?.shape?.k;
-      const looksLikeFakeAny =
-        shapeK === "any" && displayBase.length > 0 && !/^any(\b|$)/.test(displayBase);
-      // 返回位：截断的声明域已换成注解原文（`returnType`）时不得再重渲 abs
-      // （重渲 = 几万字符的有界展开）；其余照旧按 abs 渲。
-      const retStr =
-        !looksLikeFakeAny && shapeK
-          ? s.returnType || formatShape(s.abs) || displayBase.replace(/\s+#\w+$/, "").trim()
-          : displayBase.replace(/\s+#\w+$/, "").trim();
-      lines.push(`  ${s.name}(${paramStr}) => ${retStr}${throwsStr}`);
+      lines.push(`  ${signatureDisplayLine(s)}`);
       if (opts.verbose) {
         for (const ln of s.detail.split("\n").slice(1)) {
           lines.push(`  ${ln}`);
@@ -1205,10 +1218,8 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
   }
 
   if (r.issues.length === 0) {
-    lines.push("");
     lines.push("(no issues)");
   } else {
-    lines.push("");
     lines.push("issues");
     for (const i of r.issues) {
       const loc = i.line != null ? `L${i.line}` : "";
@@ -1216,15 +1227,15 @@ export function formatCheckReport(r: CheckReport, opts: { verbose?: boolean } = 
       lines.push(`  [${head}] ${i.message}  (${i.code})`);
       // slim 默认：error 保 actual/expected 产品面；warning/info 单行（细节走 --json）
       const showDetail = i.severity === "error" || opts.verbose;
-      if (showDetail && i.actual) lines.push(`      actual:   ${i.actual}`);
-      if (showDetail && i.expected) lines.push(`      expected: ${i.expected}`);
+      if (showDetail && i.actual) lines.push(`    actual:   ${i.actual}`);
+      if (showDetail && i.expected) lines.push(`    expected: ${i.expected}`);
       if (i.suggestion) {
-        lines.push(`      → ${i.suggestion}`);
+        lines.push(`    → ${i.suggestion}`);
       } else if (CONTRACT_FIX_CODES.has(i.code)) {
-        lines.push(`      → add a refine / sidecar contract, or fix the call-site value`);
+        lines.push(`    → add a refine / sidecar contract, or fix the call-site value`);
       }
       if (CONTRACT_FIX_CODES.has(i.code)) {
-        lines.push(`      fix:  nudo contract --draft  (emit a sidecar draft you can edit)`);
+        lines.push(`    fix:  nudo contract --draft  (emit a sidecar draft you can edit)`);
       }
     }
   }

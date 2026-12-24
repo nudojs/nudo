@@ -23,9 +23,17 @@ const RESET = enabled ? "\x1b[0m" : "";
 /** 段落头（signatures/issues/docs/budget/assertions/diagnostics） */
 const HEADER_RE = /^(signatures|issues|docs|budget|assertions|diagnostics)$/;
 
+/** 单行报告头：`nudo check  file  OK|FAILED  counts` */
+const HEADER_STATUS_RE = /^(nudo check  .*  )(OK|FAILED)(  .*)$/;
+
 /** 单行着色（diagnostics 循环等逐行打印点）；`paint` 的行级实现。 */
 export function paintOne(line: string): string {
   if (!enabled) return line;
+  const headerStatus = HEADER_STATUS_RE.exec(line);
+  if (headerStatus) {
+    const color = headerStatus[2] === "OK" ? GREEN : RED;
+    return `${headerStatus[1]}${color}${headerStatus[2]}${RESET}${headerStatus[3]}`;
+  }
   if (
     /^\s*\[(error|ERROR)/.test(line) ||
     /^(FAILED|error:)/.test(line) ||

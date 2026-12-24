@@ -56,7 +56,6 @@ const DOCS_DIAGNOSTICS =
 function printDocsLinks(issues: Array<{ code?: string }>): void {
   const codes = docsDiagnosticCodes(issues);
   if (codes.length === 0) return;
-  console.log("");
   console.log("docs");
   for (const code of codes) {
     console.log(`  ${code} → ${DOCS_DIAGNOSTICS}#${code.replaceAll(":", "-")}`);
@@ -94,17 +93,16 @@ function hasAnalysisFailure(report: { issues: CheckIssue[] }): boolean {
 
 /** #1 onboarding 块：issues 段之后、docs 段之前（措辞是文档/verify-examples 同步基线） */
 function printOnboardingBlock(): void {
-  console.log("");
   console.log("onboarding");
   console.log(
-    "  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.",
+    "  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).",
   );
   console.log(
     "  no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:",
   );
-  console.log("    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)");
-  console.log("    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file");
-  console.log("    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings");
+  console.log("  nudo init — write a near-strict baseline config (unconstrained L2 → warning)");
+  console.log("  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file");
+  console.log("  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings");
 }
 
 // ---------------------------------------------------------------------------
@@ -614,15 +612,10 @@ export async function emitCheckReport(
     await runAbsView(filePath, opts.absView ?? {});
     if (!report.ok) {
       // abs 仍计算 report：错误上屏，避免 exit 1 却无可见诊断
-      console.log("");
-      // BUG-066：`--abs --verbose` 的 verbose 此前被硬编码 false 吞掉
       console.log(paint(formatCheckReport(report, { verbose: opts.verbose === true })));
     } else {
-      console.log("");
-      console.log(`nudo check  ${basename(filePath)}`);
-      console.log("OK");
       console.log(
-        `  ${report.summary.errors} error · ${report.summary.warnings} warning · ${report.summary.infos} info · ${report.summary.functions} fn`,
+        `nudo check  ${basename(filePath)}  OK  ${report.summary.errors} error · ${report.summary.warnings} warning · ${report.summary.infos} info · ${report.summary.functions} fn`,
       );
     }
     emitCiAnnotations();

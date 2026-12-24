@@ -89,6 +89,36 @@ f(1);
     const verbose = formatCheckReport(ok, { verbose: true });
     expect(verbose).toContain("term:");
   });
+
+  it("formatCheckReport default is a lossless tightened human report", () => {
+    const bad = checkSource(
+      "t.js",
+      withStdImport(`/**
+ * @nudo:contract x positive
+ */
+function f(x){ if (x>0) return x; return 0; }
+f(-1);
+`),
+      pTrue,
+      stdOpts,
+    );
+    const text = formatCheckReport(bad);
+    const [header, sigHeading, sigLine] = text.split("\n");
+    expect(header).toContain("nudo check  t.js  FAILED");
+    expect(sigHeading).toBe("signatures");
+    expect(sigLine).toMatch(/^  f\(.*\) => /);
+    expect(text).toContain("\nissues\n");
+    expect(text).toContain("nudo:constraint-violated");
+    expect(text).toContain("actual:   ");
+    expect(text).toContain("expected: ");
+    expect(text).toContain("\n    → ");
+    expect(text).toContain("\n    fix:  nudo contract --draft  (emit a sidecar draft you can edit)");
+    expect(text).not.toContain("a=");
+    expect(text).not.toContain("compact");
+    expect(text.split("\n").every((line) => line.length > 0)).toBe(true);
+    const verbose = formatCheckReport(bad, { verbose: true });
+    expect(verbose).toContain("term:");
+  });
 });
 
 describe("nudo check gate: real-world regression (slots prototype leak / guarded access)", () => {

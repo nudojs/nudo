@@ -521,9 +521,9 @@ const FOO_MJS = `export function b(user) {
 }
 `;
 
-/** 人类面 error 计数（` N error · …`） */
+/** 人类面 error 计数（单行报告头 `nudo check  file  FAILED  N error · …`） */
 function errorCount(stdout: string): number {
-  const m = /^\s*(\d+) error · /m.exec(stdout);
+  const m = /^(?:nudo check  .*  (?:OK|FAILED)  )?(\d+) error · /m.exec(stdout);
   return m ? Number(m[1]) : Number.NaN;
 }
 

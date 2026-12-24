@@ -89,16 +89,16 @@ harness 把 `base/` + 变体覆盖复制进隔离临时项目，安装本地 `pa
 
 ```text
 task             | bug n/ts | wrong-behavior n/ts | fixed n/ts  | clean n/ts  | escape-hatch n/ts | diagTok n/ts
-01-constraint    | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 101/0
-02-shape         | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 96/54
-03-assign        | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 98/40
-04-entry-throws  | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 320/0
-05-return        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 101/0
-06-range         | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 107/0
-07-prefix        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 118/0
-08-optional-rest | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 205/31
+01-constraint    | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 99/0
+02-shape         | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 94/54
+03-assign        | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 96/40
+04-entry-throws  | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 304/0
+05-return        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 99/0
+06-range         | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 104/0
+07-prefix        | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 115/0
+08-optional-rest | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 200/31
 09-readonly      | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 48/27
-10-class-this    | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 126/48
+10-class-this    | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 124/48
 
 single-file (10 tasks)
   detectRate (bug red)             nudo=10/10  ts=5/10
@@ -110,17 +110,17 @@ single-file (10 tasks)
   cleanGreenRate (must pass)       nudo=10/10  ts=10/10
   falsePositive (clean red)        nudo=0  ts=0
   escapeHatchGreenRate (policy)    nudo=10/10  ts=10/10
-  avgDiagTokensWhenDetected        nudo=132  ts=40
+  avgDiagTokensWhenDetected        nudo=128.3  ts=40
 ```
 
 多文件：
 
 ```text
 task                | bug n/ts | wrong-behavior n/ts | fixed n/ts  | clean n/ts  | escape-hatch n/ts | diagTok n/ts
-01-config-handoff   | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 456/38
-02-retry-policy     | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 345/0
-03-readonly-handoff | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 227/29
-04-throws-boundary  | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 528/22
+01-config-handoff   | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 451/38
+02-retry-policy     | RED/SG   | RED/GREEN           | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 341/0
+03-readonly-handoff | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 225/29
+04-throws-boundary  | RED/RED  | RED/RED             | GREEN/GREEN | GREEN/GREEN | GREEN/GREEN       | 511/22
 
 multi-file (4 tasks)
   detectRate (bug red)             nudo=4/4  ts=3/4
@@ -132,7 +132,7 @@ multi-file (4 tasks)
   cleanGreenRate (must pass)       nudo=4/4  ts=4/4
   falsePositive (clean red)        nudo=0  ts=0
   escapeHatchGreenRate (policy)    nudo=4/4  ts=4/4
-  avgDiagTokensWhenDetected        nudo=389  ts=29.7
+  avgDiagTokensWhenDetected        nudo=382  ts=29.7
 ```
 
 **读法：** Nudo 的 `wrongBehaviorRedRate` 单文件 `10/10`、多文件 `4/4`，说明不放宽契约的

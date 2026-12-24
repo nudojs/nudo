@@ -59,9 +59,11 @@ function makeProject(): { cwd: string; files: string[]; missing: string } {
   return { cwd: dir, files: [a, b], missing: join(dir, "nope.js") };
 }
 
-/** 人类面计数：每个文件一段「 N error · M warning · …」，求和 */
+/** 人类面计数：每个文件一行 `nudo check  file  OK|FAILED  N error · M warning · …`，求和 */
 function humanErrorCount(stdout: string): number {
-  const all = [...stdout.matchAll(/^\s*(\d+) error · /gm)].map((m) => Number(m[1]));
+  const all = [...stdout.matchAll(/^(?:nudo check  .*  (?:OK|FAILED)  )?(\d+) error · /gm)].map(
+    (m) => Number(m[1]),
+  );
   expect(all.length).toBeGreaterThan(0);
   return all.reduce((a, b) => a + b, 0);
 }

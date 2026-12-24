@@ -79,12 +79,10 @@ Current per-package notes: [Releases](../releases.md).
 
 ## Signatures print even on success — is that a bug?
 
-No — that is the observation face. `check` prints signatures on success *and* failure; only the `FAILED` / issues block and the exit code (1 on any error-level diagnostic) tell you whether the gate passed ([nudo check](../guides/check.md); output below quoted from [Quick Start](./quick-start.md)):
+No — that is the observation face. `check` prints signatures on success *and* failure; only the `OK` / `FAILED` status in the header, the issues block, and the exit code (1 on any error-level diagnostic) tell you whether the gate passed ([nudo check](../guides/check.md); output below quoted from [Quick Start](./quick-start.md)):
 
 ```text
-nudo check  calc.js
-FAILED
-  2 error · 0 warning · 0 info · 2 fn
+nudo check  calc.js  FAILED  2 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: any) => number | string  throws TypeError
   formatName(first: any, last: any) => string  throws TypeError

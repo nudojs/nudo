@@ -79,12 +79,10 @@ L2 要求入口/导出函数不得携带**未声明、未捕获**的抛出——
 
 ## 成功时也打印签名——是 bug 吗？
 
-不是——这就是观察面。`check` 在成功*和*失败时都打印签名；只有 `FAILED` / issues 块和退出码（任一 error 级诊断即为 1）才说明门禁是否通过（[nudo check](../guides/check.md)；下方输出引自[快速开始](./quick-start.md)）：
+不是——这就是观察面。`check` 在成功*和*失败时都打印签名；只有 header 里的 `OK` / `FAILED` 状态、issues 块和退出码（任一 error 级诊断即为 1）才说明门禁是否通过（[nudo check](../guides/check.md)；下方输出引自[快速开始](./quick-start.md)）：
 
 ```text
-nudo check  calc.js
-FAILED
-  2 error · 0 warning · 0 info · 2 fn
+nudo check  calc.js  FAILED  2 error · 0 warning · 0 info · 2 fn
 signatures
   scale(x: any) => number | string  throws TypeError
   formatName(first: any, last: any) => string  throws TypeError

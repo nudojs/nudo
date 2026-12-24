@@ -45,11 +45,10 @@ export const scale = fn({ x: number().gt(0) }, number());
 ```text
 signatures
   scale(x: number) => number
-
 issues
   [ERROR L6 scale] scale[x]: argument ⊭ precondition  (nudo:constraint-violated)
-      actual:   0  #exact
-      expected: x > 0
+    actual:   0  #exact
+    expected: x > 0
 ```
 
 `scale(5)` 的证据让入口不再是裸 `any`；契约把 `x > 0` 变成可校验义务。`if` **不是**契约——义务只来自你接受的声明。

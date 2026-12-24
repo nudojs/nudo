@@ -96,20 +96,16 @@ Every `package.json#nudo` key and `NUDO_*` variable on one page: the [configurat
 **Output format:**
 
 ```text
-nudo check  user.js
-FAILED
-  2 error · 0 warning · 0 info · 3 fn
-
+nudo check  user.js  FAILED  2 error · 0 warning · 0 info · 3 fn
 signatures
   getName(user: any) => any  throws TypeError
   subtract(a: any, b: any) => number  throws TypeError
   clamp(n: any, lo: any, hi: any) => any
-
 issues
   [ERROR L1 getName] getName (export): may throw TypeError  (nudo:entry-may-throw)
-      …
+    …
   [ERROR L5 subtract] subtract (export): may throw TypeError  (nudo:entry-may-throw)
-      …
+    …
 ```
 
 Excerpt — the full transcript, its `user.js` source, and remediation paths: [nudo check](../guides/check.md).
