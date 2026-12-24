@@ -44,8 +44,8 @@
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
-    "@babel/generator": "^8.1.5",
-    "@babel/types": "^8.1.5",
+    "@babel/generator": "^8.1.9",
+    "@babel/types": "^8.1.8",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
     "@nudojs/guard": "workspace:*",
@@ -69,6 +69,6 @@
     "prepublishOnly": "tsup"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11"
+    "@types/node": "^26.6.12"
   }
 }
