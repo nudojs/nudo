@@ -157,7 +157,7 @@ describe("check --json --summary compact machine output", () => {
     expect(compact.stdout.length).toBeLessThan(full.stdout.length);
   });
 
-  it("failure batch keeps full affected reports (issues + actions) and matching exit 1", () => {
+  it("failure batch keeps compact affected reports (issues + actions, no signatures) and matching exit 1", () => {
     const dir = project({ ...cleanFiles("clean"), ...BAD_L1_FILES });
     const full = runCliTsx(["check", "clean.js", "bad.js", "--json"], { cwd: dir });
     const compact = runCliTsx(
@@ -176,6 +176,8 @@ describe("check --json --summary compact machine output", () => {
     expect(summary.reports[0].issues[0].code).toBe("nudo:constraint-violated");
     expect(Array.isArray(summary.reports[0].issues[0].actions)).toBe(true);
     expect(summary.reports[0].issues[0].actions.length).toBeGreaterThan(0);
+    expect(fullDoc.reports[0].signatures.length).toBeGreaterThan(0);
+    expect(summary.reports[0].signatures).toBeUndefined();
     expect(summary.summary).toMatchObject({
       errors: fullDoc.summary.errors,
       warnings: fullDoc.summary.warnings,

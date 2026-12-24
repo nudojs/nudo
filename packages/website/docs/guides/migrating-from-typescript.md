@@ -64,7 +64,7 @@ Retiring `.ts` files is optional. The standalone `nudo-migrate` binary rewrites 
    nudo-migrate verify packages/tool/src --json
    ```
 
-5. **Verify standalone**: `nudo-migrate verify <paths...>` spawns public `nudo check`, optional per-target `nudo test` (`--tests`), and optional per-target `nudo export --format dts --dts-gate on` (`--dts <dir>`). It admits `.tsx`/`.jsx` targets when the project has a supported toolchain (Babel / Vite / esbuild / tsup / SWC). Project config is honored; a strict-config L2 annotation delta is reported with pointers to `nudo check --profile adoption` / `nudo init`, never silently overriding config. Set `NUDO_BIN` if `nudo` is not on `PATH` or in project `node_modules/.bin`.
+5. **Verify standalone**: `nudo-migrate verify <paths...>` spawns public `nudo check`, optional per-target `nudo test` (`--tests`), and optional per-target `nudo export --format dts --dts-gate on` (`--dts <dir>`). It admits `.tsx`/`.jsx` targets when the project has a supported toolchain (Babel / Vite / esbuild / tsup / SWC). Project config is honored; a strict-config L2 annotation delta is reported with pointers to `nudo check --profile adoption` / `nudo init`, never silently overriding config. Set `NUDO_BIN` if `nudo` is not on `PATH` or in project `node_modules/.bin`. In migration CI/agent runs, `nudo check <paths> --summary` (or `--json --summary`) keeps only affected-file issues/actions without the signature table; use full `--json` when signatures are needed.
 
 6. **Retire by hand**: once verification is green, remove the `.ts` sources and update scripts/dependencies yourself.
 

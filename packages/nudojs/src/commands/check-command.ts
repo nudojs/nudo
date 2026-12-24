@@ -9,6 +9,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import type { Command } from "commander";
 import {
+  resetCheckSourceMemo,
   serializeCheckJsonMulti,
   type CheckJson,
   type GitlabCodeQualityIssue,
@@ -876,6 +877,7 @@ export async function runCheckCommand(
               if (i > 0) {
                 clearAbsModuleCache();
                 resetGeneralizeMemoForTarget();
+                resetCheckSourceMemo();
               }
               await runCheck(target, {
                 ...shared,
@@ -981,6 +983,7 @@ export async function runCheckCommand(
               if (i > 0) {
                 clearAbsModuleCache();
                 resetGeneralizeMemoForTarget();
+                resetCheckSourceMemo();
               }
               await runCheck(targets[i]!, { ...shared, gitlabRowsCollect: rowsCollect });
             }
@@ -994,6 +997,7 @@ export async function runCheckCommand(
             if (i > 0) {
               clearAbsModuleCache();
               resetGeneralizeMemoForTarget();
+              resetCheckSourceMemo();
             }
             await runOne(targets[i]!);
           }

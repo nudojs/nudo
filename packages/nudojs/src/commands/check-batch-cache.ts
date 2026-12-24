@@ -22,6 +22,7 @@ type BatchStore = {
   dirs: Map<string, BatchDirFingerprint | undefined>;
   depShas: Map<string, { content: string; sha: string }>;
   texts: Map<string, string | undefined>;
+  memo: Map<string, unknown>;
   writeQueue: Array<() => Promise<void>>;
   activeWrites: number;
   writeWaiters: Array<() => void>;
@@ -36,6 +37,7 @@ function makeStore(): BatchStore {
     dirs: new Map(),
     depShas: new Map(),
     texts: new Map(),
+    memo: new Map(),
     writeQueue: [],
     activeWrites: 0,
     writeWaiters: [],
@@ -112,6 +114,15 @@ export function runWithCheckBatchCache<T>(
     ) as T;
   }
   return result;
+}
+
+export function getBatchMemo<T>(key: string, compute: () => T): T {
+  const store = batchStore.getStore();
+  if (store === undefined) return compute();
+  if (store.memo.has(key)) return store.memo.get(key) as T;
+  const value = compute();
+  store.memo.set(key, value);
+  return value;
 }
 
 export function getBatchDirFingerprint(

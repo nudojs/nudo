@@ -1,5 +1,5 @@
 function bad(): number {
-  return 0;
+  return 0 as any;
 }
 bad();
 export {};

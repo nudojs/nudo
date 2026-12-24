@@ -74,7 +74,7 @@ import {
   readCheckCacheBundleReport,
   sha256Hex,
 } from "./check-cache-locator.ts";
-import { getBatchDepSha, readBatchText } from "./check-batch-cache.ts";
+import { getBatchDepSha, getBatchMemo, readBatchText } from "./check-batch-cache.ts";
 import {
   preloadPathEnvs,
   getPathEnvLoadErrors,
@@ -592,32 +592,45 @@ async function loadCheckCache(
   source: string,
   opts: GateCliOptions & { from?: CallRecord[]; verbose?: boolean; abs?: boolean },
 ): Promise<CheckCacheState> {
-  const proj = memoizeDepFingerprintEpoch(
-    `check-project-config:${dirname(filePath)}`,
-    () => findProjectConfig(dirname(filePath)),
+  const checkDir = dirname(filePath);
+  const projectSetup = getBatchMemo(
+    `check-setup:${checkDir}\u0000${opts.entryThrows ?? ""}\u0000${opts.profile ?? ""}\u0000${(opts.ignoreThrows ?? []).join("\u0001")}`,
+    () => {
+      const proj = memoizeDepFingerprintEpoch(
+        `check-project-config:${checkDir}`,
+        () => findProjectConfig(checkDir),
+      );
+      const gateMemoKey = `check-gate:${proj?.projectDir ?? ""}\u0000${opts.entryThrows ?? ""}\u0000${opts.profile ?? ""}\u0000${(opts.ignoreThrows ?? []).join("\u0001")}`;
+      const gate = memoizeDepFingerprintEpoch(gateMemoKey, () =>
+        resolveGateForConfig(proj?.config, opts),
+      );
+      const contractCfg = memoizeDepFingerprintEpoch(
+        `check-contract-config:${proj?.projectDir ?? ""}`,
+        () => contractConfig(proj?.config),
+      );
+      const aCfg = memoizeDepFingerprintEpoch(
+        `check-analysis-config:${proj?.projectDir ?? ""}`,
+        () => analysisConfig(proj?.config),
+      );
+      // openDiskCache：根目录 + 签名状态单源解析（nudo.cache.sign 误配置在
+      // action 层预检给分面错误形态；此处 throw 是漏检路径的 fail-closed 兜底）
+      const disk = memoizeDepFingerprintEpoch(
+        `check-disk-cache:${proj?.projectDir ?? ""}\u0000check`,
+        () => openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" }),
+      );
+      const configShape = memoizeDepFingerprintEpoch(
+        `check-config-shape:${checkDir}\u0000${proj?.projectDir ?? ""}`,
+        () =>
+          projectConfigShapeIssue(checkDir) ??
+          projectEnvShapeIssue(proj?.projectDir) ??
+          projectCacheShapeIssue(proj?.projectDir),
+      );
+      return { proj, gate, contractCfg, aCfg, disk, configShape };
+    },
   );
-  const gateMemoKey = `check-gate:${proj?.projectDir ?? ""}\u0000${opts.entryThrows ?? ""}\u0000${opts.profile ?? ""}\u0000${(opts.ignoreThrows ?? []).join("\u0001")}`;
-  const gate = memoizeDepFingerprintEpoch(gateMemoKey, () =>
-    resolveGateForConfig(proj?.config, opts),
-  );
+  const { proj, gate, contractCfg, aCfg, disk, configShape } = projectSetup;
   const { entryThrows, ignoreThrows } = gate;
-  const contractCfg = memoizeDepFingerprintEpoch(
-    `check-contract-config:${proj?.projectDir ?? ""}`,
-    () => contractConfig(proj?.config),
-  );
   const autoBind = contractCfg.autoBind;
-  const aCfg = memoizeDepFingerprintEpoch(
-    `check-analysis-config:${proj?.projectDir ?? ""}`,
-    () => analysisConfig(proj?.config),
-  );
-  // env 名装配（项目级 / 文件级分层）+ path env 预载见 assembleEnvs
-  // （Array.isArray 守卫与 934 的形状问题同在那边）。
-  // openDiskCache：根目录 + 签名状态单源解析（nudo.cache.sign 误配置在
-  // action 层预检给分面错误形态；此处 throw 是漏检路径的 fail-closed 兜底）
-  const disk = memoizeDepFingerprintEpoch(
-    `check-disk-cache:${proj?.projectDir ?? ""}\u0000check`,
-    () => openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "check" }),
-  );
   // Dependency closure / path-env contents are only consumed to build the disk
   // cache key (and locator). Without an enabled cache there is nothing to hash
   // or compare: skip reading the whole reachable dependency graph on cold
@@ -677,6 +690,9 @@ async function loadCheckCache(
   const depContentsForKey = [...(dep?.depContents ?? []), ...envDepContents];
   let sourceSha: string | undefined;
   const sourceSha256 = (): string => (sourceSha ??= sha256Hex(source));
+  let sidecarSha: string | undefined;
+  const sidecarSha256 = (): string | undefined =>
+    sidecarContent === null ? undefined : (sidecarSha ??= sha256Hex(sidecarContent));
   const cacheKey = shouldComputeCacheKey({
     useDisk,
     verbose: opts.verbose,
@@ -687,6 +703,9 @@ async function loadCheckCache(
           projectDir: proj?.projectDir,
           ...(useDisk ? { sourceSha256: sourceSha256() } : {}),
           sidecarContent,
+          ...(sidecarContent !== null && sidecarSha256() !== undefined
+            ? { sidecarSha256: sidecarSha256()! }
+            : {}),
           depContents: depContentsForKey,
           projectEnvNames: envs.allEnvNames,
           analysisCfg: {
@@ -715,6 +734,9 @@ async function loadCheckCache(
         source,
         sourceSha: sourceSha256(),
         sidecarContent,
+        ...(sidecarContent !== null && sidecarSha256() !== undefined
+          ? { sidecarSha: sidecarSha256()! }
+          : {}),
         projectDir: proj.projectDir,
         packageJsonPath,
         packageJsonRaw,
@@ -771,13 +793,7 @@ async function loadCheckCache(
     // nudo.cache 对象形态的 typo（未知键 / sign·dir 形状，B3 信任面）同理：
     // dir 非法被宽松归一到默认根、sign 非法由 diskCacheSignState 拒绝运行
     // ——报告面仍要点名 typo 本身。
-    configShape: memoizeDepFingerprintEpoch(
-      `check-config-shape:${dirname(filePath)}\u0000${proj?.projectDir ?? ""}`,
-      () =>
-        projectConfigShapeIssue(dirname(filePath)) ??
-        projectEnvShapeIssue(proj?.projectDir) ??
-        projectCacheShapeIssue(proj?.projectDir),
-    ),
+    configShape,
   };
 }
 

@@ -61,6 +61,8 @@ export type CheckLocatorKeyInput = {
   /** Optional precomputed raw-source sha256 (avoids hashing the same source twice). */
   sourceSha?: string;
   sidecarContent: string | null;
+  /** Optional precomputed raw-sidecar sha256 (shared with the check cache key). */
+  sidecarSha?: string;
   projectDir: string;
   packageJsonPath: string;
   packageJsonRaw: string;
@@ -89,7 +91,9 @@ export function checkLocatorKey(input: CheckLocatorKeyInput): string {
       CHECK_LOCATOR_KEY_PREFIX,
       input.filePath,
       input.sourceSha ?? sha256Hex(input.source),
-      input.sidecarContent === null ? "nosidecar" : sha256Hex(input.sidecarContent),
+      input.sidecarContent === null
+        ? "nosidecar"
+        : (input.sidecarSha ?? sha256Hex(input.sidecarContent)),
       input.projectDir,
       input.packageJsonPath,
       input.packageJsonSha ?? sha256Hex(input.packageJsonRaw),

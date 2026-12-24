@@ -20,6 +20,7 @@ import {
 import {
   isCapabilityDeniedHostGlobal,
   isCapabilityDeniedNodeModule,
+  VISITOR_KEYS,
 } from "@nudojs/core/internal";
 import type { File, Node, Statement, Identifier } from "@babel/types";
 
@@ -345,6 +346,86 @@ function isFreeUnknown(
   );
 }
 
+const BUILTIN_NAME_POSITION_KEYS = new Set([
+  "local",
+  "imported",
+  "exported",
+  "label",
+  "id",
+]);
+
+function flagBuiltinUnknown(
+  idNode: Node,
+  fallbackNode: Node,
+  name: string,
+  declared: Set<string>,
+  out: EvalBuiltinUnknown[],
+  seen: Set<string>,
+  known: Set<string>,
+): void {
+  if (!isFreeUnknown(name, declared, seen, known)) return;
+  const range = locOf(idNode) ?? locOf(fallbackNode);
+  if (range) {
+    out.push({ name, range });
+    seen.add(name);
+  }
+}
+
+function flagBuiltinSpec(
+  raw: unknown,
+  rangeNode: Node,
+  specs: Array<{ spec: string; range: EvalLoc }>,
+  seenSpecs: Set<string>,
+): void {
+  if (typeof raw !== "string" || seenSpecs.has(raw)) return;
+  const range = locOf(rangeNode);
+  if (!range) return;
+  seenSpecs.add(raw);
+  specs.push({ spec: raw, range });
+}
+
+function walkBuiltinUnknownChild(
+  value: unknown,
+  declared: Set<string>,
+  out: EvalBuiltinUnknown[],
+  seen: Set<string>,
+  known: Set<string>,
+  specs: Array<{ spec: string; range: EvalLoc }>,
+  seenSpecs: Set<string>,
+  childIsName: boolean,
+): void {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      if (item && typeof item === "object" && "type" in (item as object)) {
+        walkBuiltinUnknown(
+          item as Node,
+          declared,
+          out,
+          seen,
+          known,
+          specs,
+          seenSpecs,
+          childIsName,
+        );
+      }
+    }
+    return;
+  }
+  if (value && typeof value === "object" && "type" in (value as object)) {
+    walkBuiltinUnknown(
+      value as Node,
+      declared,
+      out,
+      seen,
+      known,
+      specs,
+      seenSpecs,
+      childIsName,
+    );
+  }
+}
+
 function walkBuiltinUnknown(
   node: Node,
   declared: Set<string>,
@@ -362,32 +443,18 @@ function walkBuiltinUnknown(
     computed?: boolean;
     [k: string]: unknown;
   };
-  const flag = (idNode: Node, name: string) => {
-    if (!isFreeUnknown(name, declared, seen, known)) return;
-    const range = locOf(idNode) ?? locOf(node);
-    if (range) {
-      out.push({ name, range });
-      seen.add(name);
-    }
-  };
-
-  const flagSpec = (raw: unknown, rangeNode: Node): void => {
-    if (typeof raw !== "string" || seenSpecs.has(raw)) return;
-    const range = locOf(rangeNode);
-    if (!range) return;
-    seenSpecs.add(raw);
-    specs.push({ spec: raw, range });
-  };
   if (
     n.type === "ImportDeclaration" ||
     n.type === "ExportNamedDeclaration" ||
     n.type === "ExportAllDeclaration"
   ) {
     const src = (n as { source?: { value?: unknown } | null }).source;
-    if (src) flagSpec(src.value, node);
+    if (src) flagBuiltinSpec(src.value, node, specs, seenSpecs);
   } else if (n.type === "ImportExpression") {
     const src = (n as { source?: Node }).source;
-    if (src?.type === "StringLiteral") flagSpec((src as { value?: unknown }).value, src);
+    if (src?.type === "StringLiteral") {
+      flagBuiltinSpec((src as { value?: unknown }).value, src, specs, seenSpecs);
+    }
   }
 
   if (n.type === "MetaProperty") {
@@ -403,8 +470,11 @@ function walkBuiltinUnknown(
     if (callee?.type === "Identifier" && callee.name === "require") {
       // 静态 spec 由 transpile → __nudoRequire 接管；真动态才报
       const a0 = args[0] as { type?: string; value?: unknown } | undefined;
-      if (!isStaticStringExpr(args[0])) flag(n.callee!, "require");
-      else if (a0?.type === "StringLiteral") flagSpec(a0.value, a0 as Node);
+      if (!isStaticStringExpr(args[0])) {
+        flagBuiltinUnknown(n.callee!, node, "require", declared, out, seen, known);
+      } else if (a0?.type === "StringLiteral") {
+        flagBuiltinSpec(a0.value, a0 as Node, specs, seenSpecs);
+      }
     } else if (
       callee?.type === "MemberExpression" &&
       callee.object?.type === "Identifier" &&
@@ -412,10 +482,18 @@ function walkBuiltinUnknown(
     ) {
       // require.resolve(...)：静态 spec 不报；动态报在 require 名下
       if (callee.property?.name === "resolve" && !isStaticStringExpr(args[0])) {
-        flag(callee.object as unknown as Node, "require");
+        flagBuiltinUnknown(
+          callee.object as unknown as Node,
+          node,
+          "require",
+          declared,
+          out,
+          seen,
+          known,
+        );
       }
     } else if (callee?.type === "Identifier") {
-      flag(n.callee!, callee.name!);
+      flagBuiltinUnknown(n.callee!, node, callee.name!, declared, out, seen, known);
     }
   } else if (
     n.type === "Identifier" &&
@@ -425,39 +503,65 @@ function walkBuiltinUnknown(
   ) {
     // 裸标识符引用（如 return WeakRef）；require 由 CallExpression 分支专管。
     // 命名位置（非计算的 key/property、import local、声明 id）不是引用。
-    flag(node as Node, n.name);
+    flagBuiltinUnknown(node, node, n.name, declared, out, seen, known);
   }
 
-  for (const key of Object.keys(n)) {
-    if (key === "loc" || key === "start" || key === "end") continue;
-    // 非计算的 key/property 是命名位置；计算 key（{[foo]: 1}、o[foo]、
-    // class {[m]() {}}）会被求值 → 其中的标识符是活引用。
-    // local（import 绑定）/ id（声明位置）始终是命名位置。
-    // imported/exported（import / export 的**别名位**）与 label（标签名）同样
-    // 是命名位置——它们声明或指向**别的**名字，不是对全局自由标识符的引用：
-    //   - `import { alpha as beta }` 的 alpha 是**源模块**的导出名；
-    //   - `export { y as renamed }` 的 renamed 是**导出名**（本身不是模块作用域
-    //     绑定——原生下体内引用 renamed 是 ReferenceError，仍会作为真自由全局被报，
-    //     只是锚点应落在**真正的引用位**而非名字位）；
-    //   - `outer:` / `break outer` 的 outer 是**标签**（独立命名空间）。
-    const childIsName =
-      ((key === "key" || key === "property") && n.computed !== true) ||
-      key === "local" ||
-      key === "imported" ||
-      key === "exported" ||
-      key === "label" ||
-      key === "id";
-    const v = n[key];
-    if (Array.isArray(v)) {
-      v.forEach((x) => {
-        if (x && typeof x === "object" && "type" in (x as object)) {
-          walkBuiltinUnknown(x as Node, declared, out, seen, known, specs, seenSpecs, childIsName);
-        }
-      });
-    } else if (v && typeof v === "object" && "type" in (v as object)) {
-      walkBuiltinUnknown(v as Node, declared, out, seen, known, specs, seenSpecs, childIsName);
+  const listed = n.type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[n.type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      walkBuiltinUnknownKey(
+        n,
+        listed[i]!,
+        declared,
+        out,
+        seen,
+        known,
+        specs,
+        seenSpecs,
+      );
     }
   }
+  for (const key in n) {
+    if (!Object.hasOwn(n, key)) continue;
+    if (listed?.includes(key) === true) continue;
+    walkBuiltinUnknownKey(n, key, declared, out, seen, known, specs, seenSpecs);
+  }
+}
+
+function walkBuiltinUnknownKey(
+  n: Record<string, unknown> & { type?: string; computed?: boolean },
+  key: string,
+  declared: Set<string>,
+  out: EvalBuiltinUnknown[],
+  seen: Set<string>,
+  known: Set<string>,
+  specs: Array<{ spec: string; range: EvalLoc }>,
+  seenSpecs: Set<string>,
+): void {
+  if (key === "loc" || key === "start" || key === "end") return;
+  if (
+    key === "leadingComments" ||
+    key === "trailingComments" ||
+    key === "innerComments" ||
+    key === "extra"
+  ) {
+    return;
+  }
+  const childIsName =
+    ((key === "key" || key === "property") && n.computed !== true) ||
+    BUILTIN_NAME_POSITION_KEYS.has(key);
+  walkBuiltinUnknownChild(
+    n[key],
+    declared,
+    out,
+    seen,
+    known,
+    specs,
+    seenSpecs,
+    childIsName,
+  );
 }
 
 /**

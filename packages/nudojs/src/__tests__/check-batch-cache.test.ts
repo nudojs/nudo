@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import {
   getBatchDepSha,
   getBatchDirFingerprint,
+  getBatchMemo,
   readBatchText,
   runWithCheckBatchCache,
 } from "../commands/check-batch-cache.ts";
@@ -45,6 +46,31 @@ describe("check batch cache memo", () => {
     ]);
     expect([s1, s2, s3]).toEqual(["sha:same", "sha:same", "sha:changed"]);
     expect(shaCalls).toBe(2);
+  });
+
+  it("memoizes arbitrary values only inside the batch scope", () => {
+    let calls = 0;
+    const [a, b] = runWithCheckBatchCache(() => [
+      getBatchMemo("project-setup", () => ({ calls: ++calls })),
+      getBatchMemo("project-setup", () => ({ calls: ++calls })),
+    ]);
+    expect(calls).toBe(1);
+    expect(a).toBe(b);
+    const outside = getBatchMemo("project-setup", () => ({ calls: ++calls }));
+    expect(outside.calls).toBe(2);
+  });
+
+  it("bypasses the memo when disabled (watch/fix)", () => {
+    let calls = 0;
+    const result = runWithCheckBatchCache(
+      () => [
+        getBatchMemo("disabled-memo", () => ++calls),
+        getBatchMemo("disabled-memo", () => ++calls),
+      ],
+      { disabled: true },
+    );
+    expect(calls).toBe(2);
+    expect(result).toEqual([1, 2]);
   });
 
   it("memoizes package text reads only inside the batch scope", () => {

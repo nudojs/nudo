@@ -464,17 +464,23 @@ function loadExternalModuleWithMode(
   if (spec.startsWith(".") || spec.startsWith("/")) {
     return defaultLoadModule(spec, fromFile, mode);
   }
-  const cand = resolveDefaultLoadModulePath(spec, fromFile, mode);
-  if (!cand) return undefined;
-  const resolvedCand = resolvePathAbs(cand);
-  return memoizeDepFingerprintEpoch(`module-external:${resolvedCand}`, () => {
-    try {
-      return readFileSync(cand, "utf-8");
-    } catch (e) {
-      if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
-      throw new ModuleReadError(cand, e);
-    }
-  });
+  const fromDir = fromDirOf(fromFile);
+  return memoizeDepFingerprintEpoch(
+    `module-external-spec:${spec}\u0000${fromDir}\u0000${mode ?? ""}`,
+    () => {
+      const cand = resolveDefaultLoadModulePath(spec, fromFile, mode);
+      if (!cand) return undefined;
+      const resolvedCand = resolvePathAbs(cand);
+      return memoizeDepFingerprintEpoch(`module-external:${resolvedCand}`, () => {
+        try {
+          return readFileSync(cand, "utf-8");
+        } catch (e) {
+          if ((e as { code?: string } | undefined)?.code === "ENOENT") return undefined;
+          throw new ModuleReadError(cand, e);
+        }
+      });
+    },
+  );
 }
 
 type DefaultLoadModuleCapabilities = typeof defaultLoadModule & {

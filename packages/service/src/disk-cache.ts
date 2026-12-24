@@ -81,6 +81,7 @@ function readServiceVersion(): string {
  * 语义大改仍可手工再抬 major（`nudo-check-cache-v4`）。
  */
 export const ANALYSIS_ABI = `nudo-check-cache-v4+${readServiceVersion()}`;
+const ABI_JSON = JSON.stringify(ANALYSIS_ABI);
 
 export type DiskCacheOptions = {
   /** 缓存根目录；undefined = 禁用 */
@@ -373,16 +374,13 @@ export class DiskCache {
   }
 
   private encodePayload(key: string, value: unknown): string {
-    return this.keyMat !== undefined
-      ? (() => {
-          const valueJson = JSON.stringify(value);
-          return JSON.stringify({
-            abi: ANALYSIS_ABI,
-            value,
-            sig: entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson),
-          });
-        })()
-      : JSON.stringify({ abi: ANALYSIS_ABI, value });
+    const valueJson = JSON.stringify(value);
+    if (valueJson === undefined) return JSON.stringify({ abi: ANALYSIS_ABI, value });
+    if (this.keyMat !== undefined) {
+      const sig = entrySig(this.keyMat, ANALYSIS_ABI, key, valueJson);
+      return `{"abi":${ABI_JSON},"value":${valueJson},"sig":${JSON.stringify(sig)}}`;
+    }
+    return `{"abi":${ABI_JSON},"value":${valueJson}}`;
   }
 
   set(key: string, value: unknown): void {
@@ -499,6 +497,9 @@ export function openDiskCache(opts: {
  * 污染（命中另一份 checkout 的报告，`file` 字段还指向那边的文件）。因此入口
  * 文件带根指纹前缀（`p:<sha(root)>`）。
  */
+/** Cache project-root identity prefixes; bounded so long-lived sessions stay small. */
+const rootIdentityCache = new Map<string, string>();
+
 function cachePathIdentity(
   p: string,
   root: string | undefined,
@@ -513,7 +514,16 @@ function cachePathIdentity(
     return `cnt:${sha256Hex(content).slice(0, 16)}`;
   }
   if (withProjectIdentity && root && rootKey !== undefined && !rel.startsWith("ext:") && insideRoot) {
-    return `p:${sha256Hex(rootKey).slice(0, 16)}/${rel}`;
+    const hit = rootIdentityCache.get(rootKey);
+    const id = hit ?? sha256Hex(rootKey).slice(0, 16);
+    if (hit === undefined) {
+      if (rootIdentityCache.size >= 256) {
+        const oldest = rootIdentityCache.keys().next().value;
+        if (oldest !== undefined) rootIdentityCache.delete(oldest);
+      }
+      rootIdentityCache.set(rootKey, id);
+    }
+    return `p:${id}/${rel}`;
   }
   return rel;
 }
@@ -533,6 +543,8 @@ export function checkCacheKey(
     /** Optional precomputed raw-source sha256 (CLI reuses it for the locator key). */
     sourceSha256?: string;
     sidecarContent?: string | null;
+    /** Optional precomputed raw-sidecar sha256 (shared with the locator key). */
+    sidecarSha256?: string;
     depContents?: Array<{ path: string; content: string | null }>;
     /** package.json#nudo.env 等项目维（named env 不在 path-dep 指纹里） */
     projectEnvNames?: string[];
@@ -550,7 +562,10 @@ export function checkCacheKey(
 ): string {
   const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
   const rel = cachePathIdentity(filePath, opts.projectDir, source, true, rootKey);
-  const sidecarSha = opts.sidecarContent != null ? memoizedContentSha(`sidecar:${filePath}`, opts.sidecarContent) : "nosidecar";
+  const sidecarSha =
+    opts.sidecarContent != null
+      ? (opts.sidecarSha256 ?? memoizedContentSha(`sidecar:${filePath}`, opts.sidecarContent))
+      : "nosidecar";
   const depSeg = (opts.depContents ?? [])
     .map(
       (d) =>

@@ -58,13 +58,6 @@ export function walkAstNodes(
   visit: (n: object) => boolean | void,
 ): void {
   const seen = opts.dedup ? new WeakSet<object>() : undefined;
-  const walkValue = (v: unknown): boolean => {
-    if (Array.isArray(v)) {
-      for (const item of v) if (walk(item)) return true;
-      return false;
-    }
-    return v !== null && typeof v === "object" ? walk(v) : false;
-  };
   const walk = (n: unknown): boolean => {
     if (!n || typeof n !== "object") return false;
     const obj = n as object;
@@ -79,7 +72,8 @@ export function walkAstNodes(
     if (visitorKeys !== undefined) {
       // Babel AST nodes: only declared visitor keys hold child AST nodes; this
       // skips metadata objects (loc/extra) without allocating Object.keys.
-      for (const key of visitorKeys) {
+      for (let i = 0; i < visitorKeys.length; i++) {
+        const key = visitorKeys[i]!;
         if (
           opts.skipNonComputedProperty &&
           key === "property" &&
@@ -88,16 +82,27 @@ export function walkAstNodes(
         ) {
           continue;
         }
-        if (walkValue(o[key])) return true;
+        const v = o[key];
+        if (Array.isArray(v)) {
+          for (let j = 0; j < v.length; j++) if (walk(v[j])) return true;
+        } else if (v !== null && typeof v === "object") {
+          if (walk(v)) return true;
+        }
       }
       if (!opts.skipComments) {
         for (const key of COMMENT_KEYS) {
-          if (walkValue(o[key])) return true;
+          const v = o[key];
+          if (Array.isArray(v)) {
+            for (let j = 0; j < v.length; j++) if (walk(v[j])) return true;
+          } else if (v !== null && typeof v === "object") {
+            if (walk(v)) return true;
+          }
         }
       }
       return false;
     }
-    for (const key of Object.keys(o)) {
+    for (const key in o) {
+      if (!Object.hasOwn(o, key)) continue;
       if (opts.skipLoc && LOC_KEYS.has(key)) continue;
       if (opts.skipComments && COMMENT_KEYS.has(key)) continue;
       if (
@@ -108,7 +113,12 @@ export function walkAstNodes(
       ) {
         continue;
       }
-      if (walkValue(o[key])) return true;
+      const v = o[key];
+      if (Array.isArray(v)) {
+        for (let j = 0; j < v.length; j++) if (walk(v[j])) return true;
+      } else if (v !== null && typeof v === "object") {
+        if (walk(v)) return true;
+      }
     }
     return false;
   };

@@ -1314,8 +1314,14 @@ export function collectCallResolvers(
     return modCache.get(key);
   };
   /** import spec → 被引模块路径（host loader resolvePath 优先；无 fromFile 时不可得） */
-  const extFromFile = (spec: string): string | undefined =>
-    fromFile ? resolveExternalFile(load, spec, fromFile) : undefined;
+  const extFromFileCache = new Map<string, string | undefined>();
+  const extFromFile = (spec: string): string | undefined => {
+    if (!fromFile) return undefined;
+    if (extFromFileCache.has(spec)) return extFromFileCache.get(spec);
+    const resolved = resolveExternalFile(load, spec, fromFile);
+    extFromFileCache.set(spec, resolved);
+    return resolved;
+  };
   /** 当前走查节点所属作用域的帧（`visit` 每轮更新；`bindExternal` 用它落外部绑定） */
   let currentFrame: ScopeFrame | undefined = moduleFrame;
   /**

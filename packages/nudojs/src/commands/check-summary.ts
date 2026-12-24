@@ -14,6 +14,9 @@ export type CheckSummaryPathError = {
   suggestion?: string;
 };
 
+/** Compact report retained by `--json --summary`: diagnostics/actions without the signature table. */
+export type CheckSummaryReport = Omit<CheckJson, "signatures">;
+
 /** Compact JSON machine contract for `nudo check --json --summary`. */
 export type CheckJsonSummary = {
   version: 1;
@@ -33,7 +36,7 @@ export type CheckJsonSummary = {
   pathErrors?: CheckSummaryPathError[];
   targetErrors?: CheckSummaryPathError[];
   budget?: CheckJsonMulti["budget"];
-  reports: CheckJson[];
+  reports: CheckSummaryReport[];
 };
 
 export type CheckSummaryCounts = {
@@ -134,9 +137,9 @@ function mapPathErrors(errors: readonly CheckSummaryPathError[]): CheckSummaryPa
 
 /**
  * Build the compact JSON summary document from a serialized multi report.
- * Clean files are omitted from `reports`; failures/warnings/infos (and files
- * with truncated budgets or degradation/setup failures) remain full CheckJson
- * entries so `issues[].actions[]` and diagnostics stay actionable.
+ * Clean files are omitted from `reports`; affected files keep compact reports
+ * (issues with actions/diagnostics, summary, budget/state) without the bulky
+ * signature table. Use full `--json` when signatures are needed.
  */
 export function buildCheckJsonSummary(
   multi: Pick<CheckJsonMulti, "ok" | "summary" | "budget" | "reports">,
@@ -150,13 +153,18 @@ export function buildCheckJsonSummary(
   const pathErrors = opts.pathErrors ?? [];
   const targetErrors = opts.targetErrors ?? [];
   const failedFiles = new Set(opts.injectionFailedFiles ?? []);
-  const reports = multi.reports.filter((r) => {
-    if (r.ok !== true || r.issues.length > 0) return true;
-    if (failedFiles.has(r.file)) return true;
-    if (r.budget?.truncated === true) return true;
-    if ((r.summary.degraded ?? 0) > 0) return true;
-    return false;
-  });
+  const reports: CheckSummaryReport[] = multi.reports
+    .filter((r) => {
+      if (r.ok !== true || r.issues.length > 0) return true;
+      if (failedFiles.has(r.file)) return true;
+      if (r.budget?.truncated === true) return true;
+      if ((r.summary.degraded ?? 0) > 0) return true;
+      return false;
+    })
+    .map((r) => {
+      const { signatures: _signatures, ...compact } = r;
+      return compact;
+    });
   const ok =
     multi.ok &&
     pathErrors.length === 0 &&

@@ -275,11 +275,15 @@ export function getFnFacets(fn: { body?: Node | null; params?: Node[] }): FnFace
   /** 通用孩子下降：跳过元数据键与调用方已特殊处理的孩子键 */
   const walkChildren = (n: Node, mask: number, skip?: ReadonlySet<string>): void => {
     if (mask === 0) return;
-    for (const [k, v] of Object.entries(n)) {
+    const rec = n as unknown as Record<string, unknown>;
+    for (const k in rec) {
+      if (!Object.hasOwn(rec, k)) continue;
       if (skip?.has(k)) continue;
       if (k === "loc" || k === "start" || k === "end" || k === "leadingComments" || k === "trailingComments") continue;
+      const v = rec[k];
       if (Array.isArray(v)) {
-        for (const item of v) {
+        for (let j = 0; j < v.length; j++) {
+          const item = v[j];
           if (item && typeof item === "object" && "type" in (item as object)) walk(item as Node, mask);
         }
       } else if (v && typeof v === "object" && "type" in (v as object)) {

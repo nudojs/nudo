@@ -159,69 +159,86 @@ const NESTED_SCOPE_TYPES: ReadonlySet<string> = new Set([
   "StaticBlock",
 ]);
 
-export function collectDeclaredBindingNames(node: unknown, acc: Set<string> = new Set()): Set<string> {
-  const visit = (n: unknown, isRoot: boolean): void => {
-    if (!n || typeof n !== "object") return;
-    if (Array.isArray(n)) {
-      for (const c of n) visit(c, false);
-      return;
+function visitDeclaredBindingNames(n: unknown, isRoot: boolean, acc: Set<string>): void {
+  if (!n || typeof n !== "object") return;
+  if (Array.isArray(n)) {
+    for (let i = 0; i < n.length; i++) visitDeclaredBindingNames(n[i], false, acc);
+    return;
+  }
+  const o = n as { type?: string; [k: string]: unknown };
+  // 嵌套函数 / 方法 / 类体：止步（声明名已在下面 switch 记过的不再重复）
+  if (!isRoot && o.type !== undefined && NESTED_SCOPE_TYPES.has(o.type)) {
+    if (o.type === "FunctionDeclaration" || o.type === "ClassDeclaration") {
+      collectPatternNames(o.id, acc);
     }
-    const o = n as { type?: string; [k: string]: unknown };
-    // 嵌套函数 / 方法 / 类体：止步（声明名已在下面 switch 记过的不再重复）
-    if (!isRoot && o.type !== undefined && NESTED_SCOPE_TYPES.has(o.type)) {
-      if (o.type === "FunctionDeclaration" || o.type === "ClassDeclaration") {
-        collectPatternNames(o.id, acc);
+    // BUG-1071：具名函数 / 类**表达式**的自身名是其**体内**可见的绑定
+    // （FunctionExpressionEvaluation / ClassDefinitionEvaluation 建的
+    // immutable binding）——止步分支此前只记声明名 ⇒ `function
+    // undefined(){ return undefined }` 的体内读被当成宿主内建
+    // （`$lit(void 0)`，原生返回函数自身）。扫描面是「本作用域链可见的
+    // 绑定」的保守超集：多记一个名字只会少折内建，不会造出假字面量。
+    if (o.type === "FunctionExpression" || o.type === "ClassExpression") {
+      collectPatternNames(o.id, acc);
+    }
+    return;
+  }
+  switch (o.type) {
+    case "VariableDeclarator":
+      collectPatternNames(o.id, acc);
+      break;
+    case "FunctionDeclaration":
+    case "FunctionExpression":
+    case "ArrowFunctionExpression":
+    case "ObjectMethod":
+    case "ClassMethod":
+    case "ClassPrivateMethod": {
+      // 函数 / 对象方法 / 类方法：自身名（函数表达式可具名）+ 形参模式
+      collectPatternNames(o.id, acc);
+      const params = o.params as unknown[] | undefined;
+      if (params !== undefined) {
+        for (let i = 0; i < params.length; i++) collectPatternNames(params[i], acc);
       }
-      // BUG-1071：具名函数 / 类**表达式**的自身名是其**体内**可见的绑定
-      // （FunctionExpressionEvaluation / ClassDefinitionEvaluation 建的
-      // immutable binding）——止步分支此前只记声明名 ⇒ `function
-      // undefined(){ return undefined }` 的体内读被当成宿主内建
-      // （`$lit(void 0)`，原生返回函数自身）。扫描面是「本作用域链可见的
-      // 绑定」的保守超集：多记一个名字只会少折内建，不会造出假字面量。
-      if (o.type === "FunctionExpression" || o.type === "ClassExpression") {
-        collectPatternNames(o.id, acc);
-      }
-      return;
+      break;
     }
-    switch (o.type) {
-      case "VariableDeclarator":
-        collectPatternNames(o.id, acc);
-        break;
-      case "FunctionDeclaration":
-      case "FunctionExpression":
-      case "ArrowFunctionExpression":
-      case "ObjectMethod":
-      case "ClassMethod":
-      case "ClassPrivateMethod":
-        // 函数 / 对象方法 / 类方法：自身名（函数表达式可具名）+ 形参模式
-        collectPatternNames(o.id, acc);
-        for (const p of (o.params as unknown[] | undefined) ?? []) collectPatternNames(p, acc);
-        break;
-      case "ClassDeclaration":
-      case "ClassExpression":
-        collectPatternNames(o.id, acc);
-        break;
-      case "CatchClause":
-        collectPatternNames(o.param, acc);
-        break;
-      case "ImportSpecifier":
-      case "ImportDefaultSpecifier":
-      case "ImportNamespaceSpecifier":
-        collectPatternNames(o.local, acc);
-        break;
-      case "TSParameterProperty":
-        collectPatternNames(o.parameter, acc);
-        break;
-      default:
-        break;
-    }
-    for (const key of Object.keys(o)) {
+    case "ClassDeclaration":
+    case "ClassExpression":
+      collectPatternNames(o.id, acc);
+      break;
+    case "CatchClause":
+      collectPatternNames(o.param, acc);
+      break;
+    case "ImportSpecifier":
+    case "ImportDefaultSpecifier":
+    case "ImportNamespaceSpecifier":
+      collectPatternNames(o.local, acc);
+      break;
+    case "TSParameterProperty":
+      collectPatternNames(o.parameter, acc);
+      break;
+    default:
+      break;
+  }
+  const listed = o.type !== undefined
+    ? (VISITOR_KEYS as Record<string, readonly string[] | undefined>)[o.type]
+    : undefined;
+  if (listed !== undefined) {
+    for (let i = 0; i < listed.length; i++) {
+      const key = listed[i]!;
       if (BINDING_SCAN_SKIP_KEYS.has(key)) continue;
       const v = o[key];
-      if (v && typeof v === "object") visit(v, false);
+      if (v && typeof v === "object") visitDeclaredBindingNames(v, false, acc);
     }
-  };
-  visit(node, true);
+  }
+  for (const key in o) {
+    if (!Object.hasOwn(o, key)) continue;
+    if (listed?.includes(key) === true || BINDING_SCAN_SKIP_KEYS.has(key)) continue;
+    const v = o[key];
+    if (v && typeof v === "object") visitDeclaredBindingNames(v, false, acc);
+  }
+}
+
+export function collectDeclaredBindingNames(node: unknown, acc: Set<string> = new Set()): Set<string> {
+  visitDeclaredBindingNames(node, true, acc);
   return acc;
 }
 
@@ -300,35 +317,45 @@ const VAR_HOIST_STOP_TYPES = new Set([
 /** 语句表身份 → var 提升名集（同一数组在一次分析里被多次查询；调用方只读）。 */
 const varHoistNameCache = new WeakMap<readonly unknown[], Set<string>>();
 
+function walkVarHoistNames(node: unknown, acc: Set<string>, seen: Set<unknown>): void {
+  if (!node || typeof node !== "object" || seen.has(node)) return;
+  seen.add(node);
+  const n = node as {
+    type?: string;
+    kind?: string;
+    declarations?: Array<{ id?: unknown }>;
+    [k: string]: unknown;
+  };
+  if (VAR_HOIST_STOP_TYPES.has(n.type as string)) return;
+  if (n.type === "VariableDeclaration") {
+    if (n.kind === "var") {
+      const declarations = n.declarations;
+      if (declarations !== undefined) {
+        for (let i = 0; i < declarations.length; i++) collectPatternNames(declarations[i]!.id, acc);
+      }
+    }
+    return; // init 内的函数/类体是独立作用域，不下降
+  }
+  for (const key in n) {
+    if (!Object.hasOwn(n, key)) continue;
+    if (key === "loc" || key === "start" || key === "end" || key === "range" || key === "comments") {
+      continue;
+    }
+    const child = n[key];
+    if (Array.isArray(child)) {
+      for (let j = 0; j < child.length; j++) walkVarHoistNames(child[j], acc, seen);
+    } else if (child && typeof child === "object") {
+      walkVarHoistNames(child, acc, seen);
+    }
+  }
+}
+
 export function collectVarHoistNames(stmts: readonly unknown[]): Set<string> {
   const hit = varHoistNameCache.get(stmts);
   if (hit !== undefined) return hit;
   const acc = new Set<string>();
   const seen = new Set<unknown>();
-  const walk = (node: unknown): void => {
-    if (!node || typeof node !== "object" || seen.has(node)) return;
-    seen.add(node);
-    const n = node as {
-      type?: string;
-      kind?: string;
-      declarations?: Array<{ id?: unknown }>;
-      [k: string]: unknown;
-    };
-    if (VAR_HOIST_STOP_TYPES.has(n.type as string)) return;
-    if (n.type === "VariableDeclaration") {
-      if (n.kind === "var") {
-        for (const d of n.declarations ?? []) collectPatternNames(d.id, acc);
-      }
-      return; // init 内的函数/类体是独立作用域，不下降
-    }
-    for (const key of Object.keys(node as object)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range" || key === "comments") continue;
-      const child = (node as Record<string, unknown>)[key];
-      if (Array.isArray(child)) child.forEach(walk);
-      else if (child && typeof child === "object") walk(child);
-    }
-  };
-  for (const s of stmts) walk(s);
+  for (let i = 0; i < stmts.length; i++) walkVarHoistNames(stmts[i], acc, seen);
   varHoistNameCache.set(stmts, acc);
   return acc;
 }

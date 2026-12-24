@@ -64,7 +64,7 @@ Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契
    nudo-migrate verify packages/tool/src --json
    ```
 
-5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目存在受支持工具链（Babel / Vite / esbuild / tsup / SWC）时接纳 `.tsx`/`.jsx` 目标。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。
+5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目存在受支持工具链（Babel / Vite / esbuild / tsup / SWC）时接纳 `.tsx`/`.jsx` 目标。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。迁移 CI/agent 运行中，`nudo check <paths> --summary`（或 `--json --summary`）只保留受影响文件的 issues/actions 而省略 signatures 表；需要 signatures 时用完整 `--json`。
 
 6. **手动退役**：验证全绿后，自行删除 `.ts` 源码并更新脚本/依赖。
 

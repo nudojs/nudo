@@ -35,6 +35,20 @@ const injectedModuleValues = new WeakSet<object>();
  * 去重使同一已标记图零重遍历；仅沿 shape 子槽走，不触碰 fn env（闭包
  * 环境含大量共享局部，标记会过宽）。
  */
+function markInjectedChild(child: unknown, stack: object[]): void {
+  if (
+    child === null ||
+    typeof child !== "object" ||
+    !("shape" in (child as object))
+  ) {
+    return;
+  }
+  const obj = child as object;
+  if (injectedModuleValues.has(obj)) return;
+  injectedModuleValues.add(obj);
+  stack.push(obj);
+}
+
 export function markInjectedModuleValue(value: unknown): void {
   if (
     !(
@@ -67,51 +81,54 @@ export function markInjectedModuleValue(value: unknown): void {
         }
       | undefined;
     if (!s || typeof s !== "object") continue;
-    const visit = (child: unknown): void => {
-      if (
-        child === null ||
-        typeof child !== "object" ||
-        !("shape" in (child as object))
-      ) {
-        return;
-      }
-      const obj = child as object;
-      if (injectedModuleValues.has(obj)) return;
-      injectedModuleValues.add(obj);
-      stack.push(obj);
-    };
     switch (s.k) {
       case "obj":
         if (s.slots) {
-          for (const k of Object.keys(s.slots)) visit(s.slots[k]?.value);
+          for (const k in s.slots) {
+            if (Object.hasOwn(s.slots, k)) markInjectedChild(s.slots[k]?.value, stack);
+          }
         }
         if (s.index) {
-          visit(s.index.key);
-          visit(s.index.value);
+          markInjectedChild(s.index.key, stack);
+          markInjectedChild(s.index.value, stack);
         }
         break;
       case "arr":
-        visit(s.element);
+        markInjectedChild(s.element, stack);
         break;
-      case "tuple":
-        for (const e of s.elements ?? []) visit(e);
-        visit(s.rest);
+      case "tuple": {
+        const elements = s.elements;
+        if (elements !== undefined) {
+          for (let i = 0; i < elements.length; i++) {
+            markInjectedChild(elements[i], stack);
+          }
+        }
+        markInjectedChild(s.rest, stack);
         break;
+      }
       case "fn":
         if (s.slots) {
-          for (const k of Object.keys(s.slots)) visit(s.slots[k]?.value);
+          for (const k in s.slots) {
+            if (Object.hasOwn(s.slots, k)) markInjectedChild(s.slots[k]?.value, stack);
+          }
         }
         break;
       case "brand":
-        visit(s.shape);
+        markInjectedChild(s.shape, stack);
         break;
       case "eff":
-        visit(s.inner);
-        visit(s.rejected);
+        markInjectedChild(s.inner, stack);
+        markInjectedChild(s.rejected, stack);
         break;
-      case "sum":
-        for (const m of s.members ?? []) visit(m);
+      case "sum": {
+        const members = s.members;
+        if (members !== undefined) {
+          for (let i = 0; i < members.length; i++) {
+            markInjectedChild(members[i], stack);
+          }
+        }
         break;
+      }
       default:
         break;
     }

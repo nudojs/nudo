@@ -249,14 +249,17 @@ export function estimateAstBytes(ast: unknown): number {
     seen.add(obj);
     objects++;
     if (Array.isArray(obj)) {
-      for (const child of obj) {
+      for (let i = 0; i < obj.length; i++) {
+        const child = obj[i];
         if (child !== null && typeof child === "object") stack.push(child);
         else if (typeof child === "string") stringChars += child.length;
       }
       continue;
     }
     if (typeof (obj as { type?: unknown }).type === "string") nodes++;
-    for (const key of Object.keys(obj)) {
+    const rec = obj as Record<string, unknown>;
+    for (const key in rec) {
+      if (!Object.hasOwn(rec, key)) continue;
       if (key === "type" || key === "start" || key === "end") continue;
       if (key === "loc") {
         // Every Babel node carries a loc tree of two positions; charge a flat
@@ -264,7 +267,7 @@ export function estimateAstBytes(ast: unknown): number {
         objects += 3;
         continue;
       }
-      const child = (obj as Record<string, unknown>)[key];
+      const child = rec[key];
       if (child !== null && typeof child === "object") stack.push(child);
       else if (typeof child === "string") stringChars += child.length;
     }

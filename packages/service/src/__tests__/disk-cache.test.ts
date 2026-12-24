@@ -89,6 +89,15 @@ describe("B3 disk cache store", () => {
     const sideBase = checkCacheKey("/p/a.js", addSrc, { autoBind: true, projectDir: "/p", sidecarContent: "export const add = fn({ a: number() }, number());\n" });
     expect(checkCacheKey("/p/a.js", addSrc, { autoBind: true, projectDir: "/p", sidecarContent: "export const add = fn({ a: number().gt(0) }, number());\n" })).not.toBe(sideBase);
     expect(checkCacheKey("/p/a.js", addSrc, { autoBind: true, projectDir: "/p", sidecarContent: null })).not.toBe(sideBase);
+    const sidecar = "export const add = fn({ a: number() }, number());\n";
+    expect(
+      checkCacheKey("/p/a.js", addSrc, {
+        autoBind: true,
+        projectDir: "/p",
+        sidecarContent: sidecar,
+        sidecarSha256: sha256Hex(sidecar),
+      }),
+    ).toBe(sideBase);
     expect(sideBase).toHaveLength(64);
     expect(sha256Hex("x")).toHaveLength(64);
     expect(ANALYSIS_ABI).toMatch(/^nudo-check-cache-v\d+\+\d/);
