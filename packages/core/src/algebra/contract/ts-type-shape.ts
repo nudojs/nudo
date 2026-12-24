@@ -221,12 +221,14 @@ type TypeDeclKey = object | string;
  *
  * `size` 是整个输出树的 Abs 节点数（{@link expansionSizeOf}，嵌套声明的展开
  * 按出现次数计满），用于总预算与 `deepenTypeDecl` 的记账。`ownSize` 只计这条
- * 声明**自身**产出的节点：加深途中展开的嵌套声明（{@link mapNamedTypeOf} 的
- * 继承层数路径）整体从总节点里扣除，每处按 1 个节点计——否则一条宽声明会把
- * 嵌套递归类型的层数预算一起吃掉，同一条递归类型经它到达时少展开若干层。
- * 扣除可能略多（类型实参里的嵌套展开既单独计入本帧，又随外层嵌套展开的
- * 输出再计一次）：`ownSize` 只会偏小、不会偏大，影响仅是展开更充分，仍受
- * {@link MAX_TYPE_EXPANSION_NODES} 封顶；下限 1。
+ * 声明**自身**产出的节点：加深途中展开的**不同 SCC** 嵌套声明
+ * （{@link mapNamedTypeOf} 的继承层数路径）整体从总节点里扣除，每处按 1
+ * 个节点计——否则一条宽声明会把独立递归类型的层数预算一起吃掉，同一条递归
+ * 类型经它到达时少展开若干层。同一 SCC 内的成员不扣除：递归组的规范层数
+ * 按整组一层的规模受 {@link MAX_TYPE_RECURSION_NODES} 封顶，不能因为从组内
+ * 另一个成员进入就多算/少算。扣除可能略多（类型实参里的嵌套展开既单独计入
+ * 本帧，又随外层嵌套展开的输出再计一次）：`ownSize` 只会偏小、不会偏大，
+ * 影响仅是展开更充分，仍受 {@link MAX_TYPE_EXPANSION_NODES} 封顶；下限 1。
  */
 type LevelResult = { abs: Abs; size: number; ownSize: number };
 
@@ -240,8 +242,8 @@ type LevelMemo = {
   /** 声明体映射不了（条件类型一类）：与层数无关。 */
   unmapped: boolean;
   /**
-   * 展开的底下有递归（这条声明在栈上时，栈上的某个环被再次进入）：根引用
-   * 要逐层加深。与层数无关——每一层的底下都是同一批环。
+   * 这条声明属于某个递归组（SCC）的环：根引用要逐层加深到该组自己的规范
+   * 层数。与层数无关——每一层的底下都是同一批环。
    */
   deepens: boolean;
 };
@@ -284,6 +286,17 @@ type ExpansionSession = {
   sizing: WeakSet<Abs>;
   /** 类型参数绑定表 → 身份键（同一张表只算一次）。 */
   bindingKeys: WeakMap<ReadonlyMap<string, Abs>, string>;
+  /** 声明依赖图：展开过程中观察到的「声明 → 被引用声明」边与反向边。 */
+  deps: Map<TypeDeclKey, Set<TypeDeclKey>>;
+  revDeps: Map<TypeDeclKey, Set<TypeDeclKey>>;
+  /** 对象声明键的会话内稳定编号（SCC 签名用）。 */
+  keyIds: Map<TypeDeclKey, number>;
+  /** 递归声明 → 其 SCC 签名（同一 SCC 的声明共享规范展开层数）。 */
+  sccOfKey: Map<TypeDeclKey, string>;
+  /** SCC 签名 → 该递归组的规范展开层数（与引用路径无关）。 */
+  sccLevels: Map<string, number>;
+  /** 声明键 → 它的各绑定 memo（SCC 规范层数按全组节点数校验）。 */
+  memosByKey: Map<TypeDeclKey, Set<LevelMemo>>;
 };
 
 let activeSession: ExpansionSession | undefined;
@@ -309,6 +322,12 @@ function withExpansionSession<T>(fn: () => T): T {
     sizes: new WeakMap(),
     sizing: new WeakSet(),
     bindingKeys: new WeakMap(),
+    deps: new Map(),
+    revDeps: new Map(),
+    keyIds: new Map(),
+    sccOfKey: new Map(),
+    sccLevels: new Map(),
+    memosByKey: new Map(),
   };
   try {
     return fn();
@@ -330,6 +349,83 @@ function noteTypeTruncation(label: string): void {
   if (s.noted.has(label)) return;
   s.noted.add(label);
   noteAbsTruncation(label);
+}
+
+/**
+ * 记录一条声明依赖边（当前展开栈顶声明 → 被引用的具名声明）。边的集合随
+ * 展开动态累积：环被再次进入时已经在栈上的边足以让可达性判出 SCC，因此
+ * 不需要预先静态扫描声明体。
+ */
+function recordTypeDeclDep(from: TypeDeclKey | undefined, to: TypeDeclKey): void {
+  if (from === undefined) return;
+  const s = activeSession!;
+  let out = s.deps.get(from);
+  if (!out) {
+    out = new Set();
+    s.deps.set(from, out);
+  }
+  out.add(to);
+  let rev = s.revDeps.get(to);
+  if (!rev) {
+    rev = new Set();
+    s.revDeps.set(to, rev);
+  }
+  rev.add(from);
+}
+
+/** 从 `start` 沿 `adj` 可达的声明 Res：包含 `start` 自身（零步路径）。 */
+function reachableDecls(start: TypeDeclKey, adj: Map<TypeDeclKey, Set<TypeDeclKey>>): Set<TypeDeclKey> {
+  const seen = new Set<TypeDeclKey>([start]);
+  const queue: TypeDeclKey[] = [start];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    for (const next of adj.get(cur) ?? []) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      queue.push(next);
+    }
+  }
+  return seen;
+}
+
+/** `from` 是否经至少一条依赖边到达 `to`（自环 = `from === to` 且有一条环边）。 */
+function declReaches(from: TypeDeclKey, to: TypeDeclKey): boolean {
+  const s = activeSession!;
+  const seen = new Set<TypeDeclKey>();
+  const queue: TypeDeclKey[] = [...(s.deps.get(from) ?? [])];
+  while (queue.length > 0) {
+    const cur = queue.pop()!;
+    if (cur === to) return true;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const next of s.deps.get(cur) ?? []) queue.push(next);
+  }
+  return false;
+}
+
+/** 含 `key` 的强连通分量（正向可达 ∩ 反向可达；Tarjan 等价的按需 SCC）。 */
+function sccMembersOfDecl(key: TypeDeclKey): TypeDeclKey[] {
+  const s = activeSession!;
+  const forward = reachableDecls(key, s.deps);
+  const backward = reachableDecls(key, s.revDeps);
+  return [...forward].filter((k) => backward.has(k));
+}
+
+/** 声明键的会话内稳定文本（SCC 签名排序用；对象键按分配到的序号）。 */
+function stableDeclKeyOf(key: TypeDeclKey): string {
+  if (typeof key === "string") return `s:${key}`;
+  const s = activeSession!;
+  let id = s.keyIds.get(key);
+  if (id === undefined) {
+    id = s.keyIds.size;
+    s.keyIds.set(key, id);
+  }
+  return `o:${id}`;
+}
+
+/** 一个 SCC 成员的规范签名：按稳定键排序后拼接。 */
+function sccSignatureOf(members: readonly TypeDeclKey[]): string {
+  return members.map(stableDeclKeyOf).sort().join("\u0000");
 }
 
 /**
@@ -954,6 +1050,12 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
   }
 }
 
+/** 一个字符串名环境模块（`declare module "x" {}`）里的声明表。 */
+type AmbientModuleTables = {
+  texts: Map<string, string>;
+  nodes: Map<string, TsTypeNode>;
+};
+
 /**
  * 同一份源码的三张注解表（具名声明文本 / 声明节点 / 值类型文本）：**一次**
  * `keepTs` 解析，三表共用。解析走 `parseSource` 的会话缓存（`shared: true`：
@@ -968,12 +1070,30 @@ type SourceTypeTables = {
   namedNodes: Map<string, TsTypeNode>;
   valueTexts: Map<string, string>;
   /**
+   * 字符串名环境模块 → 该模块自己的声明表（文本 / 节点），按精确模块名
+   * 分开存放：`declare module "a"` 与 `declare module "b"` 的同名声明互不
+   * 覆盖，也不并进文件级表。导入解析按说明符取对应模块表。
+   */
+  ambientModules: Map<string, AmbientModuleTables>;
+  /**
    * 文件级 `export = <ns>` 的目标（长名，`A.B` 形态）；没有则 undefined。
    * 命名空间成员按限定名入表，`export =` 的目标命名空间的直接成员再摊平
    * 一份短名（该模块的导出面）——见 `collectNamedNodesInto` 的 `flatPrefix`。
    */
   exportEquals: string | undefined;
 };
+
+function ambientModuleTablesOf(
+  ambientModules: Map<string, AmbientModuleTables>,
+  name: string,
+): AmbientModuleTables {
+  let tables = ambientModules.get(name);
+  if (!tables) {
+    tables = { texts: new Map(), nodes: new Map() };
+    ambientModules.set(name, tables);
+  }
+  return tables;
+}
 
 type ParsedProgram = { program: { body: Array<Record<string, unknown>> } };
 
@@ -992,7 +1112,13 @@ function sourceTypeTablesOf(source: string): SourceTypeTables {
     tree = parseSource(source, { keepTs: true, shared: true }) as unknown as ParsedProgram;
   } catch {
     // 解析失败 ⇒ 三张空表（调用方回落 any，不猜）
-    return { namedTexts: new Map(), namedNodes: new Map(), valueTexts: new Map(), exportEquals: undefined };
+    return {
+      namedTexts: new Map(),
+      namedNodes: new Map(),
+      valueTexts: new Map(),
+      ambientModules: new Map(),
+      exportEquals: undefined,
+    };
   }
   const memoized = tablesByTree.get(tree);
   if (memoized) return memoized;
@@ -1000,6 +1126,7 @@ function sourceTypeTablesOf(source: string): SourceTypeTables {
     namedTexts: new Map(),
     namedNodes: new Map(),
     valueTexts: new Map(),
+    ambientModules: new Map(),
     exportEquals: undefined,
   };
   const stmts = tree.program.body;
@@ -1012,8 +1139,12 @@ function sourceTypeTablesOf(source: string): SourceTypeTables {
     }
   };
   tables.exportEquals = exportEqualsTargetOf(stmts);
-  isolated(() => collectNamedNodes(stmts, source, tables.namedNodes, tables.exportEquals));
-  isolated(() => collectNamedTexts(stmts, source, tables.namedTexts, tables.exportEquals));
+  isolated(() =>
+    collectNamedNodes(stmts, source, tables.namedNodes, tables.exportEquals, tables.ambientModules),
+  );
+  isolated(() =>
+    collectNamedTexts(stmts, source, tables.namedTexts, tables.exportEquals, tables.ambientModules),
+  );
   isolated(() => collectValueTexts(stmts, source, tables.valueTexts));
   tablesByTree.set(tree, tables);
   return tables;
@@ -1371,14 +1502,29 @@ export function namedTypeNodesForSource(source: string): ReadonlyMap<string, TsT
  *
  * `parseSource` 的 keepTs 树把 `export = X` 归一成等价的 CJS 出口
  * `module.exports = X`（strip-types 的 BUG-160 降级）；原始 `TSExportAssignment`
- * 只在未经 `parseSource` 的树上出现——两种形态都收。只认标识符 / 限定名形态
- * 的右侧（`export = A.B` 降级后右侧是成员访问表达式，不在本切片：命名空间
- * 成员仍按限定名入表，只是不摊平短名）。
+ * 只在未经 `parseSource` 的树上出现——两种形态都收。右侧既可能是标识符 /
+ * `TSQualifiedName`（类型实体名），也可能是降级后的成员访问表达式
+ * `A.B`（`MemberExpression`，含多层链）——两者都归一成点分长名，目标命名
+ * 空间的直接成员才能摊平短名。
  */
 function exportEqualsTargetOf(body: Array<Record<string, unknown>>): string | undefined {
+  const targetNameOf = (node: unknown): string | undefined => {
+    if (node === null || typeof node !== "object") return undefined;
+    const n = node as Record<string, unknown>;
+    if (n.type === "Identifier" && typeof n.name === "string") return n.name;
+    if (n.type === "TSQualifiedName") return tsNodeQualifiedName(node as TSEntityName);
+    if (n.type === "MemberExpression" && n.computed !== true) {
+      const left = targetNameOf(n.object);
+      const property = n.property as Record<string, unknown> | undefined;
+      if (left !== undefined && property?.type === "Identifier" && typeof property.name === "string") {
+        return `${left}.${property.name}`;
+      }
+    }
+    return undefined;
+  };
   for (const stmt of body) {
     if (stmt.type === "TSExportAssignment") {
-      const name = tsNodeQualifiedName(stmt.expression as unknown as TSEntityName);
+      const name = targetNameOf(stmt.expression);
       if (name !== undefined) return name;
       continue;
     }
@@ -1393,7 +1539,7 @@ function exportEqualsTargetOf(body: Array<Record<string, unknown>>): string | un
     ) {
       continue;
     }
-    const name = tsNodeQualifiedName(expr.right as unknown as TSEntityName);
+    const name = targetNameOf(expr.right);
     if (name !== undefined) return name;
   }
   return undefined;
@@ -1401,8 +1547,8 @@ function exportEqualsTargetOf(body: Array<Record<string, unknown>>): string | un
 
 /**
  * `declare namespace X { … }` 的 X（`A.B` 形态按限定名返回）。字符串名字
- * （`declare module "x" {}`）是环境模块声明、`global` 是全局扩充：两者都不是
- * 可引用的命名空间。
+ * （`declare module "x" {}`）由 {@link ambientModuleNameOf} 单独识别；
+ * `global` 是全局扩充：既不是可引用的命名空间，也不是模块导出面。
  */
 function namespaceNameOf(stmt: Record<string, unknown>): string | undefined {
   if (stmt.type !== "TSModuleDeclaration" || stmt.kind === "global" || stmt.global === true) return undefined;
@@ -1410,6 +1556,17 @@ function namespaceNameOf(stmt: Record<string, unknown>): string | undefined {
   if (id?.type === "Identifier" && typeof id.name === "string") return id.name;
   // Babel：`namespace A.B { … }` 的 id 是 TSQualifiedName，body 仍是单个块。
   return tsNodeQualifiedName(id as unknown as TSEntityName);
+}
+
+/**
+ * `declare module "x" { … }` 的模块名（StringLiteral id）。它是环境模块声明：
+ * 模块体内的直接声明属于该模块的导出面（导入方按短名找），不能把模块名当
+ * 命名空间前缀拼进类型文本键。`declare global` 不算。
+ */
+function ambientModuleNameOf(stmt: Record<string, unknown>): string | undefined {
+  if (stmt.type !== "TSModuleDeclaration" || stmt.kind === "global" || stmt.global === true) return undefined;
+  const id = stmt.id as Record<string, unknown> | undefined;
+  return id?.type === "StringLiteral" && typeof id.value === "string" ? id.value : undefined;
 }
 
 /** 命名空间声明体内的语句（Babel 的 TSModuleDeclaration body 恒为 TSModuleBlock）。 */
@@ -1431,8 +1588,16 @@ function collectNamedNodes(
   source: string,
   out: Map<string, TsTypeNode>,
   exportEquals: string | undefined,
+  ambientModules: Map<string, AmbientModuleTables>,
 ): void {
-  collectNamedNodesInto(body, source, "", out, exportEquals === undefined ? undefined : `${exportEquals}.`);
+  collectNamedNodesInto(
+    body,
+    source,
+    "",
+    out,
+    exportEquals === undefined ? undefined : `${exportEquals}.`,
+    ambientModules,
+  );
 }
 
 function collectNamedNodesInto(
@@ -1441,6 +1606,7 @@ function collectNamedNodesInto(
   prefix: string,
   out: Map<string, TsTypeNode>,
   flatPrefix: string | undefined,
+  ambientModules: Map<string, AmbientModuleTables>,
 ): void {
   // 同一命名空间作用域的类名：`class C` + `interface C` 是 TS 的声明增强，
   // 实例类型 = 类实例成员 ∪ interface 成员；节点表只放得下 interface 块且
@@ -1459,10 +1625,24 @@ function collectNamedNodesInto(
   };
   for (const raw of body) {
     const stmt = declStmtOf(raw);
+    const ambient = ambientModuleNameOf(stmt);
+    if (ambient !== undefined) {
+      const inner = namespaceBodyStmts(stmt);
+      // 环境模块的直接声明是该模块自己的导出面：按精确模块名放进独立表
+      // （顶层短名、嵌套命名空间保持限定名），不并进文件级表，也不继承
+      // 文件级 `export =` 的短名摊平。
+      if (inner !== undefined) {
+        const ambientTables = ambientModuleTablesOf(ambientModules, ambient);
+        collectNamedNodesInto(inner, source, "", ambientTables.nodes, undefined, ambientModules);
+      }
+      continue;
+    }
     const namespace = namespaceNameOf(stmt);
     if (namespace !== undefined) {
       const inner = namespaceBodyStmts(stmt);
-      if (inner !== undefined) collectNamedNodesInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix);
+      if (inner !== undefined) {
+        collectNamedNodesInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix, ambientModules);
+      }
       continue;
     }
     const id = stmt.id as { name?: string } | undefined;
@@ -1523,6 +1703,7 @@ function collectNamedTexts(
   source: string,
   out: Map<string, string>,
   exportEquals: string | undefined,
+  ambientModules: Map<string, AmbientModuleTables>,
 ): void {
   collectNamedTextsInto(
     body,
@@ -1531,6 +1712,7 @@ function collectNamedTexts(
     out,
     exportEquals === undefined ? undefined : `${exportEquals}.`,
     literalConstValuesOf(body as unknown as Node[]),
+    ambientModules,
   );
 }
 
@@ -1541,6 +1723,7 @@ function collectNamedTextsInto(
   out: Map<string, string>,
   flatPrefix: string | undefined,
   literalConsts: ReadonlyMap<string, string>,
+  ambientModules: Map<string, AmbientModuleTables>,
 ): void {
   type Segment =
     | { kind: "interface"; members: string[]; bases: string[] }
@@ -1562,13 +1745,32 @@ function collectNamedTextsInto(
   };
   for (const raw of body) {
     const stmt = declStmtOf(raw);
+    const ambient = ambientModuleNameOf(stmt);
+    if (ambient !== undefined) {
+      const inner = namespaceBodyStmts(stmt);
+      // 同 collectNamedNodesInto：环境模块体内声明按精确模块名进独立表，
+      // 不并进文件级表，也不继承文件级 `export =` 的短名摊平。
+      if (inner !== undefined) {
+        const ambientTables = ambientModuleTablesOf(ambientModules, ambient);
+        collectNamedTextsInto(inner, source, "", ambientTables.texts, undefined, literalConsts, ambientModules);
+      }
+      continue;
+    }
     const namespace = namespaceNameOf(stmt);
     if (namespace !== undefined) {
       const inner = namespaceBodyStmts(stmt);
       if (inner !== undefined) {
         // 字面量常量表沿用模块顶层（namespace 外声明的 `const K` 同样作用于
         // 类体里的计算键）。
-        collectNamedTextsInto(inner, source, `${prefix}${namespace}.`, out, flatPrefix, literalConsts);
+        collectNamedTextsInto(
+          inner,
+          source,
+          `${prefix}${namespace}.`,
+          out,
+          flatPrefix,
+          literalConsts,
+          ambientModules,
+        );
       }
       continue;
     }
@@ -2044,7 +2246,8 @@ export type ImportedTypeTables = {
  * 命名空间按限定名入表（`ns.Options` / `ns.inner.Deep`），文件级
  * `export = <ns>` 的目标命名空间直接成员另有短名；默认 / 命名空间导入按
  * `本地别名.成员` 登记（`tslib.Options` / `p.inner.Deep`），导出面优先、
- * 其它限定名直查兜底。
+ * 其它限定名直查兜底。被导入文件含 `declare module "<spec>" {}` 时按精确
+ * 说明符选对应环境模块自己的表；没有匹配块才回落到文件级表。
  */
 export function importedTypesForSource(
   source: string,
@@ -2070,11 +2273,21 @@ export function importedTypesForSource(
         declsBySpec.set(spec, undefined);
       } else {
         const tables = sourceTypeTablesOf(loaded);
-        declsBySpec.set(spec, {
-          texts: tables.namedTexts,
-          nodes: tables.namedNodes,
-          exportEquals: tables.exportEquals,
-        });
+        const ambient = tables.ambientModules.get(spec);
+        declsBySpec.set(
+          spec,
+          ambient === undefined
+            ? {
+                texts: tables.namedTexts,
+                nodes: tables.namedNodes,
+                exportEquals: tables.exportEquals,
+              }
+            : {
+                texts: ambient.texts,
+                nodes: ambient.nodes,
+                exportEquals: undefined,
+              },
+        );
       }
     }
     return declsBySpec.get(spec);
@@ -3143,10 +3356,12 @@ function tsNodeTypeArgsOf(
  * 别名链）按引用方的环境解析——文本不是某个文件的节点，没有可切换的属主。
  *
  * 有界展开（{@link deepenTypeDecl}）：一条声明引用要么自己是一个**根**（从 1
- * 层起逐层加深，取节点数不超上限的最深一层），要么在某个根的加深途中——
- * 递归途中（同一声明、同一绑定在栈上）剩余层数减一，否则继承当前层数。
- * 同一条声明在一个会话里的根引用拿到同一个层数：结果按（声明、绑定、层
- * 数）记忆，与引用的先后、节点对象无关。
+ * 层起逐层加深，取节点数不超上限的最深一层），要么在某个根的加深途中。
+ * 递归层数按声明依赖图的**强连通分量（SCC）规范化**：同一递归组只认一个
+ * 规范层数（按全组一层的规模封顶），组内递归继续按环回到栈上的层数递减；
+ * 不同 SCC 的嵌套声明（含宽非递归 wrapper 内的递归声明）按自己的 SCC 规范
+ * 层数独立展开，不继承外层引用方剩下的浅层。结果仍按（声明、绑定、层数）
+ * 记忆，与引用的先后、节点对象无关。
  */
 function mapNamedTypeOf(
   name: string,
@@ -3188,13 +3403,17 @@ function mapNamedTypeOf(
     return undefined;
   }
   const target: TypeDeclTarget = { name, key, bindingKey, body, bodySource, env, allowNullish };
+  const parentFrame = s.stack[s.stack.length - 1];
+  // 展开过程中累积声明依赖图：当前声明 → 被引用声明。SCC 规范化按这张图
+  // 找递归组，不依赖预扫描声明体。
+  recordTypeDeclDep(parentFrame?.decl, key);
 
   // 递归引用：同一声明在同一绑定下已在栈上 ⇒ 取最内层那次进入，剩余层数减一。
   let outer = s.stack.length - 1;
   while (outer >= 0 && !(s.stack[outer]!.decl === key && s.stack[outer]!.binding === bindingKey)) outer--;
   if (outer >= 0) {
-    // 环被再次进入：栈上的声明底下都有递归（它们的根引用要逐层加深）。
-    markStackDeepens();
+    // 环被再次进入：环上的声明（outer..top）属于同一个递归组。
+    markStackDeepens(outer);
     const level = s.stack[outer]!.level - 1;
     if (level < 1) {
       noteTypeTruncation(`${TYPE_RECURSION_LABEL_PREFIX}${name}`);
@@ -3202,31 +3421,66 @@ function mapNamedTypeOf(
     }
     return expandTypeDecl(target, level);
   }
-  // 不在递归途中：加深途中继承当前层数；否则这条引用自己是一个根。
   if (s.deepening > 0) {
-    // 加深途中的嵌套声明：这次展开的节点整体从父声明的 ownSize 扣除（父声明
-    // 层数预算只由它自身的结构决定），扣除后每处按 1 个节点计。
-    const frame = s.stack[s.stack.length - 1]!;
-    const out = expandTypeDecl(target, frame.level);
-    if (out !== undefined) {
+    const frame = parentFrame!;
+    const frameKey = frame.decl;
+    const targetSig = s.sccOfKey.get(key);
+    const parentSig = s.sccOfKey.get(frameKey);
+    // 已经识别出的递归组：同组（与引用方同一个 SCC）继承当前层数，别组的
+    // 递归组用自己已缓存的规范层数——与引用方还剩下几层无关。
+    if (targetSig !== undefined) {
+      if (targetSig === parentSig) return expandTypeDecl(target, frame.level);
+      const out = expandDeclAtCanonicalLevel(target, s.sccLevels.get(targetSig)!);
+      if (out !== undefined) {
+        frame.nestedSize += expansionSizeOf(out);
+        frame.nestedCount++;
+      }
+      return out;
+    }
+    // 先按引用方当前层数展开一次：这一步把目标的依赖边与环写进图，才能判
+    // 定它是否递归、是否与引用方同组。非递归声明与层数无关，直接把这次结果
+    // 作为嵌套展开整体从引用方 ownSize 扣除（保留宽非递归引用方不偷层数）。
+    const markNodes = s.nodes;
+    const markCursor = s.cursor;
+    let out = expandTypeDecl(target, frame.level);
+    if (out === undefined || s.exhausted) return out;
+    if (!declReaches(key, key)) {
+      // 非递归声明：结果与层数无关，整体从引用方 ownSize 扣除。
       frame.nestedSize += expansionSizeOf(out);
       frame.nestedCount++;
+      return out;
     }
-    // 引用到的声明底下有递归 ⇒ 栈上的声明也是（层的结果可能是 memo 命中，不会
-    // 再进栈触发上面的标记）。
-    if (levelMemoOf(target).deepens) markStackDeepens();
+    if (declReaches(key, frameKey)) {
+      // 与引用方同属一个递归组（环回到栈上）：继承层数、按层递减；同组
+      // 成员的结构节点计入引用方的自身预算，不整体扣除。
+      return out;
+    }
+    // 独立的递归组：丢弃这次浅层展开的记账，按该 SCC 的规范层数重展。
+    // 这样同一条递归类型嵌套在宽自递归 wrapper 里与直接引用得到同样的
+    // 截断前沿，总预算仍由会话总账与各组自己的节点上限封顶。
+    s.nodes = markNodes;
+    s.cursor = markCursor;
+    out = deepenTypeDecl(target);
+    if (out === undefined) return undefined;
+    frame.nestedSize += expansionSizeOf(out);
+    frame.nestedCount++;
     return out;
   }
-  const out = deepenTypeDecl(target);
-  // 引用到的声明底下有递归 ⇒ 栈上的声明也是（层的结果可能是 memo 命中，不会再
-  // 进栈触发上面的标记）。
-  if (levelMemoOf(target).deepens) markStackDeepens();
-  return out;
+  const knownSig = s.sccOfKey.get(key);
+  if (knownSig !== undefined) {
+    return expandDeclAtCanonicalLevel(target, s.sccLevels.get(knownSig)!);
+  }
+  return deepenTypeDecl(target);
 }
 
-/** 栈上的声明底下都有递归：它们的根引用要逐层加深。 */
-function markStackDeepens(): void {
-  for (const entry of activeSession!.stack) entry.memo.deepens = true;
+/**
+ * 环被再次进入：从被再次进入的声明（`outer`）到栈顶的声明在同一个递归组
+ * （SCC）里，它们的根引用要逐层加深。环外的祖先（只是引用方）不标——嵌套
+ * 递归声明现在按自己的 SCC 规范层数独立展开，引用方不需要为它继续加深。
+ */
+function markStackDeepens(outer: number): void {
+  const stack = activeSession!.stack;
+  for (let i = outer; i < stack.length; i++) stack[i]!.memo.deepens = true;
 }
 
 /** 一条可展开的声明：身份 + 声明体 + 解析声明体用的环境。 */
@@ -3248,9 +3502,10 @@ type TypeDeclTarget = {
  * memo 里只有**已完成**的结果、递归引用落到更浅的一层 ⇒ 产出的 Abs 图无环
  * （内建 Map / Set 的迭代器面自成环，除外）。
  *
- * 自身节点数（{@link LevelResult.ownSize}：嵌套声明的展开整体扣除，每处按 1
- * 计）超过 {@link MAX_TYPE_RECURSION_NODES} 的层不是这条声明的域：浅一层的
- * 输出更小，退到浅一层（第 1 层没有更浅的，原样返回——大声明体本身合法）。
+ * 自身节点数（{@link LevelResult.ownSize}：不同 SCC 嵌套声明的展开整体扣除，
+ * 同 SCC 成员计入递归组预算，每处不同 SCC 按 1 计）超过
+ * {@link MAX_TYPE_RECURSION_NODES} 的层不是这条声明的域：浅一层的输出更小，
+ * 退到浅一层（第 1 层没有更浅的，原样返回——大声明体本身合法）。
  */
 function expandTypeDecl(target: TypeDeclTarget, level: number): Abs | undefined {
   const s = activeSession!;
@@ -3312,6 +3567,12 @@ function levelMemoOf(target: TypeDeclTarget): LevelMemo {
   if (!memo) {
     memo = { levels: new Map(), unmapped: false, deepens: false };
     byDecl.set(target.key, memo);
+    let byKey = s.memosByKey.get(target.key);
+    if (!byKey) {
+      byKey = new Set();
+      s.memosByKey.set(target.key, byKey);
+    }
+    byKey.add(memo);
   }
   return memo;
 }
@@ -3323,22 +3584,24 @@ function levelMemoOf(target: TypeDeclTarget): LevelMemo {
  * 尝试有没有重新进栈」：层的结果可能全是 memo 命中（同一条声明此前已被
  * 加深过），命中不重新进栈。
  *
- * - 声明底下没有递归（memo 的 `deepens`）⇒ 更深的层与这一层相同；
- * - 这一层**自身**的节点数（{@link LevelResult.ownSize}，嵌套声明的展开不计）
+ * - 声明不属于递归组（memo 的 `deepens`）⇒ 更深的层与这一层相同；
+ * - 这一层**自身**（递归组口径：不同 SCC 嵌套展开不计，同 SCC 成员计入）
  *   超过 {@link MAX_TYPE_RECURSION_NODES} ⇒ 更深的层只会更大（第 1 层没有
  *   更浅的，原样返回——大声明体本身合法）；
  * - 深度上限的截断不是这条声明的域（不进 memo）⇒ 取上一个完整层。
  *
- * 每次尝试单独记账（预算仍按本次映射的总账算），只有选中的那一层计入总
- * 账——没选中的尝试不是输出。预算在中途到顶的尝试同样不是输出：取上一个
- * 完整层；第 1 层就到顶 ⇒ 这条声明放不下，整条取截断位，预算保持到顶（本
- * 次映射的后续位置一律截断）。
+ * 选中的层数按 SCC 签名记入会话：同一递归组之后从任意成员、任意外路径进入
+ * 都复用这个规范层数。每次尝试单独记账（预算仍按本次映射的总账算），只有
+ * 选中的那一层计入总账——没选中的尝试不是输出。预算在中途到顶的尝试同样
+ * 不是输出：取上一个完整层；第 1 层就到顶 ⇒ 这条声明放不下，整条取截断位，
+ * 预算保持到顶（本次映射的后续位置一律截断）。
  */
 function deepenTypeDecl(target: TypeDeclTarget): Abs | undefined {
   const s = activeSession!;
   const markNodes = s.nodes;
   const markCursor = s.cursor;
   let best: LevelResult | undefined;
+  let bestLevel = 0;
   let unmapped = false;
   s.deepening++;
   try {
@@ -3355,11 +3618,31 @@ function deepenTypeDecl(target: TypeDeclTarget): Abs | undefined {
       }
       const result = memo.levels.get(level);
       if (result === undefined) break;
-      if (result.ownSize > MAX_TYPE_RECURSION_NODES) {
-        if (level === 1) best = result;
+      // 递归组任一成员在这一层的自身节点数超界都算这一层放不下：同一 SCC
+      // 的规范层数必须对全组一致，不能因为恰好从另一个成员进入就多退一层。
+      let over = result.ownSize > MAX_TYPE_RECURSION_NODES;
+      if (!over) {
+        for (const memberKey of sccMembersOfDecl(target.key)) {
+          if (memberKey === target.key) continue;
+          for (const memberMemo of s.memosByKey.get(memberKey) ?? []) {
+            const memberResult = memberMemo.levels.get(level);
+            if (memberResult !== undefined && memberResult.ownSize > MAX_TYPE_RECURSION_NODES) {
+              over = true;
+              break;
+            }
+          }
+          if (over) break;
+        }
+      }
+      if (over) {
+        if (level === 1) {
+          best = result;
+          bestLevel = 1;
+        }
         break;
       }
       best = result;
+      bestLevel = level;
       if (!memo.deepens) break;
     }
   } finally {
@@ -3367,9 +3650,43 @@ function deepenTypeDecl(target: TypeDeclTarget): Abs | undefined {
   }
   if (unmapped) return undefined;
   if (best === undefined) return s.exhausted ? truncatedTypeAbs(TYPE_BUDGET_NOTE) : undefined;
+  // 递归组（SCC）的规范层数：同一组内的任意声明以后作为根或嵌套被引用时
+  // 都用这个层数展开——不再看引用方还剩几层、也不看外层是否超节点预算。
+  if (declReaches(target.key, target.key)) {
+    const members = sccMembersOfDecl(target.key);
+    const sig = sccSignatureOf(members);
+    if (!s.sccLevels.has(sig)) s.sccLevels.set(sig, bestLevel);
+    for (const member of members) s.sccOfKey.set(member, sig);
+  }
   s.nodes = markNodes + best.size;
   s.cursor = markCursor + best.size;
   return best.abs;
+}
+
+/**
+ * 按已缓存的 SCC 规范层数展开一条声明（根引用或嵌套引用都走这里）。记账
+ * 口径同 {@link deepenTypeDecl}：先把这一层按声明自身规模计入会话总账，再
+ * 返回该层结果；预算到顶时仍按既有截断位放宽。
+ */
+function expandDeclAtCanonicalLevel(target: TypeDeclTarget, level: number): Abs | undefined {
+  const s = activeSession!;
+  const markNodes = s.nodes;
+  const markCursor = s.cursor;
+  s.deepening++;
+  let out: Abs | undefined;
+  try {
+    out = expandTypeDecl(target, level);
+  } finally {
+    s.deepening--;
+  }
+  if (s.exhausted) return out;
+  const memo = levelMemoOf(target);
+  if (memo.unmapped) return undefined;
+  const result = memo.levels.get(level);
+  if (result === undefined) return out;
+  s.nodes = markNodes + result.size;
+  s.cursor = markCursor + result.size;
+  return result.abs;
 }
 
 /** inline import 类型 `import("spec").T`：声明来自调用方的 import 表。 */

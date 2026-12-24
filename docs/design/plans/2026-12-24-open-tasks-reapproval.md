@@ -42,8 +42,6 @@
 
 | ID | 事项 | 现状 / 证据 | 建议 |
 |---|---|---|---|
-| **A1** | 类型注解折叠：递归展开截断位置按引用路径漂移 | 非递归宽引用方的预算已按声明自身计（`ownSize`）；**引用方自身递归且触顶**时仍把浅层传给嵌套声明，缺 SCC/Tarjan 规范层数。仅影响显式类型映射工具（`--from-dts`/dts 基类建模），Route A 分析面不读注解 | 保留（低优先） |
-| **A2** | 显式类型映射：`export = A.B` 成员访问形态不摊平短名；`declare module "x"` 字符串名环境模块不下钻 | `ts-type-shape.ts` 的 `exportEqualsTargetOf` 只认标识符/限定名；`namespaceNameOf` 显式跳过字符串名模块。影响 `nudo contract --from-dts` 草稿精度 | 保留 |
 | **A3** | 对象索引签名残余：`Object.assign` 不复制 `src.index`；代数 spread 两侧都有 index 只取 `over`；计算键写 `index.key` 恒 `unknown`；`for-in` / `getOwnPropertyNames` 键面保守 | 读/写基础面已收口（`index` 进入 `Object.keys/values/entries` 与 `$idxSet`/`$setKey`），以上为剩余保守面；sound，非错值 | 保留（按采用证据推进） |
 | **A4** | TS 输入 `.d.ts` 的 nudo 证据叠加（`Contract:` / `Case:` / `@throws` JSDoc） | D1 口径为「tsc 声明文本 + nudo 叠加 tsc 不知道的 evidence 作 JSDoc」；目前 TS 输入 dts 未见该叠加（TS-only legacy 条目的残余，未深究） | 核对：补齐叠加，或收窄 D1 文档承诺（见 D2） |
 | **A5** | dts 可选成员名槽 `T \| Function` 在 `z.output` 一侧未同步放宽 | `optionalSlotPrototypeCollision` 只在 dts 输出补 `Function` 联合；schema/zod 的 `z.output` 侧仍按原域（原 BUG-490 第二波残余），需要新的机制类型断言 | 保留（低优先） |

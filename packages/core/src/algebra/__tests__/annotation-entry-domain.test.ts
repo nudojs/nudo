@@ -210,6 +210,129 @@ export = pkg;
     expect(tables.namedNodes.has("tslib.inner.Deep")).toBe(true);
   });
 
+  it("export = 限定名 / 成员访问目标：目标命名空间的直接成员摊平短名，嵌套命名空间不摊平", () => {
+    const dts = `declare namespace A {
+  namespace B {
+    interface Options { strict?: boolean; target?: Target }
+    enum Target { ES5, ES2015 }
+    namespace inner { interface Deep { id: number } }
+  }
+}
+export = A.B;
+`;
+    const texts = namedTypeTextsForSource(dts);
+    const nodes = namedTypeNodesForSource(dts);
+    expect(texts.get("A.B.Options")).toBe("{strict?: boolean;target?: Target}");
+    expect(texts.get("Options")).toBe(texts.get("A.B.Options"));
+    expect(texts.get("Target")).toBe("0 | 1");
+    expect(nodes.get("A.B.Options")).toBe(nodes.get("Options"));
+    expect(texts.get("A.B.inner.Deep")).toBe("{id: number}");
+    expect(nodes.get("A.B.inner.Deep")).toBeDefined();
+    expect(texts.has("Deep")).toBe(false);
+    expect(texts.has("inner.Deep")).toBe(false);
+
+    const src = `import tslib from "pkg";\nexport function f(o: tslib.Options) { return o.strict; }\n`;
+    const tables = importedTypesForSource(src, () => dts);
+    expect(tables.namedTexts.has("tslib.Options")).toBe(true);
+    expect(tables.namedNodes.has("tslib.Options")).toBe(true);
+  });
+
+  it('declare module "x" 字符串名环境模块：声明独立存表，导入按说明符解析', () => {
+    const dts = `declare module "pkg" {
+  interface Options { strict?: boolean; target?: Target }
+  type Mode = "a" | "b";
+  enum Target { ES5, ES2015 }
+  namespace inner { interface Deep { id: number } }
+}
+declare global { interface GlobalThing { g: number } }
+declare namespace Normal { interface NormalThing { n: number } }
+`;
+    const texts = namedTypeTextsForSource(dts);
+    const nodes = namedTypeNodesForSource(dts);
+    // 环境模块体不并进文件级命名表（其键按精确模块名存在 SourceTypeTables
+    // 的独立表里），避免与同文件其它声明 / 其它环境模块串表。
+    expect(texts.has("Options")).toBe(false);
+    expect(nodes.has("Options")).toBe(false);
+    expect(texts.has("Mode")).toBe(false);
+    expect(texts.has("Target")).toBe(false);
+    expect(texts.has("inner.Deep")).toBe(false);
+    // declare global 仍不收集；普通命名空间仍按限定名入表，不误摊平短名。
+    expect(texts.has("GlobalThing")).toBe(false);
+    expect(texts.has("global.GlobalThing")).toBe(false);
+    expect(texts.get("Normal.NormalThing")).toBe("{n: number}");
+    expect(texts.has("NormalThing")).toBe(false);
+
+    // 导入查表：具名导入按模块导出面的短名找；命名空间导入按别名.成员；
+    // inline import 按 spec#名字。
+    const namedSrc = `import type { Options, Target } from "pkg";\nexport function f(o: Options): Target { return o.target; }\n`;
+    const namedTables = importedTypesForSource(namedSrc, () => dts);
+    expect(namedTables.namedTexts.get("Options")).toBe("{strict?: boolean;target?: Target}");
+    expect(namedTables.namedNodes.has("Options")).toBe(true);
+    expect(namedTables.namedTexts.get("Target")).toBe("0 | 1");
+
+    const nsSrc = `import * as amb from "pkg";\nexport function f(o: amb.Options, d: amb.inner.Deep) { return o; }\n`;
+    const nsTables = importedTypesForSource(nsSrc, () => dts);
+    expect(nsTables.namedTexts.has("amb.Options")).toBe(true);
+    expect(nsTables.namedNodes.has("amb.Options")).toBe(true);
+    expect(nsTables.namedTexts.get("amb.inner.Deep")).toBe("{id: number}");
+    expect(nsTables.namedNodes.has("amb.inner.Deep")).toBe(true);
+
+    const inlineSrc = `export function f(x: import("pkg").Options) { return x; }\n`;
+    const inlineTables = importedTypesForSource(inlineSrc, () => dts);
+    expect(inlineTables.inlineTexts.get("pkg#Options")).toBe("{strict?: boolean;target?: Target}");
+    expect(inlineTables.inlineNodes.has("pkg#Options")).toBe(true);
+  });
+
+  it('多个 declare module "x" 环境模块按精确说明符隔离，互不覆盖；无匹配块才回落文件级表', () => {
+    const dts = `declare module "a" {
+  export interface Opts { a: number }
+  namespace sub { interface Inner { fromA: true } }
+}
+declare module "b" {
+  export interface Opts { b: string }
+  namespace sub { interface Inner { fromB: true } }
+}
+export interface Fallback { c: boolean }
+`;
+    const texts = namedTypeTextsForSource(dts);
+    const nodes = namedTypeNodesForSource(dts);
+    // 直接读文件级表：环境模块声明不并进来；文件级声明仍在。
+    expect(texts.has("Opts")).toBe(false);
+    expect(nodes.has("Opts")).toBe(false);
+    expect(texts.has("sub.Inner")).toBe(false);
+    expect(texts.get("Fallback")).toBe("{c: boolean}");
+
+    const importFrom = (spec: string, decl: string) =>
+      importedTypesForSource(`import type { ${decl} } from "${spec}";\nexport function f(x: ${decl}) { return x; }\n`, () => dts);
+    const namedA = importFrom("a", "Opts");
+    const namedB = importFrom("b", "Opts");
+    expect(namedA.namedTexts.get("Opts")).toBe("{a: number}");
+    expect(namedA.namedNodes.has("Opts")).toBe(true);
+    expect(namedB.namedTexts.get("Opts")).toBe("{b: string}");
+    expect(namedB.namedNodes.has("Opts")).toBe(true);
+
+    const nsFrom = (spec: string) =>
+      importedTypesForSource(
+        `import * as m from "${spec}";\nexport function f(o: m.Opts, i: m.sub.Inner) { return o; }\n`,
+        () => dts,
+      );
+    const nsA = nsFrom("a");
+    const nsB = nsFrom("b");
+    expect(nsA.namedTexts.get("m.Opts")).toBe("{a: number}");
+    expect(nsA.namedTexts.get("m.sub.Inner")).toBe("{fromA: true}");
+    expect(nsB.namedTexts.get("m.Opts")).toBe("{b: string}");
+    expect(nsB.namedTexts.get("m.sub.Inner")).toBe("{fromB: true}");
+
+    const inlineFrom = (spec: string) =>
+      importedTypesForSource(`export function f(x: import("${spec}").Opts) { return x; }\n`, () => dts);
+    expect(inlineFrom("a").inlineTexts.get("a#Opts")).toBe("{a: number}");
+    expect(inlineFrom("b").inlineTexts.get("b#Opts")).toBe("{b: string}");
+
+    // 说明符没有匹配的环境模块块 ⇒ 回落文件级具名表。
+    const fallback = importFrom("c", "Fallback");
+    expect(fallback.namedTexts.get("Fallback")).toBe("{c: boolean}");
+  });
+
   it("值语法导入只作运行时值时不得触发读取其模块（类型表为空）", () => {
     const src = `import { helper } from "./heavy.ts";
 export function f() { return helper(); }

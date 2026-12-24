@@ -466,6 +466,63 @@ describe("具名声明的有界展开", () => {
     expect(bare.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}R`]);
   });
 
+  it("递归组的展开层数按 SCC 规范化：直接引用与嵌套在宽自递归 wrapper 里截断前沿一致", () => {
+    // 120 个字段的 wrapper 第 1 层 ownSize 不超界、第 2 层超 128 节点 ⇒ 加深
+    // 途中退到第 1 层。修复前嵌套的 List 继承 wrapper 的浅层（1 层），直接
+    // 引用却是 8 层；现在 List 按自己的 SCC 规范层数展开，两者一致。
+    const wideFields = Array.from({ length: 120 }, (_, i) => `f${i}: number`).join("; ");
+    const decl = `type List = { next: List; value: number }; type Wide = { self: Wide; list: List; ${wideFields} };`;
+    const direct = mapWithLabels(decl, "List");
+    const nested = mapWithLabels(decl, "Wide");
+    // wrapper 输出仍被自己的节点上限封顶：第 1 层，`self` 立刻截断，不随
+    // List 的展开一起膨胀。
+    expect(occurrences(show(nested.abs), "self: any")).toBe(1);
+    expect(occurrences(show(nested.abs), "f0: number")).toBe(1);
+    expect(show(slotOf(nested.abs!, "list"))).toBe(show(direct.abs));
+    const hole = walk(
+      slotOf(nested.abs!, "list"),
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+    );
+    expect(show(hole)).toBe("any #exact type-truncated(recursion)");
+    expect(nested.labels).toEqual(
+      expect.arrayContaining([`${TYPE_RECURSION_LABEL_PREFIX}Wide`, `${TYPE_RECURSION_LABEL_PREFIX}List`]),
+    );
+    expect(direct.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}List`]);
+  });
+
+  it("互递归 SCC 从不同成员进入得到同一规范层数，整组节点数受同一上限封顶", () => {
+    const wideFields = Array.from({ length: 120 }, (_, i) => `f${i}: number`).join("; ");
+    const decl = `type A = { b: B; ${wideFields} }; type B = { a: A; value: number };`;
+    const fromA = mapWithLabels(decl, "A");
+    const fromB = mapWithLabels(decl, "B");
+    // 整组一层约 124 个节点（<=128），第二层超界 ⇒ 规范层数为 1：从 A 或 B
+    // 进入都只展开一层，环上的引用处立刻是截断位。
+    expect(occurrences(show(fromA.abs), "f0: number")).toBe(1);
+    expect(occurrences(show(fromB.abs), "f0: number")).toBe(1);
+    expect(show(walk(fromA.abs!, "b", "a"))).toBe("any #exact type-truncated(recursion)");
+    expect(show(walk(fromB.abs!, "a", "b"))).toBe("any #exact type-truncated(recursion)");
+  });
+
+  it("宽的非递归 wrapper 不偷嵌套递归声明的层数（沿用 ownSize 口径）", () => {
+    const wideFields = Array.from({ length: 120 }, (_, i) => `f${i}: number`).join("; ");
+    const decl = `type List = { next: List; value: number }; type Box = { list: List; ${wideFields} };`;
+    const direct = mapWithLabels(decl, "List");
+    const boxed = mapWithLabels(decl, "Box");
+    expect(show(slotOf(boxed.abs!, "list"))).toBe(show(direct.abs));
+    expect(
+      walk(slotOf(boxed.abs!, "list"), "next", "next", "next", "next", "next", "next", "next", "next")
+        .pathNote,
+    ).toBe("type-truncated(recursion)");
+    expect(boxed.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}List`]);
+  });
+
   it("递归声明套进内建泛型：值域按节点数截断，迭代器面的环不参与展开", () => {
     // `Map<string, M>` 一层约 60 个节点，值域被方法面引用 7 次：第 2 层就超界
     // ⇒ 取 1 层（值域是截断位）。
