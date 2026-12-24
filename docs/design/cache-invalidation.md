@@ -100,6 +100,34 @@
 C2/C7 从 1 层图升级为 2 层图（e→m→z，编辑 z、只逐出/只报 e）正是钉住这条
 契约：改前中间模块 m 陈旧命中，改后子树指纹翻转重求值。
 
+### 1.4.1 `absModuleCache` 的 env 身份
+
+项目级 `package.json#nudo.env` 与文件级 `/// @nudo:env` 解析出的 env 身份（env 名 + path-env
+内容指纹 + 异步预载状态）进入 abs 模块缓存键与子树指纹：不同 env 上下文不命中彼此条目。
+env 本身从入口顶层、函数体/调用点扫描传播到为该入口求值的依赖模块顶层；依赖自身文件级指令
+只作用于该依赖及其传递依赖，不回漏父/兄弟模块。
+
+### 1.4.2 依赖图事实缓存（`depGraphFiles` / `depGraphSpecs`）
+
+项目级分析图 Phase 1 已默认启用（无环境变量开关）：
+
+- **只存文件事实**：`depGraphFiles` 存解析路径、`mtimeMs + size`、raw/`stableAnalyzeKeySource`
+  文本、`hashSource` 与路径；`depGraphSpecs` 存 `extractAllLoadSpecs` 的依赖边（键含源哈希 +
+  文件名，并以 source 引用相等防哈希碰撞）。**不存指纹、诊断或任何推理结论**——指纹每次由
+  调用方从事实计算，避免陈旧语义缓存。
+- **有界**：两个 LRU 各 512 条；随 `evictAnalysisCachesForFiles` / `clearAnalysisSessionCaches`
+  （含 `KeepingModules` 路径）清空/按变更文件逐出（`evictDepGraphFiles`）。
+- **loader 边界**：仅通过 `registerDiskLoadModule` / `registerDiskLoadModuleAlias` 显式注册为
+  磁盘等价的 loader（service `defaultLoadModule`）参与缓存；每次命中前经 `resolve` 钩子复核
+  path/mtime/size，不匹配或缺失走 miss；resolve 抛错回落实际 loader（`readError` 语义不变）。
+  未注册 custom loader（如 LSP 未保存 buffer）逐次直读、fail-closed，不参与缓存。
+- **残余陈旧**：同 size + 同 mtime 的依赖编辑看不见，宿主必须显式
+  `evictAnalysisCachesForFiles(changedFiles)`（CLI watch 已传真实变更文件）。
+
+Phase 2 模块导出摘要 / Phase 3 类实例摘要 / Phase 4 磁盘跨进程摘要**未实施**：当前证据显示
+冷/hub 主导在入口求值与转译，不在图事实；重开条件见
+[`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md) B1。
+
 ---
 
 ## 2. 宿主契约（必须调用什么）

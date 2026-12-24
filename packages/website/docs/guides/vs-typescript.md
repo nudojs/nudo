@@ -97,7 +97,7 @@ The Nudo-side performance story — budgets, truncation diagnostics, and the ana
 
 ## Capability bounds (current gaps) {#capability-bounds-engine-non-goals}
 
-These are current boundaries, not a claim of complete TypeScript type coverage. The direction is JS + explicit contracts, with contracts as the source of truth and `.d.ts` as a one-way interop projection — not reconstructing the TypeScript type language. Source-of-truth detail: `docs/design/limitations.md` §1.4 / §1.4.1 (roadmap: `docs/design/plans/2026-12-21-js-contract-ecosystem.md`).
+These are current boundaries, not a claim of complete TypeScript type coverage. The direction is JS + explicit contracts, with contracts as the source of truth and `.d.ts` as a one-way interop projection — not reconstructing the TypeScript type language. Source-of-truth detail: `docs/design/limitations.md` §1.4 / §1.4.1 (open items: `docs/design/plans/2026-12-24-open-tasks-reapproval.md`).
 
 **Implemented in the contract builder** (do not treat these as wholly unsupported):
 

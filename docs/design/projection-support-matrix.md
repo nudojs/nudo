@@ -88,9 +88,10 @@
 | JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts` | `--dts-gate on`（默认）强制产物自编译通过；`typescript` 不可解析时 fail-closed 或按 CLI 契约记 `note:`，不把非法产物当作有效声明 |
 | 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2/P2.7/P2.13） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、`klass` → `declare class`（constructor/实例/静态/`@deprecated`，方法 `This` 解析为类名）、普通对象袋递归为对象类型、值约束 `const`、escape marker（含 `deprecated` → `@deprecated`）、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 任意非约束值/非法对象袋/非法导出名 `nudo:contract-not-projectable`；加载/语法/非法 marker/非法 `klass` 形态 `nudo:contract-load`；诊断非空不输出/不落盘；类值不走 `klass` 不猜测为 class |
 
-- **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`，详见 `plans/2026-12-05-dts-authority-and-host-parity.md`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
+- **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
+- **JS 通道投影细则（2026-12-15 第二轮）**：TS1016 可选参数后跟必填参数在 JS 类发布 `T | undefined`；稀疏元组洞发布 `undefined`；类计算键（字面量 const / well-known symbol / 数字键）与未导出 unique symbol const 的 `declare const` 同步补齐；无注解 getter 的观测类型只在唯一 `return` 时采用；`Record<字面量联合, V>` 发布有限槽；`keyof` 与产物面不发布运行期不存在的字符串 symbol 键（展示面按 `@@iterator` 投影契约渲染）。
 - **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；`--dts-authority` / `--dts-gate` 只作用于 dts；非法组合为用法错误（exit 1）。不提供 `--format all`。
-- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export`、[`limitations.md`](./limitations.md)「`.d.ts` 权威与纯 JS 推断通道」与 [`2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)。
+- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export` 与 [`limitations.md`](./limitations.md)「`.d.ts` 权威与纯 JS 推断通道」。
 
 ## 4. migrate 面（独立可选 0.x 工具）
 

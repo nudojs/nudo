@@ -119,7 +119,7 @@ export function f(): E { return E.A; }` },
     src: `export abstract class A { abstract get x(): number; }` },
   { name: "error-subclass", dts: ["extends Error", "code: number;"],
     src: `export class MyErr extends Error { code = 1; }` },
-  // 根因根除台账（docs/design/plans/2026-11-24-root-cause-eradication.md §3）
+  // 根因根除（docs/design/evaluation.md / limitations.md）
   // 的修复证据：声明返回 / 值通道 / 导出胶水 / 模块面 / 入口域的构造。
   { name: "overload-export-alias", dts: ["p(x: string): string;", "p(x: number): number;", "export { p as alias };"],
     src: `export function p(x: string): string;

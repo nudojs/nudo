@@ -84,7 +84,7 @@ Nudo 以 JavaScript 为目标语言，构建**在 JS/契约拥有路径上渐进
 
 **已实现的契约构建器覆盖**（不要把以下能力当成完全不支持）：可选/rest 参数与同布局 `overloads`；静态可判定的结构宏/binder（`keySet`、`indexed`、`mapped`、有限 `template`、静态 `when`）；类/`this` 与单继承（`klass` + `extends`）；tuple/readonly 契约元数据与 readonly 写诊断；字符串前缀/后缀谓词。
 
-**残余边界**（跟踪于 `docs/design/limitations.md` §1.4 / §1.4.1 与 `docs/design/plans/2026-12-21-js-contract-ecosystem.md`）：
+**残余边界**（跟踪于 `docs/design/limitations.md` §1.4 / §1.4.1 与 `docs/design/plans/2026-12-24-open-tasks-reapproval.md`）：
 
 - **TS 类型级编程没有等价建模。** 泛型条件/映射/`infer` 组合、递归类型级计算、declaration merging、project references 以及与 `tsc` 逐位一致的可赋值性都不复刻。契约宏是有界静态子集（`template` 有限展开上限 256；非静态 `when` 及不支持的 key/index 形态 fail-closed），也不建模完整正则。类型级密集的包在契约覆盖所需表面之前仍由 `tsc` 负责，并可为 TS 消费者保留手写 `.d.ts`：[保留手写 `.d.ts`](../guides/migrating-from-typescript.md#keeping-handwritten-dts)。
 - **类支持为单继承。** 不建模 mixins 与多重继承。不支持的语法（`using`、`accessor`、装饰器、合并 `namespace`/`enum` 等）只把所在声明局部降级为 `unknown` + `nudo:unsupported-syntax` warning；同级声明继续分析，被降级的导出入口在 L2 上仍 fail-closed，除非显式逃生。

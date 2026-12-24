@@ -1,7 +1,7 @@
 # 工具链转译集成（Babel 优先 + Vite/esbuild/SWC）
 
 > 状态：**现行**（2026-12-20：Babel SDK 隐式集成；Vite/esbuild/SWC 非 Babel 工具链适配器；单次 parse AST 共享、模块图依赖扫描前转换、静态资源/缓存边界；独立适配包后续）。
-> 关联：[React adoption 切片](./plans/2026-12-19-react-adoption-slice.md)、[evaluation.md](./evaluation.md)、[limitations.md](./limitations.md)。
+> 关联：[evaluation.md](./evaluation.md)、[limitations.md](./limitations.md)、[projection-support-matrix.md](./projection-support-matrix.md)。
 
 ## 1. 决策
 
@@ -67,6 +67,9 @@ nudo 不再要求在分析前自行完成所有语法转译；由 nudo **作为�
 - **core 接口**：`runTranspiledInner` 在调用 `transpileModule` 前询问内部注册的源编译器钩子；钩子返回 `{ code, meta }` 时跳过 parse/emit，直接进入现有 host 运行装配。`rawAst` 不进入 `runTranspiledOptionsMemoKey`（同 source 等价）。
 - **跳过范围**：`node_modules` 路径、无文件名的内存源不走 Babel 配置发现（保持原有 core 路径）；JSON / `.d.ts` 等非分析源不进入该路径；静态资源扩展名的模块依赖按外部资源跳过（不当作 JS 源解析）。
 - **缓存与边界检查**：service 内部有界 LRU 缓存编译结果、prepared AST（WeakRef 值，强引用限当前分析作用域/调用链）和最终依赖表；含 `skips` / `@nudo:replace` / `@nudo:as` / `@nudo:opaque` 目标表的复杂注入选项时保守不缓存编译结果，避免把不同 Abs/语句区间的产物串用。模块图 `absModuleCache` 条目及其传递依赖指纹包含 Babel 配置指纹，配置/插件变化即使模块源码/stat 未变也会失效重算。边界检查规则见 §2 不变量 7。
+
+- **Vite 插件依赖监视与 HMR（P4.3）**：分析侧读取的侧车、path-env 模板、项目 `package.json` 与 `@nudo:` 加载模块经 `addWatchFile` 进入 Rollup/Vite watch；dev 模式 `hotUpdate`（Vite 6+）与 `handleHotUpdate`（Vite 5）把这些非运行时文件变更映射回受影响源模块重新 transform（普通运行时模块 HMR 仍由 Vite 处理）；依赖反向表在 `buildStart` / config 解析清空、跨 `watchChange` 保留；宿主上下文没有 `addWatchFile` 时安全跳过。
+- **React / TSX 采用要点（2026-12-20/21）**：`@types/react` 的 `export = React` + `declare namespace React` 由 harvester 记录 `hasExportEquals`，`harvest-to-abs` 在 `default` 外把命名空间公开值槽补为具名导出（`export default <对象>` 不提升成员）；`abs-modules-graph` 对 CJS 裸包执行入口无 named 时合并声明面具名成员（执行面优先）⇒ React 具名导入不再误报 `nudo:missing-export`。组件返回面在 hooks/JSX 无模型时诚实报 `nudo:unknown-inference`（**产品边界**：core 不内置 React/元素模型；项目侧宿主模型 `react.nudo.js` + `@nudo:mock-module "react"` 可给精确值）。`nudo init` 检测 React/JSX 信号并打印工具链感知配方（`--react`、`--write-react-model <file>`、`--project-env <names>`）。Vite 配置在 ESM 分析上下文缺 `__dirname` 的边界见 [未闭环事项](./plans/2026-12-24-open-tasks-reapproval.md) D1。
 
 暂不在当前范围：
 

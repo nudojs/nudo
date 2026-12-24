@@ -4,8 +4,7 @@
 > store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
-> [`plans/2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)
-> 的 fork 残余、`plans/2026-11-24-root-cause-eradication.md` §2.6。
+> [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)（fork 残余 B5/B7）。
 
 ## 1. 问题与目标
 

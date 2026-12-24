@@ -1,6 +1,6 @@
 # Contract 分层推导与生成
 
-> **状态**：主体已实施——三层有效契约、侧车自动绑定、`contract` 打印/`--draft`/`--emit`、drift/domain 冲突码、隐式依赖边、组合式生成、LSP open-buffer 侧车真值、**项目根 ambient 绑定边界**。`.nudo/cache` 跨会话缓存部分（L2 harvest 已落盘）。
+> **状态**：主体已实施——三层有效契约、侧车自动绑定、`contract` 打印/`--draft`/`--emit`、drift/domain 冲突码、隐式依赖边、组合式生成、LSP open-buffer 侧车真值、**项目根 ambient 绑定边界**、P1.2/P2.13/P2.14 契约语言与 JS-native 组合器（见「契约语言与 JS-native 组合器」）。`.nudo/cache` 跨会话缓存部分（L2 harvest 已落盘）。
 > **真源**：架构 → kernel-merge.md；命令面/any/unknown/check → cli-semantics.md
 >
 > 产品动词：`check` / `test` / `contract` / `export` / `health`。
@@ -56,6 +56,57 @@
 - 隐式依赖边：`foo.js` ↔ `foo.nudo.js` 及递归闭包并入 dep 指纹与 `nudoDepParents`，避免陈旧缓存。
 - 生成物：组合式 + import，依赖与源码同构；手写导出永不覆盖。
 - case：机制保留（`test` / 诊断），产品面是 debug 副层，不是契约产物。
+
+### 契约语言与 JS-native 组合器（P1.2 · P2.13/P2.14）
+
+**分层与管线**（硬约束：Route A 不改；Abs 是唯一类型本体；不放宽 soundness；无第二 IR/求值器）：
+
+| 层 | 职责 | 所有者 |
+|---|---|---|
+| 契约层 | 固定可 JSON 化的 `NudoConstraint` + `CONSTRAINT_BUILDERS`；侧车 JS 可自由计算，但返回值必须是规范化的 `NudoConstraint` 树 | 声明/校验、binder/ref/rel 别名、展开为普通约束的宏 |
+| Abs 层 | 唯一语义域与执法词汇 | `constraintToEntryAbs` / `instantiate*` / `leqAbs` / `Shape` 槽位 |
+| HOF 关系 | 使用驱动的 `PolyFn` 关系推断与 `fn` 关系应用 | `fnRels` / `entryShapes` 仍只由 generalize promotion / `relationFn` 产生 |
+
+契约 `fn(...)` 落为 Abs `fn` 形状，不是 `PolyFn` 关系；HOF 推断不得当条件/映射契约的回落求值器。
+新构造必须沿整条链接线：`NudoConstraint`、`makeBuilder`、`innerData`、`toPlainConstraint`、
+`andTwo` / shape 合并、`collectBinders`、`collectUnboundRefs`、`constraintAdmitsNullish`、
+`instantiateConstraintScoped`、`instantiateOnTermScoped`、`constraintToEntryAbsOn`、
+`constraintOnTermAbs`、`fnConstraintToEntryReqs`、`throwConstraintToKinds`、`CONSTRAINT_BUILDERS`、
+链方法名表、侧车 parser/emitter 元数据、契约面 encode/decode 缓存（改编码必须 bump
+`IFACE_TABLE_VERSION`）。
+
+**构造词汇（已实现；逐项限制与跨面投影见 [`limitations.md`](./limitations.md) 与
+[`projection-support-matrix.md`](./projection-support-matrix.md)）**
+
+| 构造 | IR / Abs 映射 | 语义与 fail-closed 边界 |
+|---|---|---|
+| `tuple(elements, { rest?, holes? })` | `NudoConstraint.tuple` → `Shape` tuple | 空 tuple 允许；`holes` 必须是固定前缀位置上的互异整数、不落 rest；非法参数 / 越界 / 重复 / 未知选项构造期 throw |
+| `brand(name, shape)` | `NudoConstraint.brand` → brand shape | `name` 须非空 JS 标识符或共享标准 brand 注册表项（拒空白 / `<…>` / `#` / 原型名 / 非法 dts 名）；内层 shape 必填；契约 brand 不合成 Abs `qid`/`args`；自定义 brand 运行时投影仅经消费者 `brandRegistry` 谓词（P1.2.6），未配置 fail-closed；`ctor` 类值 brand 与类值 validator 投影仍 unsupported |
+| `eff(kind, inner)` | `NudoConstraint.eff` → 容器 shape | `kind` 仅 `"promise" \| "generator"`；`inner` 必填（`lit(undefined)` 显式写）；仅容器声明，不声明 rejected/unsettled；运行时校验器只查容器 |
+| `record(key, value)` / 对象 `index` | `NudoConstraint.index` → `obj.index` | key 仅裸 `string()`/`number()`（或有限字面量联合 → 普通 `shape`）；其余构建期 throw；值必填，顶层可选值拒绝；`andC` 合并 shape+index，两 index 须同 key prim；open index 不豁免必填字段；Abs→contract 反向投影仍保守 `undefined` |
+| `.readonly()`（字段 / 容器） | 字段 → `NudoField.readonly`；`array()/tuple()` 根 → Abs `arr`/`tuple` `readonly: true` | `andC` 要求两侧一致；非字段非容器 `.readonly()` fail-closed；运行时投影忽略；dts 发 `readonly`；check 对 readonly 对象字段与容器上的写 / `delete` / 下标写 / `length` 写 / 数组 mutator 报 error `nudo:readonly-write`（运行时语义不变） |
+| `fn` optional/rest + `overloads(fn(...), ...)` | `NudoFnConstraint.overloads` → Abs `optionalParams` + `FnOverload[]` | 可选须尾随；rest 末位且为 `array(...)`；必选在可选后 / 非末位 rest / 非数组 rest 拒；overloads 只收共享形参名 / 顺序 / 可选-rest 布局与元数的一等 `fn` 臂（嵌套 / escape / 非 fn 臂 / 元数错配 fail-closed）；canonical union 面为权威，arm 仅唯一命中时用于派发，歧义回落 union；dts 逐臂发射；每臂 throws 保留并 union 到 canonical face |
+| `bind(name, c)` / `ref(name)` / `ref(name).at(path)` / `rel(op, name)` | binder/ref/rel 槽 → `binderTerm` / 字段投影 / 比较 Pred | binder 作用域为单个约束树；重复同名不同构、union 分支缺 binder、未绑定 / 环 / 缺字段 / 缺 index 匹配在加载期 fail-closed；`.at` 只按字面量 key 投影；`rel` 仅 `gt`/`ge`/`lt`/`le`（接受 `>` 等），是 check 证明义务（不可证 unproven）、不是运行时谓词；校验器面整条 entry fail-closed（`EntrySemantics.relational`），dts 保持域类型 + `Contract:` 注释 |
+| 结构宏 `keySet` / `indexed` / `mapped` / `template` / `when` | **无 IR 节点**：加载期展开为普通 `shape`/`record`/`union`/`lit` 约束 | 只读规范化约束数据，不读 Abs / 用户值；不返 `any()`、不静默丢成员；错误统一 `nudo <name>(): …`（侧车 → `nudo:contract-load`，指令 → `nudo:contract-syntax`）。`keySet` 仅闭包 shape/record；`indexed` 仅闭合键 / 匹配 index key；`mapped` 重命名冲突拒；`template` 仅有限字面量笛卡尔展开（`TEMPLATE_EXPANSION_CAP = 256`），非有限部分拒；`when` 仅静态子类型 / 可证 disjoint，部分重叠 / any / unknown / 未解 ref → `conditional not statically decidable`；宏输入拒 `ref`/`bind`/`lazy` |
+| `string().startsWith()` / `.endsWith()` | additive Pred ops（term + string literal） | 仅字符串标量链；check 判字面量隶属与更紧模式蕴含（符号字符串保持 unproven）；dts 发模板字面量类型（共存取交集）；校验器忽略谓词、只查 `string` |
+| `klass(name, instance, ctor?, statics?, { extends? })` | 导出根 `NudoKlassConstraint` → 类值 `brand(..., ctor:true)` + additive Abs facet `ctorSig` | 导出根 only；constructor 必须 `fn(...)` 无 return/overloads；实例方法不可 optional/readonly；静态成员不可用 `ref("This")`；单继承 `{ extends }` 要求纯 `klass`、同名链 / 深度 >16 拒；加载期合并基类成员并用 `leqAbs` 校验 override（返回协变 / 参数逆变、optional/readonly/字段↔方法一致），省略 ctor 继承（`ctorInherited`）；多继承 / mixin 与 validator 投影 fail-closed |
+| 实例 / 方法 / `this` | `brand(name, shape({ fields, methods }))` + `fn` + `bind`/`ref` | 实例类方法侧车契约中未绑定 `ref("This")` 自动绑定到类实例 brand；静态方法与普通函数不自动绑定（`nudo:contract-load`）；`ref("This").at(field)` 需显式 receiver shape，否则缺字段 fail-closed |
+
+**诊断复用纪律**：不新增诊断码；builder / macro 误用走 `nudo:contract-load`（侧车）或
+`nudo:contract-syntax`（指令 / DSL）；合取冲突 `nudo:contract-conflict`；不可投影走各面既有
+`*-unsupported` / `nudo:contract-not-projectable`；不把 builder 错误 catch 成 `any()`、不丢字段 /
+overloads、不截断 tuple holes / 模板展开、不把未解 ref / 类 / 自定义 brand 当 `unknown`。
+新增码必须登记 `diagnostics/diag-codes.ts` 并更新网站术语锚点。
+
+**明确不支持（fail-closed）**：泛型条件 / 符号类型级 `T extends U ? X : Y`（`when` 只支持静态
+可判定）；不同元数 overload；开放正则 / 无限模板展开；`view` / `internal` / `symbolKey`（无采用
+证据）；类值 validator 投影；多继承 / mixin；`eff` 的 rejected / unsettled 契约声明；用户可写
+类型参数 / 显式实例化（`<T>`、`f<number>(…)`）；`arraySameItem(base, i => project(i))` 类闭包式
+约束（约束树必须可推导 / 可投影 / 可合取 / 可快照，`lazy` 是唯一闭包槽例外）与「项间同质」
+（homogeneity）契约（跨位共享用 binder）。
+
+**形参键命名（BUG-030 口径）**：`<fn>Input` 对解构形参按**字段名**建顶层键（不是 `_p0`
+占位名）；占位名不是公共名。侧车 / 签名匹配仍以 `PublicName` 边界处理。
 
 ### 诊断码（执法面）
 

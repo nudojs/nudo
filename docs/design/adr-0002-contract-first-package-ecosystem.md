@@ -1,7 +1,7 @@
 # ADR 0002 · Contract 一等公民与包级契约生态
 
-> **状态**：已接受（2026-12-21）
-> **实施阶段**：P0（规范与决策）已落地；P1–P4 见 [JS Contract 生态替代 TypeScript 路线图](./plans/2026-12-21-js-contract-ecosystem.md)。
+> **状态**：已接受（2026-12-21；P0–P3 已落地，P4 部分落地）
+> **未闭环项 / 待裁决**：见 [未完成事项汇总（待审批）](./plans/2026-12-24-open-tasks-reapproval.md)。
 > **相关**：[package-contract-protocol.md](./package-contract-protocol.md)、[refine-derivation.md](./refine-derivation.md)、[cli-semantics.md](./cli-semantics.md)、[limitations.md](./limitations.md)、[projection-support-matrix.md](./projection-support-matrix.md)。
 
 ## 背景
@@ -9,10 +9,10 @@
 Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里的位置，而是以 **JS + 一等 contract** 替代整个 TypeScript 生态。当前实现已经具备以下基础：
 
 - 侧车是真实 JS 模块，可 import `@nudojs/core` 构建器/其他侧车，可执行任意 JS 计算；已有 `shape`/`array`/`union`/`fn`/`lazy`/`bind`/`ref`/`rel` 等表达方式。
-- 但侧车最终必须落成固定的 `NudoConstraint`/`Pred` 词汇表，不能通过 JS 增加新的语义节点；执行层 `Abs`/`Shape` 已支持的 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly` 等，已由 P1.2.0–P1.2.3 接入契约层（binder/ref 投影与结构宏展开仍归约到同一 IR；P1.2.4 补上实例/方法/`this` 契约；P2.13 经批准 Option A 接入 `klass` 类值/构造器与 additive `ctorSig` Abs facet；`view`/`internal`/`symbolKey` 等仍待补齐）。
+- 但侧车最终必须落成固定的 `NudoConstraint`/`Pred` 词汇表，不能通过 JS 增加新的语义节点；执行层 `Shape`/Abs 已支持的 `tuple`、对象 `index`、`eff`、`brand`、`fn.overloads`、`readonly`、`klass` + `ctorSig` 等已接入契约层（P1.2.0–P1.2.9、P2.13、P2.14；`view`/`internal`/`symbolKey` 仍无采用证据、未支持，见未闭环事项 B11）。
 - `node_modules` 下的 `.nudo.js` 不通过本地 auto-bind 加载；P2.0 起仅显式 `package.json#nudo.contracts` / `exports.nudo` 声明的包契约经受限 AST 运行时加载（见 [package-contract-protocol.md](./package-contract-protocol.md) §8.1）。`package.json#nudo.contract.*` 仍只有 `autoBind`/`emit` 配置。
-- `.d.ts` 当前仍承担 TS 输入声明权威；`.d.ts` 作为 Nudo 生态一等公民的定位不再成立；但 contract → `.d.ts` 的单向互操作尚未成为主路径。
-- 文档中仍存在 re-export/default/CJS 绑定规则不一致，以及“类型级编程为 non-goal”的旧口径。
+- TS 输入的 `.d.ts` 当前仍由 `tsc` 声明发射作权威（过渡实现）；contract → `.d.ts` 的单向互操作已落地（JS 输入、包契约输入经 nudo 通道，TS 输入保留 tsc 声明并列入 `unobservedExports`）。
+- 本 ADR 之前文档中的 re-export/default/CJS 绑定规则冲突与“类型级编程为 non-goal”旧口径已按本 ADR 修正（`refine-derivation.md` / `package-contract-protocol.md`）。
 
 本 ADR 固定后续 P1–P4 的方向，避免在实现中重新滑回“把 `.d.ts` 当核心”或“把 TS 语法搬回 JS”。
 
@@ -91,17 +91,16 @@ Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里�
 - 包级契约解析、信任、缓存和 API 兼容性有统一协议，避免 `node_modules` 任意执行和规则漂移。
 - P1 的契约表达力扩展有明确落点：扩展现有契约层并映射到 Abs，而不是重做类型系统。
 
-### 代价与待实现
+### 代价与现状
 
-- 需要 P1 补齐 `NudoConstraint`/builder 与 `Shape`/Abs 的覆盖差；需要 P2 实现 manifest 解析、受限运行时、缓存/版本和 `.d.ts` 生成；需要 P3 完善编写/迁移/IDE。
-- 现有“node_modules 下 `.nudo.js` 永不加载”的测试与文档需要在 P2 改为“仅显式 manifest / `exports` 声明的受限包契约可加载”，并保留未声明侧车不自动加载的断言。
-- 当前 TS 输入 `tsc` 声明权威与新目标态存在过渡期差异；在 P2/P3 完成前不得宣称已完全脱离 `tsc`。
-- 旧网站文档中“类型级编程 non-goal”的表述需要按本 ADR 修正为“当前缺口/路线图目标”，不能继续作为产品定位。
+- P1 契约表达力（`P1.2.0`–`P1.2.9`、`P2.13`、`P2.14`）已落地（见 [refine-derivation.md](./refine-derivation.md)）；P2 包契约解析 / 受限运行时 / 信任 / 缓存 / `.d.ts` 互操作 / 治理 / 签名 / OS 沙箱已落地（见 [package-contract-protocol.md](./package-contract-protocol.md) §8）；P3 覆盖率 / lint / format / 模板 / 迁移草稿 / IDE 与 P4 缓存 / 门禁 / 注册表 / 隔离等已落地，未闭环项见 [未完成事项汇总](./plans/2026-12-24-open-tasks-reapproval.md)。
+- TS 输入 `.d.ts` 的 `tsc` 声明权威是过渡实现（未观测到的值导出保留 tsc 声明并列入 `unobservedExports`）；未宣称完全脱离 `tsc`。
+- `view` / `internal` / `symbolKey`、`klass` 多继承 / mixin、类值 validator 投影仍 fail-closed / 未支持（无采用证据，见未闭环事项 B11）；非 Linux / 无 bwrap 原生 OS 级沙箱与自定义 seccomp 未做（见 B10）。
 
-## 实施顺序
+## 实施顺序（历史记录）
 
-1. P0：本 ADR + [package-contract-protocol.md](./package-contract-protocol.md) + 文档口径修正。
-2. P1：扩展契约层表达力并建立跨面 conformance。
-3. P2：包 manifest/解析/受限执行/缓存与 `.d.ts` 互操作。
-4. P3：编写、迁移、IDE。
-5. P4：默认门禁、性能/规模与生态收口。
+1. P0：本 ADR + [package-contract-protocol.md](./package-contract-protocol.md) + 文档口径修正（已落地）。
+2. P1：扩展契约层表达力并建立跨面 conformance（已落地：P1.2 / P2.13 / P2.14）。
+3. P2：包 manifest / 解析 / 受限执行 / 缓存与 `.d.ts` 互操作（已落地）。
+4. P3：编写、迁移、IDE（已落地）。
+5. P4：默认门禁、性能 / 规模与生态收口（部分落地；余项见未闭环事项汇总）。

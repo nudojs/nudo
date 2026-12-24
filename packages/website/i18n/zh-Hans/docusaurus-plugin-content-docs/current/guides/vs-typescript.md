@@ -97,7 +97,7 @@ Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[�
 
 ## 能力边界（当前缺口） {#capability-bounds-engine-non-goals}
 
-这些是当前边界，不是完整覆盖 TypeScript 类型的宣称。方向是 JS + 显式契约，以契约为真源、`.d.ts` 为单向互操作投影——不是复刻 TypeScript 类型语言。真源细节：`docs/design/limitations.md` §1.4 / §1.4.1（路线图：`docs/design/plans/2026-12-21-js-contract-ecosystem.md`）。
+这些是当前边界，不是完整覆盖 TypeScript 类型的宣称。方向是 JS + 显式契约，以契约为真源、`.d.ts` 为单向互操作投影——不是复刻 TypeScript 类型语言。真源细节：`docs/design/limitations.md` §1.4 / §1.4.1（未闭环项：`docs/design/plans/2026-12-24-open-tasks-reapproval.md`）。
 
 **契约构建器已实现**（不要把以下能力当成完全不支持）：
 

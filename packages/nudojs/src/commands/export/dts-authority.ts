@@ -1,7 +1,8 @@
 /**
  * export — dts 权威面：TS 输入的声明文本由 TypeScript 编译器的声明发射产出。
  *
- * 决策（`docs/design/plans/2026-12-05-dts-authority-and-host-parity.md` D1）：
+ * 决策（`docs/design/limitations.md`「.d.ts 权威与纯 JS 推断通道」与
+ * `docs/design/cli-semantics.md` `--dts-authority`）：
  * `nudo export --format dts|all` 对 **TS 源**输入以 `tsc --declaration`
  * （`emitDeclarationOnly`）为声明文本的**唯一**来源；nudo 只叠加 tsc 不知道的
  * 证据（throws）作 JSDoc。typescript 解析不到 / 声明发射失败 ⇒ **fail-closed**

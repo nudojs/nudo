@@ -4,7 +4,7 @@
  * 快路径尚未落地 ⇒ 本文件只钉住 body 侧。快路径合入时必须在同一夹具上
  * 调用 `diffAgainstBodyBaseline(fastPathPost)`，逐条 `equal === true`
  * 才允许启用「body 不可用 / 预算截断 / 跨模块复用」三条保守通道。
- * 见 `docs/design/plans/2026-11-09-abs-improvement-plan.md` §5 决策第 3 条。
+ * 见 `docs/design/evaluation.md`「有界参数化摘要（ABS-14 决策锚）」第 3 条。
  */
 import { describe, it, expect } from "vitest";
 import {

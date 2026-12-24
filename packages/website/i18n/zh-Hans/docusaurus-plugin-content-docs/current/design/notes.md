@@ -41,13 +41,13 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | ADR | 覆盖内容 | 状态 |
 |---|---|---|
 | [`adr-0001-semantic-index-and-evidence.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0001-semantic-index-and-evidence.md) | 分析面事实一致性：单一绑定索引（`SemanticIndex`）+ 显式降级证据（`Evidence<T>`），2026-11-14 审计 34 条 bug 的根因方案 | 已接受（阶段 1 切片 4.2） |
-| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract 一等公民与包级契约生态：`*.nudo.js` 发布/解析/受限运行时、`.d.ts` 单向互操作、单 Abs 语义层上的契约表达力 | 已接受（2026-12-21；P0 规范已落地） |
+| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract 一等公民与包级契约生态：`*.nudo.js` 发布/解析/受限运行时、`.d.ts` 单向互操作、单 Abs 语义层上的契约表达力 | 已接受（2026-12-21；P0–P3 已落地，P4 部分落地） |
 
 ## 过程记录
 
 | 笔记 | 覆盖内容 |
 |---|---|
-| [`plans/`](https://github.com/nudojs/nudo/tree/main/docs/design/plans) | 带日期的过程计划（如[删除第二引擎](https://github.com/nudojs/nudo/blob/main/docs/design/plans/2026-09-22-remove-ast-eval.md)）——历史，不是契约 |
+| [`plans/`](https://github.com/nudojs/nudo/tree/main/docs/design/plans) | [未完成事项汇总（待审批）](https://github.com/nudojs/nudo/blob/main/docs/design/plans/2026-12-24-open-tasks-reapproval.md)——已完成计划正文已删除（仅留 git 历史） |
 | [`docs/reports/`](https://github.com/nudojs/nudo/tree/main/docs/reports) | 已入库的迁移棘轮（face matrix、validator 往返）；OSS 性能、env 覆盖、S1 基线与其余报告在本地生成并被 gitignore（`benchmark:oss` / `benchmark:s1` / `coverage:env`） |
 | [`docs/examples/`](https://github.com/nudojs/nudo/blob/main/docs/examples/README.md) | CI 钉住的示例矩阵（`pnpm run verify:examples`） |
 

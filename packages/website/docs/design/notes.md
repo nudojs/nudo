@@ -41,13 +41,13 @@ Architecture truth lives in the repository, not on this site: [`docs/design/`](h
 | ADR | Covers | Status |
 |---|---|---|
 | [`adr-0001-semantic-index-and-evidence.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0001-semantic-index-and-evidence.md) | Analysis-face consistency: one binding index (`SemanticIndex`) + typed evidence with fail-closed degradation (`Evidence<T>`); root-cause plan for the 34-bug audit (2026-11-14) | Accepted (stage 1 slice 4.2) |
-| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract-first package ecosystem: `*.nudo.js` publication/resolution/restricted runtime, `.d.ts` one-way interop, contract expressiveness on the single Abs semantic layer | Accepted (2026-12-21; P0 spec landed) |
+| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract-first package ecosystem: `*.nudo.js` publication/resolution/restricted runtime, `.d.ts` one-way interop, contract expressiveness on the single Abs semantic layer | Accepted (2026-12-21; P0–P3 landed, P4 partial) |
 
 ## Process notes
 
 | Note | Covers |
 |---|---|
-| [`plans/`](https://github.com/nudojs/nudo/tree/main/docs/design/plans) | Dated working plans (e.g. [removing the second engine](https://github.com/nudojs/nudo/blob/main/docs/design/plans/2026-09-22-remove-ast-eval.md)) — history, not contracts |
+| [`plans/`](https://github.com/nudojs/nudo/tree/main/docs/design/plans) | [Consolidated open-tasks review](https://github.com/nudojs/nudo/blob/main/docs/design/plans/2026-12-24-open-tasks-reapproval.md) — pending re-approval; completed plan bodies are deleted (git history only) |
 | [`docs/reports/`](https://github.com/nudojs/nudo/tree/main/docs/reports) | Committed migration ratchets (face matrix, validator roundtrip); OSS performance, env coverage, S1 baselines and other reports are generated locally and gitignored (`benchmark:oss` / `benchmark:s1` / `coverage:env`) |
 | [`docs/examples/`](https://github.com/nudojs/nudo/blob/main/docs/examples/README.md) | The CI-pinned example matrix (`pnpm run verify:examples`) |
 

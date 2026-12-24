@@ -68,6 +68,7 @@ issues
 - 入口无约束参数显示 **`any`**，不得显示 `unknown`。
 - 推导失败显示 **`unknown`** + conf 标注，并触发引擎债相关诊断。
 - throws 域必须上屏。
+- 类型文本是 **Abs 记法**（如 `promise<inner>`、字面量 `NaN` / `Infinity` / `-0` 保真），不是 TypeScript 类型语法；TS 声明看 `nudo export --format dts`。
 
 #### `test` 默认输出（观察 = case 报告）
 
@@ -95,9 +96,15 @@ assertions
 | `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts`；校验器格式成对写 `<stem>.nudo.<format>.js` + 兄弟 `<stem>.nudo.<format>.d.ts`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
 
+`nudo health` 只收**分析错误 + 固化漂移**；装载期必抛（`module-throw`）的产品裁决归 `nudo check`，不是 health 的失败判据。
+
 `nudo contract --api-docs <paths…> [--out <file>] [--json]`：从导出契约表面生成确定性 Markdown API 文档（与 `nudo contract` 打印同一批条目；省略本地辅助函数、包含并标注 `implicit`；路径/侧车/分析错误与不可满足导出契约 fail-closed exit 1 且不写 `--out`；`--out` 原子写盘并创建父目录；`--json` 输出 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }`）。
 
 `nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]`：从包目录（或其 `package.json`）与显式 `*.nudo.js` / `*.nudo.mjs` 构建确定性 JSON 契约注册表（`nudo-contract-registry-v1`）。包输入复用 `--health` 的 manifest 扫描（`nudo.contracts` / `exports.nudo`、`files`、`contractApiHashes`），缺失/非法声明、加载错误与期望 hash 不匹配 fail-closed exit 1 且不写 `--out`；显式文件附带最近包 name/version。条目按 file/subpath 排序，含 `apiHash`/`declaredApiHash`/`apiHashMatches`/`fingerprint` 与逐导出 `{ exportName, kind, hash, display, deprecation? }`；`--json` 输出 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`（诊断带 `actions[]`），`--out` 仅在 ok 时原子写入 `{ schema, entries }`。
+
+`nudo contract --accept <draft...> [--write] [--dry-run] [--force] [--json]`：把审阅后的 `*.nudo.draft.js` / `*.nudo.draft.ts` 显式提升为同源正式侧车（剥离 draft 头部；默认预览，写入前经 `execNudoModule` + `isNudoConstraint` 校验，已有目标需 `--force`；绝不改源码 / 草稿 / `package.json`；与其它契约模式互斥）。
+
+`nudo export --brand-registry <specifier>`：guard / schema / standard 面对自定义 `brand(name, ...)` 的消费者谓词注册表（非空模块 specifier；对 `dts` 或空值为用法错误）。生成的校验器模块 import `__nudoBrands` 并按名调用 `__nudoBrands[name](v) === true`，缺导出 / 非函数 / 抛错 fail-closed；契约本身不序列化 JS，包契约不能自注册。
 
 ### 1.3 exit code 契约
 
@@ -131,6 +138,7 @@ CI 门禁只认 `check`（及 `test` 的声明断言、`health` 的 drift）。
 | `--ignore-throws <names>` | L2：忽略这些入口 may-throw 类型名（`TypeError,RangeError`） |
 | `--entry-throws <mode>` | L2：`error` \| `warning` \| `off`（默认 `error`；**显式值压过** `--profile`） |
 | `--profile <adoption\|near-strict\|strict>` | 门禁**命名档**（默认 `strict`）。`near-strict` ≡ 有显式契约（侧车 `fn(...)`/`@nudo:contract`/`@nudo:throws`）入口 L2 `entryThrows: error`、未约束入口降 warning（`nudo:module-throw` 保持 error）；`adoption` ≡ 全入口 L2 `entryThrows: warning`（迁移档）；`strict` ≡ 今日默认。**不吞 L1**：契约违例始终 error |
+| `--lint` | 从 Abs 签名派生 warning 级类型 lint：`nudo:lint-unconstrained-param`（导出形参仍为无约束 `any`）与 `nudo:lint-unknown-inference`（形参 / 返回位含推导失败 `unknown`）；不改变退出码，未传旗标零变化；lint issue 为 live-only（不写入 check 缓存）；不可与 `--fix` 组合 |
 | `--quiet` | 压 signatures 段（大仓 CI 日志降噪）：issues + summary + 门禁 exit 语义不变；成功且零 issue 时只打一行摘要（`文件 + OK + 计数`）。仅人类文本面——`--json` / `--gitlab` 机器契约不受影响 |
 | `--explain-unknown` | ABS-02：人类报告后追加 `unknown` / `any` 来源清单（预算截断 / 缺 env / 未建模构造 / 求值失败 / 无契约 / 显式 any / 推断失败）。纯观察面（旁路，不进 Abs / 键 / 缓存）：默认输出逐字节不变；`--json` / `--gitlab` 不动 |
 
