@@ -156,6 +156,22 @@ describe("lazy $snap COW", () => {
     expect(litValue(slotVal(snap, "x"))).toEqual({ ok: true, value: 1 });
   });
 
+  it("large snapshot write path-copies only the ancestor chain and keeps untouched siblings shared", () => {
+    const siblings = Array.from({ length: 40 }, (_, i) => objOf({ v: { value: numLit(i) } }));
+    const target = objOf({ x: { value: numLit(2) } });
+    const spec: Record<string, { value: Abs }> = { target: { value: target } };
+    for (let i = 0; i < siblings.length; i++) spec[`s${i}`] = { value: siblings[i]! };
+    const root = objOf(spec);
+    const snap = $snap(root);
+    noteHeapWrite(target);
+    setSlot((target.shape as ObjShape).slots, "x", { value: numLit(3) });
+    expect(slotVal(snap, "s0")).toBe(siblings[0]);
+    const snapTarget = slotVal(snap, "target");
+    expect(snapTarget).not.toBe(target);
+    expect(litValue(slotVal(snapTarget, "x"))).toEqual({ ok: true, value: 2 });
+    expect(litValue(slotVal(target, "x"))).toEqual({ ok: true, value: 3 });
+  });
+
   it("pending reachability cache is weak and dead snapshots prune without retaining the graph", async () => {
     let inner: Abs | undefined = objOf({ x: { value: numLit(1) } });
     let root: Abs | undefined = objOf({ inner: { value: inner } });

@@ -106,7 +106,17 @@ type PendingGroup = {
   memoRef: WeakRef<object>;
   records: PendingRecord[];
   birthSeq: number;
+  /** 已完成隔离的 source -> snapshot 节点映射（跨多次写保持别名/环身份） */
+  isoMemo: WeakMap<object, Abs>;
+  /** 只属于本快照组的节点：可安全原地改写子指针（路径复制不碰活图） */
+  privateNodes: WeakSet<object>;
+  /** 大图组：不再在 fork 边界全量 flush，改由写屏障增量路径复制 */
+  keepPending?: boolean;
 };
+
+/** 小图快照仍在首次可达写/边界全量物化并移除组（避免长期待处理组拖慢
+ * 普通求值）；超过该节点数的图走增量路径复制，避免整图深拷贝 OOM。 */
+const SNAPSHOT_FULL_MATERIALIZE_MAX_NODES = 32;
 
 let pendingGroups: PendingGroup[] = [];
 let groupByMemo: WeakMap<object, PendingGroup> = new WeakMap();
@@ -250,17 +260,33 @@ function mapViewChildrenOf(view: Abs, mapChild: (child: Abs) => Abs): void {
   }
 }
 
-function isolateChildrenOf(view: Abs, memo: WeakMap<object, Abs>): void {
+function isolateChildrenOf(
+  view: Abs,
+  memo: WeakMap<object, Abs>,
+  privateNodes: WeakSet<object>,
+  done: WeakSet<object>,
+): void {
+  if (done.has(view as object)) return;
+  done.add(view as object);
   mapViewChildrenOf(view, (child) => {
     if (!isAbsLike(child)) return child;
     if (isLeafShape(child.shape.k)) return child;
+    if (privateNodes.has(child as object)) {
+      isolateChildrenOf(child, memo, privateNodes, done);
+      return child;
+    }
     const hit = memo.get(child as object);
-    if (hit) return hit;
+    if (hit) {
+      privateNodes.add(hit as object);
+      isolateChildrenOf(hit, memo, privateNodes, done);
+      return hit;
+    }
     const copy = makeSnapshotView(child);
     const side = captureHeapSide(child);
     restoreHeapSide(copy, side);
     memo.set(child as object, copy);
-    isolateChildrenOf(copy, memo);
+    privateNodes.add(copy as object);
+    isolateChildrenOf(copy, memo, privateNodes, done);
     return copy;
   });
 }
@@ -280,17 +306,139 @@ function liveRecordsOf(group: PendingGroup): LiveRecord[] {
 function materializeGroup(group: PendingGroup): void {
   const live = liveRecordsOf(group);
   if (live.length === 0) return;
-  const memo = new WeakMap<object, Abs>();
+  const memo = group.isoMemo;
   for (const rec of live) {
     if (rec.source) memo.set(rec.source as object, rec.snap);
+    group.privateNodes.add(rec.snap as object);
   }
   const done = new WeakSet<object>();
   for (const rec of live) {
-    const id = rec.snap as object;
-    if (done.has(id)) continue;
-    done.add(id);
-    isolateChildrenOf(rec.snap, memo);
+    isolateChildrenOf(rec.snap, memo, group.privateNodes, done);
   }
+}
+
+/**
+ * 增量路径复制：只隔离「快照根 → 写目标」可达路径上的节点/祖先，
+ * 不再把整个可达图一次深拷贝。未写子树继续共享；写前把快照侧路径
+ * 换成私有副本，活图保持原样继续被写。别名/环通过 group.isoMemo 与
+ * privateNodes 保持身份，且只修改快照私有节点（绝不改活图）。
+ * 返回 none/full/path：full = 小图交由调用方全量物化并移除组，path = 已按
+ * 目标路径复制并继续保留组。
+ */
+function isolateGroupForWrite(group: PendingGroup, target: Abs): "none" | "full" | "path" {
+  const live = liveRecordsOf(group);
+  if (live.length === 0) return "none";
+  const nodes = new Set<Abs>();
+  const parents = new Map<Abs, Abs[]>();
+  const stack: Abs[] = live.map((r) => r.snap);
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur) || isLeafShape(cur.shape.k)) continue;
+    const id = cur as object;
+    if (nodes.has(cur)) continue;
+    nodes.add(cur);
+    eachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return;
+      let ps = parents.get(child);
+      if (!ps) {
+        ps = [];
+        parents.set(child, ps);
+      }
+      ps.push(cur);
+      if (!nodes.has(child)) stack.push(child);
+    });
+  }
+  if (!nodes.has(target)) return "none";
+  if (!group.keepPending && nodes.size <= SNAPSHOT_FULL_MATERIALIZE_MAX_NODES) {
+    return "full";
+  }
+  group.keepPending = true;
+
+  // 反向 BFS：所有能到达 target 的快照图节点（含根/祖先/环）
+  const ancestors = new Set<Abs>([target]);
+  const q: Abs[] = [target];
+  while (q.length > 0) {
+    const cur = q.pop()!;
+    const ps = parents.get(cur);
+    if (!ps) continue;
+    for (const p of ps) {
+      if (!ancestors.has(p)) {
+        ancestors.add(p);
+        q.push(p);
+      }
+    }
+  }
+
+  const repl = new Map<Abs, Abs>();
+  const ensureReplacement = (n: Abs): Abs => {
+    const existingRepl = repl.get(n);
+    if (existingRepl) return existingRepl;
+    if (group.privateNodes.has(n as object)) {
+      repl.set(n, n);
+      return n;
+    }
+    const existingIso = group.isoMemo.get(n as object);
+    if (existingIso) {
+      group.privateNodes.add(existingIso as object);
+      repl.set(n, existingIso);
+      return existingIso;
+    }
+    const copy = makeSnapshotView(n);
+    const side = captureHeapSide(n);
+    restoreHeapSide(copy, side);
+    group.isoMemo.set(n as object, copy);
+    group.privateNodes.add(copy as object);
+    repl.set(n, copy);
+    return copy;
+  };
+  for (const n of ancestors) ensureReplacement(n);
+
+  const rewired = new WeakSet<object>();
+  for (const n of ancestors) {
+    const rep = repl.get(n)!;
+    if (rewired.has(rep as object)) continue;
+    rewired.add(rep as object);
+    mapViewChildrenOf(rep, (child) => {
+      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return child;
+      if (ancestors.has(child)) return repl.get(child) ?? child;
+      return child;
+    });
+  }
+  for (const rec of group.records) rec.reach = undefined;
+  return "path";
+}
+
+function reachableNodeCount(group: PendingGroup): number {
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [];
+  for (const rec of liveRecordsOf(group)) stack.push(rec.snap);
+  let count = 0;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur) || isLeafShape(cur.shape.k)) continue;
+    if (seen.has(cur as object)) continue;
+    seen.add(cur as object);
+    count++;
+    eachMutableChild(cur, (child) => {
+      if (isAbsLike(child) && !isLeafShape(child.shape.k) && !seen.has(child as object)) {
+        stack.push(child);
+      }
+    });
+  }
+  return count;
+}
+
+/** 在 fork 边界/周期清理**小图** pending snapshot（全量物化后移除组）；
+ * 大图组保持 pending，由写屏障增量路径复制。 */
+function materializeSmallPendingSnapshots(): void {
+  if (pendingGroups.length === 0) return;
+  const small: PendingGroup[] = [];
+  for (const g of pendingGroups) {
+    if (g.keepPending) continue;
+    if (reachableNodeCount(g) <= SNAPSHOT_FULL_MATERIALIZE_MAX_NODES) small.push(g);
+    else g.keepPending = true;
+  }
+  if (small.length > 0) materializeGroups(small);
 }
 
 function prunePendingGroups(): void {
@@ -383,21 +531,24 @@ function materializeForWrite(target: HeapWriteTarget): void {
     return;
   }
   const tBirth = heapAllocationSeqOf(target as object);
-  const affected: PendingGroup[] = [];
+  const toFull: PendingGroup[] = [];
   for (const g of pendingGroups) {
     if (tBirth !== undefined && tBirth > g.birthSeq) continue;
-    let hit = false;
+    let reachable = false;
     for (const rec of g.records) {
       const snap = rec.snapRef.deref();
       if (!snap) continue;
       if (targetReachableFrom(rec, snap, target as object)) {
-        hit = true;
+        reachable = true;
         break;
       }
     }
-    if (hit) affected.push(g);
+    if (reachable) {
+      const mode = isolateGroupForWrite(g, target as Abs);
+      if (mode === "full") toFull.push(g);
+    }
   }
-  if (affected.length > 0) materializeGroups(affected);
+  if (toFull.length > 0) materializeGroups(toFull);
 }
 
 /** Materialize every pending lazy snapshot now (explicit checkpoint / before
@@ -427,6 +578,8 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
       memoRef: new WeakRef(m),
       records: [],
       birthSeq: currentHeapAllocationSeq(),
+      isoMemo: new WeakMap(),
+      privateNodes: new WeakSet(),
     };
     groupByMemo.set(m as object, group);
     pendingGroups.push(group);
@@ -435,6 +588,8 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   const side = captureHeapSide(a);
   restoreHeapSide(view, side);
   m.set(a as object, view);
+  group.isoMemo.set(a as object, view);
+  group.privateNodes.add(view as object);
   const rec: PendingRecord = { sourceRef: new WeakRef(a), snapRef: new WeakRef(view) };
   group.records.push(rec);
   pendingBySnap.set(view as object, group);
@@ -817,10 +972,9 @@ function noteHeapWriteImpl(target: Abs, seen?: Set<Abs>): void {
 }
 
 export function beginHeapFork(): void {
-  // Lazy snapshots taken before the fork must be isolated while targets still
-  // hold their pre-arm state; also avoids marking materialized copies as born
-  // inside the fork (they are pre-existing shared values for the transaction).
-  materializePendingSnapshots();
+  // B7：小图快照仍在边界全量物化并移除；大图组保留 pending，写屏障按目标
+  // 增量路径复制，避免每次 fork 把大图整图深拷贝（debug@3.2.7 OOM）。
+  materializeSmallPendingSnapshots();
   const frame: ForkFrame = { startSeq: currentHeapAllocationSeq(), arms: [] };
   forkStack.push(frame);
   beginHeapAllocationTracking();
@@ -843,12 +997,13 @@ export function popHeapArm(): void {
   const arm = armStack.pop();
   if (!arm) return;
   try {
-    // Snapshot views must be isolated before baseline restore mutates targets.
-    materializePendingSnapshots();
+    materializeSmallPendingSnapshots();
     arm.snapViews = undefined;
     if (arm.touched !== null) {
       for (const [target, entry] of arm.touched) {
         entry.after = snapshotTarget(target);
+        // B7：只隔离当前目标相关的 pending snapshot（路径复制），不做整图 flush。
+        materializeForWrite(target);
         restoreTarget(target, entry.baseline);
       }
     }
@@ -891,6 +1046,8 @@ function mergeForkFrame(frame: ForkFrame): void {
     let merged = views[0]!;
     for (let i = 1; i < views.length; i++) merged = joinAbs(merged, views[i]!);
     if (target.shape.k === "fn") merged = mergeFnTargetViews(target, views, merged);
+    // B7：合并结果原地写回前，先按目标路径复制 pending snapshot。
+    materializeForWrite(target);
     assignRootFrom(target, merged);
     applyMergedHeapSide(target, merged, armSide, baseline.side);
     noteInPlaceWrite(target);
@@ -965,7 +1122,7 @@ export function endHeapFork(): void {
   const frame = forkStack.pop();
   if (!frame) return;
   endHeapAllocationTracking();
-  materializePendingSnapshots();
+  materializeSmallPendingSnapshots();
   mergeForkFrame(frame);
 }
 

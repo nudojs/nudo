@@ -797,3 +797,45 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
   生成器、import 别名共享值等残余及 `pendingPromiseWaiters`/`genSuspendTables`/
   迭代器元数据侧表已迁入事务 codec，本轮侧表审计又修复 3 个可复现 fork 缺口，
   剩余仅为 host-closure/缓存边界。
+
+## 7. 2026-12-25 B7 实验记录：大图快照的增量路径复制
+
+**背景**：`debug@3.2.7` 作为顶层依赖（`main.js → debug`，含 `ms`/`supports-color`）
+在 512 MB 堆下稳定 OOM（约 16s）。分配栈采样显示主因不是 `$copy`/`buildArmView`，
+而是 `materializeGroup`/`isolateChildrenOf` 反复整图物化：旧实现在每次
+`beginHeapFork`/`popHeapArm`/`endHeapFork` 都 `materializePendingSnapshots()`
+全量深拷贝所有 pending `$snap` 组，并在首次可达写时整组物化后移除。
+
+**变更**（`packages/core/src/algebra/exec/runtime/heap-transaction.ts`）：
+
+- `PendingGroup` 增加 `isoMemo` / `privateNodes`：记录已隔离的 source→快照节点与
+  快照私有节点，别名/环身份跨多次写保持。
+- 小图（可达可变节点 ≤ 32）仍走全量物化并移除组，避免普通求值长期扫描 pending
+  组；大图（> 32）标记 `keepPending`，写屏障只沿「快照根 → 写目标」的可达祖先
+  路径做增量 `makeSnapshotView` 路径复制，不改活图；未写子树继续共享。
+- `beginHeapFork` / `popHeapArm` / `endHeapFork` 不再全量 flush 所有 pending 组：
+  边界只清理小图组；`popHeapArm` 恢复前、`mergeForkFrame` 原地写回前按目标调用
+  `materializeForWrite(target)` 隔离相关路径。显式 checkpoint / `$snapFreeze` /
+  测试仍可使用全量 `materializePendingSnapshots()`。
+- 新增回归：`fork-snapshot-cow.test.ts` 的“大图快照写入只路径复制祖先链、
+  未写兄弟继续共享”测试。
+
+**验证（本机 Node 26，exp/b7-store-passing-cps 分支）**：
+
+- `debug@3.2.7` 顶层依赖 fixture：128 / 256 / 512 MB 堆均 exit 0（约 1.2s，输出
+  0 error / 1 warning / 1 info）；改前 512 MB 堆 OOM（退出码 134，约 16s）。
+- 定向 `fork-snapshot-cow` / `heap-transaction` / `fork-heap-isolation` /
+  `heap-barrier-coverage`：49 passed；`pnpm run lint` / `lint:tests` 通过。
+- `benchmark:oss`：L1 FP 0 / cold 13229.83ms / check all 5742.85ms / hub-edit
+  yargs 2624.63ms、semver 6132.35ms（全量 93s；与改前调查同量级，无新超时）。
+  已知 `benchmark:oss:gate` 仍报 semver/check/@changesets/cli 等超入口封套
+  （改前调查已存在，非本变更引入）。
+- 全量 `vitest run --maxWorkers=4`：1115 files passed / 1 failed（仅
+  `cli-e2e-golden.e2e.test.ts` 两条快照，源自提交 `8de1a9d1` 更新 check 报告
+  布局未同步快照，非本变更）；14,707 tests passed / 1 expected fail / 4 todo。
+
+**诚实边界**：这是 B7 的“事务路径复制”实验切片，不是生成器 fallback 全量 CPS，
+也不是经典 store-passing 整核改写；生成器 fallback 效果时间轴仍按 §5.4 的既有
+CPS 边界保留。阈值 32 是基于 debug fixture 图规模（11–124 节点）与 semver/yargs
+普通包回归的经验门槛；极密 SCC/超大祖先链仍可能放大路径复制成本，后续若要彻底
+资源可预测仍需工作/堆预算或正式 store-passing/CPS 设计。
