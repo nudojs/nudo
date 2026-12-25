@@ -7,6 +7,8 @@ import {
   registerCollectorScopeParticipant,
 } from "../../collector-scope.ts";
 import { bumpEvalForkBudget, noteLoopTruncation } from "../../call-budget.ts";
+import { activeEvalRuntimeBudgetCount, isEvalRuntimeAbort } from "../../state/eval-runtime-budget.ts";
+import { runWithEvalRuntimeEvaluation, runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import type { Abs } from "../../abs.ts";
 import { abs, confJoin, litValue, never, unknown } from "../../abs.ts";
 import "../../term.ts";
@@ -308,6 +310,10 @@ export function boundedPhi(p: Phi, q: Phi): Phi {
 }
 
 export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs {
+  return runWithEvalRuntimeEvaluation(() => $forkInner(test, consequent, alternate));
+}
+
+function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs {
   // Promise executor 内分叉：各臂 resolve 需 join（见 evalPromiseCtor）
   notePromiseExecutorFork();
   // 缺参/宿主裸值：先收成 Abs，否则 litTruth 读 .shape 炸掉、被 executor catch 成 unknown
@@ -513,14 +519,16 @@ export function $for(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: ForLoopOpts,
 ): Abs {
-  // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
-  // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
-  pushLoopLeafFrame(opts?.pack);
-  try {
-    return forUnrolled(init, test, step, body, maxIters, opts);
-  } finally {
-    popLoopLeafFrame();
-  }
+  return runWithEvalRuntimeEvaluation(() => {
+    // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
+    // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
+    pushLoopLeafFrame(opts?.pack);
+    try {
+      return forUnrolled(init, test, step, body, maxIters, opts);
+    } finally {
+      popLoopLeafFrame();
+    }
+  });
 }
 
 function forUnrolled(
@@ -604,6 +612,7 @@ function forUnrolled(
   let extended = false;
   let concreteExhausted = false;
   for (let i = 0; i < limit; i++) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     const t = test(state);
     if (isDefinitelyFalse(t)) {
       snapCounter();
@@ -856,13 +865,15 @@ export function $whileSeq(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: WhileSeqOpts,
 ): void {
-  // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
-  pushLoopLeafFrame(opts?.pack);
-  try {
-    whileSeqUnrolled(test, body, maxIters, opts);
-  } finally {
-    popLoopLeafFrame();
-  }
+  runWithEvalRuntimeEvaluation(() => {
+    // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
+    pushLoopLeafFrame(opts?.pack);
+    try {
+      whileSeqUnrolled(test, body, maxIters, opts);
+    } finally {
+      popLoopLeafFrame();
+    }
+  });
 }
 
 function whileSeqUnrolled(
@@ -932,6 +943,7 @@ function whileSeqUnrolled(
     if (brk !== undefined || leaves.some((l) => l.kind === "break")) sawAbstractBreak = true;
   };
   for (let i = 0; i < limit; i++) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     const t = test();
     if (isDefinitelyFalse(t)) {
       applyExitJoin(false);
@@ -1327,6 +1339,7 @@ export function $isForkExit(e: unknown): boolean {
  * 信号透传到循环捕获点（catch 体只吞真异常）。
  */
 export function $catchVal(e: unknown): Abs {
+  if (isEvalRuntimeAbort(e)) throw e;
   if (isNudoThrow(e)) return e.absValue;
   if (e instanceof NudoLoopSignal) throw e;
   if (e instanceof Error) {

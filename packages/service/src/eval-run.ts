@@ -10,10 +10,10 @@
  */
 import "./babel/register.ts";
 
-import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
+import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, isEvalRuntimeAbort, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type EvalRuntimeBudget, type EvalCancelSignalLike, type EvalRuntimeAbortKind, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
 import { entryIsolationOf } from "@nudojs/core/internal";
 import { unsupportedRecordsOf, type UnsupportedSyntaxRecord } from "@nudojs/core/internal";
-import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
+import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource, installEvalRuntimeBudget, latchEvalRuntimeAbort, runWithEvalRuntimeEvaluation } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
 import { dirname } from "node:path";
 import { pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
@@ -214,6 +214,13 @@ export type RootEvalFailure = {
   modeled: boolean;
   /** 中止的模块（调用 tryRunEval 时传入的 filePath） */
   filePath: string;
+  /** Runtime budget / cooperative cancellation abort details (not a user throw). */
+  abort?: {
+    kind: EvalRuntimeAbortKind;
+    limit?: number;
+    observed?: number;
+    reason?: string;
+  };
 };
 
 let rootLoadFailureSink: ((f: RootEvalFailure) => void) | undefined;
@@ -234,6 +241,20 @@ export function runWithRootLoadFailureSink<R>(sink: (f: RootEvalFailure) => void
  * 标记（`nudo:throw`），对读者零信息 ⇒ 展示抛出载荷的类型；原生异常带名字。
  */
 function noteRootLoadFailure(e: unknown, filePath: string): void {
+  if (isEvalRuntimeAbort(e)) {
+    rootLoadFailureSink?.({
+      message: e.message,
+      modeled: true,
+      filePath,
+      abort: {
+        kind: e.kind,
+        ...(e.limit !== undefined ? { limit: e.limit } : {}),
+        ...(e.observed !== undefined ? { observed: e.observed } : {}),
+        ...(e.reason !== undefined ? { reason: e.reason } : {}),
+      },
+    });
+    return;
+  }
   const modeled = isNudoThrow(e);
   rootLoadFailureSink?.({
     message: modeled
@@ -277,13 +298,20 @@ export function tryRunEval(
      * （实例会被调用污染）。
      */
     fresh?: boolean;
+    /** Per-scope runtime budget (steps/writes/allocations/wall). */
+    runtimeBudget?: EvalRuntimeBudget;
+    /** Cooperative cancellation token (AbortSignal-like). */
+    cancelSignal?: EvalCancelSignalLike;
   } = {},
 ): EvalRunResult | undefined {
   // collector 作用域（幂等）：本入口安装 collector，先开作用域再装才能隔离；
   // 嵌套（checkSource / 宿主外层已开）零开销复用外层 store。
   // 同一同步执行内共享 raw/prepared AST 作用域：模块图预转换的根 AST 与
   // Babel 共享 raw AST 可被后续根 runTranspiled 直接复用（不二次 parse/transform）。
-  return runWithSharedSourceAstScope(() => runWithCollectorScope(() => {
+  return runWithSharedSourceAstScope(() => {
+    const restoreBudget = installEvalRuntimeBudget(opts.runtimeBudget, opts.cancelSignal);
+    try {
+      return runWithCollectorScope(() => {
     const mode = opts.mode ?? "analyze";
     const envNames = withBundlerConfigEnv(filePath, opts.envNames ?? []);
     // env 维度 = 名字 + 项目级 path env 的**内容**（Bug 501：env 文件改了
@@ -461,6 +489,7 @@ export function tryRunEval(
       // 标签（BUG-073：用户代码的原生异常 ⇒ module-throw）**分列两维**。
       noteEvalFallback(e, "module", { loadFailure: true });
       noteRootLoadFailure(e, filePath);
+      if (isEvalRuntimeAbort(e)) latchEvalRuntimeAbort();
       out = null;
     }
     if (out !== null && canCache) {
@@ -485,7 +514,11 @@ export function tryRunEval(
       }
     }
     return out ?? undefined;
-  }));
+      });
+    } finally {
+      restoreBudget();
+    }
+  });
 }
 
 /**
@@ -571,6 +604,10 @@ export function tryEvalCallFull(
     loadModule?: LoadModule;
     /** 宿主已计算的依赖指纹（跳过重算）；null = fail-closed 禁缓存 */
     depKey?: string | null;
+    /** Per-scope runtime budget; installed around the module + export call. */
+    runtimeBudget?: EvalRuntimeBudget;
+    /** Cooperative cancellation token (AbortSignal-like). */
+    cancelSignal?: EvalCancelSignalLike;
   } = {},
 ): (TranspiledCallResult & {
   calls?: EvalCallRecord[];
@@ -579,6 +616,8 @@ export function tryEvalCallFull(
   truncatedFns?: string[];
 }) | undefined {
   // collector 作用域（幂等）：同 tryRunEval——先开作用域再装 collector。
+  const restoreBudget = installEvalRuntimeBudget(opts.runtimeBudget, opts.cancelSignal);
+  try {
   return runWithCollectorScope(() => {
     const run = tryRunEval(source, filePath, {
       envNames: opts.envNames,
@@ -632,14 +671,15 @@ export function tryEvalCallFull(
     try {
       // 按源码本地函数名分析（@nudo:case 见证 / symbolic 聚合）：同名
       // re-export / CJS 合并不得顶替本地私有函数 ⇒ preferLocal。
-      const full =
+      const full = runWithEvalRuntimeEvaluation(() =>
         cjsReceiver !== undefined
           ? invokeCjsMember(cjsReceiver, fnName, args, opts.phi)
           : callTranspiledExportFull(run.exports, fnName, args, {
               preferLocal: true,
               ...(opts.phi ? { phi: opts.phi } : {}),
               ...(opts.thisArg ? { thisArg: opts.thisArg } : {}),
-            });
+            }),
+      );
       if (!full) return undefined;
       const all = [...(run.memberDiags ?? []), ...memberDiags];
       return {
@@ -655,6 +695,9 @@ export function tryEvalCallFull(
       if (prevMember !== undefined) setMemberDiagCollector(prevMember);
     }
   });
+  } finally {
+    restoreBudget();
+  }
 }
 
 /** 求值引擎求值具名导出（仅成功结果） */
@@ -671,6 +714,8 @@ export function tryEvalCall(
     loadModule?: LoadModule;
     /** 宿主已计算的依赖指纹（跳过重算）；null = fail-closed 禁缓存 */
     depKey?: string | null;
+    runtimeBudget?: EvalRuntimeBudget;
+    cancelSignal?: EvalCancelSignalLike;
     /**
      * Bug 91：`--abs` 观察面专用。「证明必抛」是**精确结论**
      * （`result = never` + `throws ≠ never`），不是推断失败；其它消费点

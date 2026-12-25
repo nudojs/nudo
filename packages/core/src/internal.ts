@@ -400,3 +400,14 @@ export {
 // 本地名 → 导出槽（default / 别名 / CJS 成员）：service 的类方法见证解析复用
 // （BUG-153：`export default class C` 的本地名不是导出槽名）。
 export { resolveExportSlotCall } from "./algebra/contract/export-slot.ts";
+
+// Runtime budget / cooperative cancellation machinery (public API lives on `.`)
+export {
+  installEvalRuntimeBudget,
+  isEvalRuntimeAborted,
+  latchEvalRuntimeAbort,
+  resetEvalRuntimeBudgetForTest,
+  runWithEvalRuntimeEvaluation,
+  setEvalRuntimeAbortCollector,
+  withEvalRuntimeAbortSuppressed,
+} from "./algebra/state/eval-runtime-guard.ts";

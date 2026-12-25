@@ -12,6 +12,7 @@ import {
   beginDepFingerprintEpoch,
   endDepFingerprintEpoch,
   getEvalFallbackStats,
+  isEvalRuntimeAborted,
   runWithCollectorScope,
   runWithCollectorScopeSync,
 } from "@nudojs/core/internal";
@@ -318,7 +319,10 @@ export function analyzeFile(
       // --both-paths 是独立观察面：合成 case 进台账 ⇒ 与默认互斥面分开缓存
       alsoSynthesizeCases,
     );
-    if (!k.noCache) {
+    // Cancelled/budget-aborted analysis must not be served from or written to
+    // the memo: the conservative unknown result is not a definitive answer.
+    const abortedAtEntry = isEvalRuntimeAborted();
+    if (!k.noCache && !abortedAtEntry) {
       const hit = analysisCacheGet<AnalysisResult>(k.filePath, k.source, k.auxKey);
       if (hit !== undefined) {
         return cloneAnalysisResult(hit);
@@ -353,7 +357,7 @@ export function analyzeFile(
         ],
       };
     }
-    if (!k.noCache) {
+    if (!k.noCache && !abortedAtEntry && !isEvalRuntimeAborted()) {
       analysisCacheSet(k.filePath, k.source, k.auxKey, result);
     }
     return cloneAnalysisResult(result);

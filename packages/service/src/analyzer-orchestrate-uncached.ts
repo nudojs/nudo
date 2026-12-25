@@ -21,6 +21,7 @@ import {
   type Abs,
   extractDeclaredThrows,
   localNamedExports,
+  type EvalRuntimeAbortRecord,
 } from "@nudojs/core";
 import {
   DIAG,
@@ -29,6 +30,8 @@ import {
   runInActiveCollectorScopeSync,
   fnFingerprints,
   setAbsTruncationCollector,
+  setEvalRuntimeAbortCollector,
+  isEvalRuntimeAborted,
   defaultExportLocalName,
   hashSource,
   stableAnalyzeKeySource,
@@ -134,6 +137,7 @@ import {
   dualEntryDiagnostics,
   envHarvestConflictDiagnostics,
   truncationDiagnostics,
+  evalRuntimeAbortDiagnostics,
   unnamedExportMemberDiagnostics,
 } from "./analyzer-orchestrate-uncached-diagnostics.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
@@ -326,6 +330,12 @@ export function analyzeFileUncachedInner(
     const reasons = truncations.get(label) ?? new Set<string>();
     if (reason) reasons.add(reason);
     truncations.set(label, reasons);
+  });
+  // Runtime budget / cooperative-cancellation aborts → explicit warning diag.
+  const abortRecords = new Map<string, EvalRuntimeAbortRecord>();
+  const prevAbortCollector = setEvalRuntimeAbortCollector((r) => {
+    const key = `${r.kind}\u0000${r.message}`;
+    if (!abortRecords.has(key)) abortRecords.set(key, r);
   });
 
   // fileDirectives 已在 dirDiags 通道一并抽取（错位标签告警同域去重）
@@ -577,7 +587,11 @@ export function analyzeFileUncachedInner(
     // job there, so skip the duplicate symbolic function pass and caches.
     setEnvHarvestConflictCollector(prevHarvestConflictCollector);
     setAbsTruncationCollector(prevTruncationCollector);
+    setEvalRuntimeAbortCollector(prevAbortCollector);
     for (const issue of envHarvestConflictDiagnostics(envHarvestConflicts, source)) {
+      diagnostics.push(issue);
+    }
+    for (const issue of evalRuntimeAbortDiagnostics([...abortRecords.values()], filePath)) {
       diagnostics.push(issue);
     }
     return {
@@ -1193,7 +1207,9 @@ export function analyzeFileUncachedInner(
   // info（同一调用在 1st 与 3rd 结果不同）。按对象身份求交 = 只保留**仍在**
   // 最终诊断里的条目；合成期间新推入的条目同样在这个集合里。
   const liveDiagnostics = new Set(diagnostics);
+  const runtimeAborted = isEvalRuntimeAborted();
   for (const p of pendingFnWrites) {
+    if (runtimeAborted) break;
     fnAnalysisCacheSet(p.key, {
       analysis: p.analysis,
       diagnostics: p.diagnostics.filter((d) => liveDiagnostics.has(d)),
@@ -1225,6 +1241,10 @@ export function analyzeFileUncachedInner(
   // BUG-099：截断诊断（与 core check 面同码同级同措辞）。
   setAbsTruncationCollector(prevTruncationCollector);
   for (const issue of truncationDiagnostics(truncations, functionResults)) {
+    diagnostics.push(issue);
+  }
+  setEvalRuntimeAbortCollector(prevAbortCollector);
+  for (const issue of evalRuntimeAbortDiagnostics([...abortRecords.values()], filePath)) {
     diagnostics.push(issue);
   }
   for (const issue of unnamedExportMemberDiagnostics(ast)) {

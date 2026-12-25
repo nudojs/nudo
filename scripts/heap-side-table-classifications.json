@@ -152,6 +152,7 @@
     "packages/core/src/algebra/state/exit-stacks.ts:throwExitKeyCache": "cache",
     "packages/core/src/algebra/state/gen-suspend-side.ts:genSuspendTables": "codec",
     "packages/core/src/algebra/state/gen-suspend-side.ts:frameOwners": "transaction-internal",
+    "packages/core/src/algebra/state/eval-runtime-guard.ts:reportedAborts": "cache",
     "packages/core/src/algebra/state/heap-birth.ts:sharedFallback": "transaction-internal",
     "packages/core/src/algebra/state/host-bridge.ts:hostFnAbsCache": "host-session",
     "packages/core/src/algebra/state/host-bridge.ts:hostFnKindRegistry": "host-session",

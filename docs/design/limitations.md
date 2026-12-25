@@ -122,6 +122,18 @@
 
 > **2026-12-21 顶层包 JS 自引用放大有界探针**：把 `debug@3.2.7` 作为顶层依赖（`main.js` → `debug`）时，在默认预算与 256 MB / 768 MB 堆下仍会 heap OOM（~7.5 s / ~19.6 s）；同形态顶层 `debug@4.4.3` 128 MB 下 211 ms 通过。二分定位到 `common.js` `createDebug.enable()` 首循环对自引用 `createDebug` 属性的 `push(new RegExp(...))` 与随后 `instances` 循环（`enabled` 内含嵌套循环）的组合，即使传具体字符串 `"x"` 也触发。现有模块/字符预算无法区分（~18 KB / 4 模块），调用/深度/循环/fork/联合宽度预算也拦不住；降低包 JS `maxLoopIters`（7 通过、8 OOM）只是移动阈值且削弱普通包精度，不采用。需 core 求值器工作/堆快照预算或堆事务路径复制/CPS 改造；当前保留残余，不新增启发式，不默认排除 `build`。
 
+> **2026-12-25 运行时预算 / 协作取消**：per-scope `EvalStore.runtimeBudget` 已提供可选限额
+> `maxSteps`（循环/调用边界）、`maxWrites`（堆/集合写边界）、`maxAllocations`（`abs`/`obj` 等
+> Abs 分配点）、`maxWallMs`（墙钟）与 `AbortSignal` 风格取消令牌；默认无配置时边界只有一次
+> 全局计数检查（零分配）。超限/取消抛专用 `EvalRuntimeAbortError` 哨兵，在模块装载与导出
+> 调用边界收敛为保守 `unknown`，分析器/门禁给出 `nudo:eval-aborted`；状态按收集器作用域
+> 新建，作用域关闭 detach，fallback store 由 `resetEvalStore` 清理。环境变量
+> `NUDO_EVAL_MAX_STEPS` / `_WRITES` / `_ALLOCATIONS` / `_WALL_MS` 在新建作用域时生效。
+> **诚实边界**：协作式而非抢占式——只在已插桩的循环/调用/堆写/分配/模块与导出检查点中止；
+> 单条超长原生内建计算、未插桩宿主调用或纯内存分配峰值不会被打断；没有堆字节上限
+> （B6/B7 的通用堆/工作预算仍开放）。超限后同作用域进入 latched：后续求值在入口检查点
+> 立即回落 `unknown`（不做新的工作），静态分析收尾仍可完成且不缓存被中止的结果。
+
 ### 1.4.1 TypeScript 类型注解的处理（Route A）
 
 **Route A 分析面不读取 TS 类型注解。** `parseSource` / `stripTypes` 只剥除类型语法，不把注解文本、节点、断言算子或抽象方法表留在分析 AST 上；`check` / `test` / 纯 Abs `export` 没有启用 TS 注解语义的开关。类型注解不进入：

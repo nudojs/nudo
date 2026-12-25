@@ -1,12 +1,17 @@
 /**
- * Cycle-free heap write barrier facade.
+ * Heap write barrier facade.
  *
- * Leaf module with no runtime imports: runtime/state/builtins/objects import
- * `noteHeapWrite` from here, while `exec/runtime/heap-transaction.ts` installs
- * its active handler only while a fork arm or a lazy snapshot is active.
- * Outside an active fork arm / snapshot this is a single null check (zero
- * allocation, no state).
+ * runtime/state/builtins/objects import `noteHeapWrite` from here, while
+ * `exec/runtime/heap-transaction.ts` installs its active handler only while a
+ * fork arm or a lazy snapshot is active. Outside an active fork arm / snapshot
+ * and without an active runtime budget this is a branch on a zero counter plus
+ * a null check (zero allocation, no state).
  */
+import {
+  activeEvalRuntimeBudgetCount,
+  notifyEvalRuntimeWriteBoundary,
+} from "./eval-runtime-budget.ts";
+
 export type HeapWriteTarget = { shape: unknown };
 export type HeapWriteHandler = (target: HeapWriteTarget) => void;
 
@@ -37,6 +42,8 @@ export function addHeapWriteObserver(fn: HeapWriteHandler): () => void {
 }
 
 export function noteHeapWrite(target: HeapWriteTarget): void {
+  // Runtime write budget/cancel boundary (default path: one live-binding check).
+  if (activeEvalRuntimeBudgetCount !== 0) notifyEvalRuntimeWriteBoundary();
   const obs = observers;
   if (obs !== null) {
     // Copy-on-iterate: an observer may register/dispose while running.

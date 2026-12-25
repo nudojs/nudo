@@ -187,6 +187,20 @@ export {
 } from "./abs-modules.ts";
 
 export {
+  EvalRuntimeAbortError,
+  getEvalRuntimeBudgetStats,
+  isEvalRuntimeAbort,
+  withEvalCancelSignal,
+  withEvalRuntimeBudget,
+  type EvalCancelSignalLike,
+  type EvalRuntimeAbortDetails,
+  type EvalRuntimeAbortKind,
+  type EvalRuntimeAbortRecord,
+  type EvalRuntimeBudget,
+  type EvalRuntimeBudgetStats,
+} from "./state/eval-runtime-guard.ts";
+
+export {
   $add, $arguments, $arr, $arrMutContainer, $arrRest, $arrWithHoles,
   $assignRecord, $async, $await, $bitand, $bitnot, $bitor,
   $bitxor, $call, $callNamed, $catchVal, $class, $classExpr,

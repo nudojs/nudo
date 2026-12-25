@@ -24,9 +24,23 @@ import {
 } from "./rt.ts";
 import {
   enterEvalCallBudgetSession,
+  evalTruncatedAbs,
   exitEvalCallBudgetSession,
   setEvalBindingSink,
 } from "./calls.ts";
+import {
+  isEvalRuntimeAbort,
+  type EvalCancelSignalLike,
+  type EvalRuntimeBudget,
+} from "../state/eval-runtime-budget.ts";
+import {
+  installEvalRuntimeBudget,
+  isEvalRuntimeAborted,
+  latchEvalRuntimeAbort,
+  runWithEvalRuntimeEvaluation,
+  runtimeAbortCheckpoint,
+  withEvalRuntimeAbortSuppressed,
+} from "../state/eval-runtime-guard.ts";
 import { withExecPhi } from "../state/phi.ts";
 import { $copy } from "./runtime/containers.ts";
 import { setWriteStrict, isWriteStrict, runWithWriteStrict } from "../state/runtime-state.ts";
@@ -193,6 +207,10 @@ export type RunTranspiledOptions = {
    * 缺失的 `self`）不该把 import 它的每个文件判死。
    */
   loadFailureFatal?: boolean;
+  /** Per-run runtime budget / cooperative cancellation (steps/writes/allocations/wall). */
+  runtimeBudget?: EvalRuntimeBudget;
+  /** Cooperative cancellation token (AbortSignal-like); same as runtimeBudget.signal. */
+  cancelSignal?: EvalCancelSignalLike;
 };
 
 /**
@@ -922,6 +940,7 @@ export function runTranspiled(
   // collector 作用域（幂等）：宿主入口包一次；嵌套（checkSource 内 /
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
   return runWithCollectorScopeSync(() => {
+    const restoreBudget = installEvalRuntimeBudget(opts.runtimeBudget, opts.cancelSignal);
     enterEvalCallBudgetSession(); // 宿主入口：最外层重置；嵌套导出桥继承外层预算
     // 模块装载期的 soft may-throw 效果（顶层 `const v = n.a`、`JSON.parse(cfg)`
     // …）属于**模块**，不属于触发装载的那次函数求值。入口 throws 证据面
@@ -935,7 +954,9 @@ export function runTranspiled(
       runWithMayThrowSessionSync(() => runTranspiledInner(source, o));
     try {
       try {
-        return evalModuleIsolated(effective);
+        const out = evalModuleIsolated(effective);
+        runtimeAbortCheckpoint();
+        return out;
       } catch (e) {
         // Bug 1139（安全网）：**生成器模式编译失败**（`new Function` 抛
         // SyntaxError：`yield` 落进了嵌套箭头）⇒ 关闭 asyncGen **重试一次**
@@ -948,16 +969,20 @@ export function runTranspiled(
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
         if (e instanceof SyntaxError && (!effective.disableAsyncGen || !effective.disableGenLive)) {
-          return evalModuleIsolated({
+          const retried = evalModuleIsolated({
             ...effective,
             disableAsyncGen: true,
             disableGenLive: true,
           });
+          runtimeAbortCheckpoint();
+          return retried;
         }
+        if (isEvalRuntimeAbort(e)) latchEvalRuntimeAbort();
         throw e;
       }
     } finally {
       exitEvalCallBudgetSession();
+      restoreBudget();
     }
   });
 }
@@ -966,6 +991,7 @@ function runTranspiledInner(
   source: string,
   opts: RunTranspiledOptions,
 ): Record<string, unknown> {
+  runtimeAbortCheckpoint();
   const modules = opts.modules ?? {};
   // Bug 277：CJS 文件的**顶层 this** === module.exports（Node CJS 语义——
   // 包装函数以 `this = module.exports` 调用）。此前顶层 this 恒 $lit(void 0)
@@ -1509,8 +1535,10 @@ function runTranspiledInner(
     // 不进入口 throws）。enter/exit 仍须配对，throw 时也要收尾。
     enterModuleInit();
     try {
-      result = runWithLoopExits(() =>
-        fn(...runtimeModuleArgValues(), ...hostArgs),
+      result = runWithEvalRuntimeEvaluation(() =>
+        runWithLoopExits(() =>
+          fn(...runtimeModuleArgValues(), ...hostArgs),
+        ),
       ) as Record<string, unknown>;
     } finally {
       exitModuleInit();
@@ -1616,7 +1644,9 @@ export function evalExprAbs(
     ? [`"use strict";`, opRenameMarker, `return (${exprCode});`].join("\n")
     : [`"use strict";`, `return (${src});`].join("\n");
   const factory = compileRuntimeUnit<Abs>(js, Object.keys(bindings));
-  return factory(...runtimeArgValues(), ...Object.values(bindings));
+  return runWithEvalRuntimeEvaluation(() =>
+    factory(...runtimeArgValues(), ...Object.values(bindings)),
+  );
 }
 
 /** B 单一入口：runTranspiled + 类型化回落观测。
@@ -1708,7 +1738,14 @@ export function callTranspiledExportFull(
   exports: Record<string, unknown>,
   name: string,
   args: Abs[],
-  opts?: { phi?: Phi; shareArgs?: boolean; preferLocal?: boolean; thisArg?: Abs },
+  opts?: {
+    phi?: Phi;
+    shareArgs?: boolean;
+    preferLocal?: boolean;
+    thisArg?: Abs;
+    runtimeBudget?: EvalRuntimeBudget;
+    cancelSignal?: EvalCancelSignalLike;
+  },
 ): TranspiledCallResult {
   // 跨模块导出入口 = 唯一能变异模块状态的通道（见 live-imports.ts 纪元说明）。
   // 入口先记一次（入口刷新对齐被调方的 import 绑定），返回后再记一次：
@@ -1719,19 +1756,24 @@ export function callTranspiledExportFull(
     // EvalStore，嵌套（同一次分析内的逐导出调用 / 导出桥）复用外层。
     // 作用域必须先于注入隔离：observeInjectedWrite 在写入时解析当前 store
     // 的 injectedSnapshots，隔离状态不能落到外层/fallback store。
-    return runWithCollectorScopeSync(() =>
-      runWithInjectedModuleIsolation(() => {
-        let result = callTranspiledExportFullBody(exports, name, args, opts);
-        // Result may alias the injected module graph that will be restored at
-        // session end: copy it while the post-analysis (possibly joined) state
-        // is visible so return values keep this call's state without mutating
-        // the shared baseline.
-        if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
-          result = { ...result, result: $copy(result.result) };
-        }
-        return result;
-      }),
-    );
+    return runWithCollectorScopeSync(() => {
+      const restoreBudget = installEvalRuntimeBudget(opts?.runtimeBudget, opts?.cancelSignal);
+      try {
+        return runWithInjectedModuleIsolation(() => {
+          let result = callTranspiledExportFullBody(exports, name, args, opts);
+          // Result may alias the injected module graph that will be restored at
+          // session end: copy it while the post-analysis (possibly joined) state
+          // is visible so return values keep this call's state without mutating
+          // the shared baseline.
+          if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
+            result = { ...result, result: $copy(result.result) };
+          }
+          return result;
+        });
+      } finally {
+        restoreBudget();
+      }
+    });
   } finally {
     noteModuleEntry();
   }
@@ -1770,7 +1812,11 @@ function callTranspiledExportFullBody(
       const result = callTranspiledExportFullInner(exports, name, args, opts);
       // A1 步骤 3：求值收口排空未消费的延迟体 ⇒ 既有 eager 值面契约与
       // service 侧 dts 纯投影面的元素域都不退化（消费点已触发者幂等）。
-      drainPendingGens();
+      if (isEvalRuntimeAborted()) {
+        withEvalRuntimeAbortSuppressed(() => drainPendingGens());
+      } else {
+        drainPendingGens();
+      }
       return result;
     } finally {
       exitEvalCallBudgetSession();
@@ -1836,7 +1882,10 @@ function callTranspiledExportFullInner(
   opts?: { phi?: Phi; shareArgs?: boolean; preferLocal?: boolean; thisArg?: Abs },
 ): TranspiledCallResult {
   try {
-    return resolveExportCall(exports, name, args, opts);
+    runtimeAbortCheckpoint();
+    const out = runWithEvalRuntimeEvaluation(() => resolveExportCall(exports, name, args, opts));
+    runtimeAbortCheckpoint();
+    return out;
   } catch (e) {
     return runWithLoopExits(() => exportCallFailure(e, EXPORT_CALL_BOUNDARY_POLICY));
   }
@@ -1987,6 +2036,9 @@ function runExportCallGuarded(
       const r = invoke();
       // 微任务（then/catch 回调）在同步返回值算完后才跑
       drainPromiseMicros();
+      // An abort sentinel swallowed by a microtask/async helper must still fail
+      // the export boundary conservatively (state.tripped stays set).
+      runtimeAbortCheckpoint();
       // Bug 26：宿主裸值（裸全局标识符 return parseInt 等）先经 asAbsVal
       // 收成 Abs（与调用入参同口径）——宿主函数折一等 fn Abs，裸
       // 原始值折字面量，不再弃成 unknown
@@ -2023,6 +2075,18 @@ type ExportCallPolicy = {
  */
 function exportCallFailure(e: unknown, policy?: ExportCallPolicy): TranspiledCallResult {
   drainPromiseMicros();
+  // Runtime budget / cooperative cancellation: return conservative unknown,
+  // never claim exact and never let the sentinel escape the export boundary.
+  if (isEvalRuntimeAbort(e)) {
+    latchEvalRuntimeAbort();
+    return withEvalRuntimeAbortSuppressed(() => {
+      noteEvalFallback(e, policy?.fallbackOrigin);
+      return {
+        result: joinLoopExits(evalTruncatedAbs()),
+        throws: joinThrowExits(unknown),
+      };
+    });
+  }
   // C2.1：循环体 $loopReturn → 函数返回值（与 exits join）
   if (isNudoReturn(e)) {
     return joinControlExits(e.absValue);

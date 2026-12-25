@@ -863,6 +863,17 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   `exec/runtime/async.ts` / `state/runtime-state.ts`：模块级可变栈全部改走
   `currentEvalStore()`；写屏障用 active-store dispatcher，最后一个 store 离开时
   卸载；保留 fallback store 供直接 runtime/test 调用。
+- **per-scope 运行时预算 / 协作取消**（2026-12-25）：`EvalStore.runtimeBudget` 持有每作用域
+  独立的 `steps` / `writes` / `allocations` / `maxWallMs` / 取消信号状态；`$for`/`$whileSeq`/
+  `$forOf`/`$collectionForEach` 每轮、`$callNamed`/`$call`/`$invoke` 每次调用、`noteHeapWrite`/
+  `noteCollectionWrite` 每次写、`noteHeapBorn` 每次 Abs 分配都在边界检查（默认仅一次全局
+  计数比较；无预算时零分配）。超限或取消抛 `EvalRuntimeAbortError` 哨兵（非 `NudoThrow`，
+  用户 `catch` 透传），在模块装载与导出调用边界转保守 `unknown` + `nudo:eval-aborted` 诊断；
+  作用域关闭时 detach，fallback store 由 reset 清理；新作用域按配置克隆全新计数（支持
+  `withEvalRuntimeBudget` / `withEvalCancelSignal`、`RunTranspiledOptions.runtimeBudget` /
+  `cancelSignal`、服务/CLI 环境变量）。见 `limitations.md` §1.4 的诚实边界（协作式、无堆字节
+  上限，B6/B7 的通用工作/堆预算仍未收口）。
+
 - **cell-backed 词法绑定默认开启**（`cellPrototypeEnabled`；opt-out 为
   `cellPrototype:false` 或 `NUDO_CELL_PROTOTYPE=0`）：覆盖捕获可变
   `let`/`var`/形参/解构、classic `for` 头、`for-of/in` 头、`catch` 形参、host

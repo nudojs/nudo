@@ -1,0 +1,477 @@
+/**
+ * Per-scope evaluation runtime budget / cooperative cancellation state.
+ *
+ * Leaf module (no runtime imports): the state machine, sentinel error and
+ * env/config parsing live here; scope resolution + boundary checks live in
+ * `eval-runtime-guard.ts` (which imports `eval-store.ts`). `eval-store.ts`
+ * imports this module to attach/clone/detach budget state without a cycle.
+ */
+
+/** AbortSignal-like cancellation token (AbortSignal and simple tokens work). */
+export type EvalCancelSignalLike = {
+  readonly aborted?: boolean;
+  /** Some lightweight cancel tokens use `cancelled` instead of `aborted`. */
+  readonly cancelled?: boolean;
+  readonly reason?: unknown;
+};
+
+/**
+ * Runtime budget configuration for one evaluation scope.
+ *
+ * These limits are orthogonal to the existing call-depth/call-count budgets:
+ * call budgets cap recursion/expansion; these cap total work and allow
+ * cooperative cancellation. Omitted limits are unlimited.
+ */
+export type EvalRuntimeBudget = {
+  /** Loop iterations + function/method call boundaries. */
+  maxSteps?: number;
+  /** Heap object/array/cell writes and collection (Map/Set) writes. */
+  maxWrites?: number;
+  /** Abs object allocations (abs()/obj() creation points). */
+  maxAllocations?: number;
+  /** Wall-clock budget in milliseconds measured from budget installation. */
+  maxWallMs?: number;
+  /** Cooperative cancellation token checked at every boundary. */
+  signal?: EvalCancelSignalLike | null;
+};
+
+export type EvalRuntimeAbortKind = "steps" | "writes" | "allocations" | "wall" | "cancel";
+
+export type EvalRuntimeAbortDetails = {
+  limit?: number;
+  observed?: number;
+  reason?: string;
+};
+
+/** Dedicated internal sentinel thrown at runtime boundaries. Never a NudoThrow. */
+export class EvalRuntimeAbortError extends Error {
+  readonly kind: EvalRuntimeAbortKind;
+  readonly limit?: number;
+  readonly observed?: number;
+  readonly reason?: string;
+
+  constructor(kind: EvalRuntimeAbortKind, message: string, details: EvalRuntimeAbortDetails = {}) {
+    super(message);
+    this.name = "EvalRuntimeAbortError";
+    this.kind = kind;
+    if (details.limit !== undefined) this.limit = details.limit;
+    if (details.observed !== undefined) this.observed = details.observed;
+    if (details.reason !== undefined) this.reason = details.reason;
+  }
+}
+
+export function isEvalRuntimeAbort(e: unknown): e is EvalRuntimeAbortError {
+  return e instanceof EvalRuntimeAbortError;
+}
+
+/** Record surfaced through the scoped abort collector (service diagnostics). */
+export type EvalRuntimeAbortRecord = {
+  kind: EvalRuntimeAbortKind;
+  message: string;
+  limit?: number;
+  observed?: number;
+  reason?: string;
+};
+
+export type EvalRuntimeBudgetState = {
+  maxSteps: number | null;
+  maxWrites: number | null;
+  maxAllocations: number | null;
+  maxWallMs: number | null;
+  deadlineAt: number | null;
+  signal: EvalCancelSignalLike | null;
+  steps: number;
+  writes: number;
+  allocations: number;
+  startedAt: number;
+  tripped: EvalRuntimeAbortKind | null;
+  error: EvalRuntimeAbortError | null;
+  /** Abort was handled at a module/export boundary: charge boundaries stop
+   * throwing so host/analyzer bookkeeping can finish; explicit entry
+   * checkpoints still rethrow `error` for further evaluations. */
+  latched: boolean;
+  attached: boolean;
+};
+
+export type EvalRuntimeBudgetStats = {
+  steps: number;
+  writes: number;
+  allocations: number;
+  elapsedMs: number;
+  maxSteps: number | null;
+  maxWrites: number | null;
+  maxAllocations: number | null;
+  maxWallMs: number | null;
+  tripped: EvalRuntimeAbortKind | null;
+  signalAborted: boolean;
+};
+
+/**
+ * Number of stores with an attached runtime budget. Boundary helpers read this
+ * live binding before resolving the current store: default runs (no budget and
+ * no cancel signal anywhere) take a single zero comparison.
+ */
+export let activeEvalRuntimeBudgetCount = 0;
+
+/**
+ * Boundary hooks registered by `eval-runtime-guard.ts` at load. Low-level
+ * allocation/write facades import only this leaf module, avoiding a cycle
+ * through eval-store while keeping the default path a single zero check.
+ */
+let evalRuntimeWriteHook: (() => void) | null = null;
+let evalRuntimeAllocationHook: (() => void) | null = null;
+
+export function setEvalRuntimeBoundaryHooks(hooks: {
+  write: (() => void) | null;
+  allocation: (() => void) | null;
+}): void {
+  evalRuntimeWriteHook = hooks.write;
+  evalRuntimeAllocationHook = hooks.allocation;
+}
+
+export function notifyEvalRuntimeWriteBoundary(): void {
+  if (activeEvalRuntimeBudgetCount !== 0) evalRuntimeWriteHook?.();
+}
+
+export function notifyEvalRuntimeAllocationBoundary(): void {
+  if (activeEvalRuntimeBudgetCount !== 0) evalRuntimeAllocationHook?.();
+}
+
+export function attachEvalRuntimeBudgetState(state: EvalRuntimeBudgetState): void {
+  if (state.attached) return;
+  state.attached = true;
+  activeEvalRuntimeBudgetCount++;
+}
+
+export function detachEvalRuntimeBudgetState(state: EvalRuntimeBudgetState): void {
+  if (!state.attached) return;
+  state.attached = false;
+  if (activeEvalRuntimeBudgetCount > 0) activeEvalRuntimeBudgetCount--;
+}
+
+function validateLimit(value: number | undefined, name: string): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new RangeError(
+      `EvalRuntimeBudget.${name} must be a finite non-negative number (got ${String(value)})`,
+    );
+  }
+  return Math.floor(value);
+}
+
+export function isSignalAborted(signal: EvalCancelSignalLike | null | undefined): boolean {
+  if (!signal) return false;
+  return signal.aborted === true || signal.cancelled === true;
+}
+
+function signalReasonString(signal: EvalCancelSignalLike): string | undefined {
+  const reason = signal.reason;
+  if (reason === undefined) return undefined;
+  if (reason instanceof Error) return reason.message || reason.name;
+  if (typeof reason === "string") return reason;
+  try {
+    return String(reason);
+  } catch {
+    return undefined;
+  }
+}
+
+export function combineEvalCancelSignals(
+  a: EvalCancelSignalLike,
+  b: EvalCancelSignalLike,
+): EvalCancelSignalLike {
+  if (a === b) return a;
+  return {
+    get aborted(): boolean {
+      return a.aborted === true || a.cancelled === true || b.aborted === true || b.cancelled === true;
+    },
+    get cancelled(): boolean {
+      return a.aborted === true || a.cancelled === true || b.aborted === true || b.cancelled === true;
+    },
+    get reason(): unknown {
+      if (isSignalAborted(a)) return a.reason;
+      if (isSignalAborted(b)) return b.reason;
+      return undefined;
+    },
+  };
+}
+
+function readSignal(signal: EvalCancelSignalLike | null | undefined): EvalCancelSignalLike | null {
+  if (signal === undefined || signal === null) return null;
+  if (typeof signal !== "object") {
+    throw new TypeError("EvalRuntimeBudget.signal must be an AbortSignal-like object");
+  }
+  return signal;
+}
+
+/** Create a fresh budget state (no counters) from config, or null if empty. */
+export function createEvalRuntimeBudgetState(
+  budget: EvalRuntimeBudget | null | undefined,
+): EvalRuntimeBudgetState | null {
+  if (budget === undefined || budget === null) return null;
+  const maxSteps = validateLimit(budget.maxSteps, "maxSteps");
+  const maxWrites = validateLimit(budget.maxWrites, "maxWrites");
+  const maxAllocations = validateLimit(budget.maxAllocations, "maxAllocations");
+  const maxWallMs = validateLimit(budget.maxWallMs, "maxWallMs");
+  const signal = readSignal(budget.signal);
+  if (
+    maxSteps === null &&
+    maxWrites === null &&
+    maxAllocations === null &&
+    maxWallMs === null &&
+    signal === null
+  ) {
+    return null;
+  }
+  const startedAt = Date.now();
+  return {
+    maxSteps,
+    maxWrites,
+    maxAllocations,
+    maxWallMs,
+    deadlineAt: maxWallMs === null ? null : startedAt + maxWallMs,
+    signal,
+    steps: 0,
+    writes: 0,
+    allocations: 0,
+    startedAt,
+    tripped: null,
+    error: null,
+    latched: false,
+    attached: false,
+  };
+}
+
+/**
+ * Clone the *configuration* (limits + signal) into a fresh state with zero
+ * counters. Used when a new collector scope inherits a budget configured on the
+ * outer/fallback store: budgets are fresh per scope, never shared counters.
+ */
+export function cloneEvalRuntimeBudgetConfigState(
+  source: EvalRuntimeBudgetState,
+): EvalRuntimeBudgetState | null {
+  const hasLimit =
+    source.maxSteps !== null ||
+    source.maxWrites !== null ||
+    source.maxAllocations !== null ||
+    source.maxWallMs !== null;
+  if (!hasLimit && source.signal === null) return null;
+  const startedAt = Date.now();
+  return {
+    maxSteps: source.maxSteps,
+    maxWrites: source.maxWrites,
+    maxAllocations: source.maxAllocations,
+    maxWallMs: source.maxWallMs,
+    deadlineAt: source.maxWallMs === null ? null : startedAt + source.maxWallMs,
+    signal: source.signal,
+    steps: 0,
+    writes: 0,
+    allocations: 0,
+    startedAt,
+    tripped: null,
+    error: null,
+    latched: false,
+    attached: false,
+  };
+}
+
+/**
+ * Tighten an already-installed state with an additional budget config and
+ * return a restore function (restores limits/deadline/signal; counters and the
+ * tripped flag stay on the shared state).
+ */
+export function tightenEvalRuntimeBudgetState(
+  state: EvalRuntimeBudgetState,
+  budget: EvalRuntimeBudget | null | undefined,
+): () => void {
+  if (budget === undefined || budget === null) return () => {};
+  const maxSteps = validateLimit(budget.maxSteps, "maxSteps");
+  const maxWrites = validateLimit(budget.maxWrites, "maxWrites");
+  const maxAllocations = validateLimit(budget.maxAllocations, "maxAllocations");
+  const maxWallMs = validateLimit(budget.maxWallMs, "maxWallMs");
+  const signal = readSignal(budget.signal);
+  if (
+    maxSteps === null &&
+    maxWrites === null &&
+    maxAllocations === null &&
+    maxWallMs === null &&
+    signal === null
+  ) {
+    return () => {};
+  }
+  const prev = {
+    maxSteps: state.maxSteps,
+    maxWrites: state.maxWrites,
+    maxAllocations: state.maxAllocations,
+    maxWallMs: state.maxWallMs,
+    deadlineAt: state.deadlineAt,
+    signal: state.signal,
+  };
+  if (maxSteps !== null) {
+    state.maxSteps = state.maxSteps === null ? maxSteps : Math.min(state.maxSteps, maxSteps);
+  }
+  if (maxWrites !== null) {
+    state.maxWrites = state.maxWrites === null ? maxWrites : Math.min(state.maxWrites, maxWrites);
+  }
+  if (maxAllocations !== null) {
+    state.maxAllocations =
+      state.maxAllocations === null ? maxAllocations : Math.min(state.maxAllocations, maxAllocations);
+  }
+  if (maxWallMs !== null) {
+    const deadline = Date.now() + maxWallMs;
+    state.deadlineAt = state.deadlineAt === null ? deadline : Math.min(state.deadlineAt, deadline);
+    state.maxWallMs =
+      state.maxWallMs === null ? maxWallMs : Math.min(state.maxWallMs, maxWallMs);
+  }
+  if (signal !== null) {
+    state.signal = state.signal === null ? signal : combineEvalCancelSignals(state.signal, signal);
+  }
+  return () => {
+    state.maxSteps = prev.maxSteps;
+    state.maxWrites = prev.maxWrites;
+    state.maxAllocations = prev.maxAllocations;
+    state.maxWallMs = prev.maxWallMs;
+    state.deadlineAt = prev.deadlineAt;
+    state.signal = prev.signal;
+  };
+}
+
+function abortMessage(
+  kind: EvalRuntimeAbortKind,
+  details: EvalRuntimeAbortDetails,
+): string {
+  switch (kind) {
+    case "steps":
+      return `evaluation runtime budget exceeded (steps: ${details.observed ?? "?"} > maxSteps=${details.limit ?? "?"})`;
+    case "writes":
+      return `evaluation runtime budget exceeded (writes: ${details.observed ?? "?"} > maxWrites=${details.limit ?? "?"})`;
+    case "allocations":
+      return `evaluation runtime budget exceeded (allocations: ${details.observed ?? "?"} > maxAllocations=${details.limit ?? "?"})`;
+    case "wall":
+      return `evaluation wall-clock budget exceeded (maxWallMs=${details.limit ?? "?"})`;
+    case "cancel":
+      return details.reason ? `evaluation cancelled (${details.reason})` : "evaluation cancelled";
+  }
+}
+
+/** Record + throw the dedicated sentinel (same error object on every retry). */
+export function tripEvalRuntimeBudget(
+  state: EvalRuntimeBudgetState,
+  kind: EvalRuntimeAbortKind,
+  details: EvalRuntimeAbortDetails = {},
+): never {
+  if (state.error !== null) throw state.error;
+  const error = new EvalRuntimeAbortError(kind, abortMessage(kind, details), details);
+  state.tripped = kind;
+  state.error = error;
+  throw error;
+}
+
+/** Throwing abort check: previously tripped, signal aborted, or wall deadline. */
+export function checkEvalRuntimeBudgetAbort(state: EvalRuntimeBudgetState): void {
+  if (state.error !== null) throw state.error;
+  const signal = state.signal;
+  if (signal !== null && isSignalAborted(signal)) {
+    const reason = signalReasonString(signal);
+    tripEvalRuntimeBudget(state, "cancel", reason === undefined ? {} : { reason });
+  }
+  if (state.deadlineAt !== null && Date.now() >= state.deadlineAt) {
+    tripEvalRuntimeBudget(state, "wall", {
+      ...(state.maxWallMs === null ? {} : { limit: state.maxWallMs }),
+    });
+  }
+}
+
+export function latchEvalRuntimeAbortState(state: EvalRuntimeBudgetState): void {
+  if (state.error !== null) state.latched = true;
+}
+
+export function chargeEvalRuntimeStep(state: EvalRuntimeBudgetState): void {
+  if (state.latched) return;
+  checkEvalRuntimeBudgetAbort(state);
+  const observed = ++state.steps;
+  if (state.maxSteps !== null && observed > state.maxSteps) {
+    tripEvalRuntimeBudget(state, "steps", { limit: state.maxSteps, observed });
+  }
+}
+
+export function chargeEvalRuntimeWrite(state: EvalRuntimeBudgetState): void {
+  if (state.latched) return;
+  checkEvalRuntimeBudgetAbort(state);
+  const observed = ++state.writes;
+  if (state.maxWrites !== null && observed > state.maxWrites) {
+    tripEvalRuntimeBudget(state, "writes", { limit: state.maxWrites, observed });
+  }
+}
+
+export function chargeEvalRuntimeAllocation(state: EvalRuntimeBudgetState): void {
+  if (state.latched) return;
+  checkEvalRuntimeBudgetAbort(state);
+  const observed = ++state.allocations;
+  if (state.maxAllocations !== null && observed > state.maxAllocations) {
+    tripEvalRuntimeBudget(state, "allocations", {
+      limit: state.maxAllocations,
+      observed,
+    });
+  }
+}
+
+export function evalRuntimeBudgetStatsOf(
+  state: EvalRuntimeBudgetState,
+): EvalRuntimeBudgetStats {
+  return {
+    steps: state.steps,
+    writes: state.writes,
+    allocations: state.allocations,
+    elapsedMs: Math.max(0, Date.now() - state.startedAt),
+    maxSteps: state.maxSteps,
+    maxWrites: state.maxWrites,
+    maxAllocations: state.maxAllocations,
+    maxWallMs: state.maxWallMs,
+    tripped: state.tripped,
+    signalAborted: isSignalAborted(state.signal),
+  };
+}
+
+export function evalRuntimeBudgetAborted(state: EvalRuntimeBudgetState): boolean {
+  if (state.tripped !== null) return true;
+  if (state.signal !== null && isSignalAborted(state.signal)) return true;
+  if (state.deadlineAt !== null && Date.now() >= state.deadlineAt) return true;
+  return false;
+}
+
+function parseEnvLimit(name: string): number | undefined {
+  const raw = process.env[name];
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === "") return undefined;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return Math.floor(value);
+}
+
+/** Build env-configured budget (`NUDO_EVAL_MAX_STEPS/WRITES/ALLOCATIONS/WALL_MS`). */
+export function evalRuntimeBudgetFromEnv(): EvalRuntimeBudget | null {
+  const maxSteps = parseEnvLimit("NUDO_EVAL_MAX_STEPS");
+  const maxWrites = parseEnvLimit("NUDO_EVAL_MAX_WRITES");
+  const maxAllocations = parseEnvLimit("NUDO_EVAL_MAX_ALLOCATIONS");
+  const maxWallMs = parseEnvLimit("NUDO_EVAL_MAX_WALL_MS");
+  if (
+    maxSteps === undefined &&
+    maxWrites === undefined &&
+    maxAllocations === undefined &&
+    maxWallMs === undefined
+  ) {
+    return null;
+  }
+  return {
+    ...(maxSteps !== undefined ? { maxSteps } : {}),
+    ...(maxWrites !== undefined ? { maxWrites } : {}),
+    ...(maxAllocations !== undefined ? { maxAllocations } : {}),
+    ...(maxWallMs !== undefined ? { maxWallMs } : {}),
+  };
+}
+
+export function createEvalRuntimeBudgetStateFromEnv(): EvalRuntimeBudgetState | null {
+  return createEvalRuntimeBudgetState(evalRuntimeBudgetFromEnv());
+}

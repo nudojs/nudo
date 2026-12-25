@@ -359,6 +359,22 @@ the engine cannot model), mock that dependency for analysis — `@nudo:mock` /
 
 Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
 
+### `nudo:eval-aborted` {#nudo-eval-aborted}
+
+| | |
+|--|--|
+| **Meaning** | Evaluation stopped at a runtime budget or cooperative-cancellation boundary; affected results fall back to conservative `unknown` |
+| **Layer** | warning from the analyzer; error (fail-closed) in the check gate when the file/entry could not be decided |
+| **Display** | `evaluation aborted — <file> evaluation runtime budget exceeded (...); affected results fall back to unknown` |
+
+```text
+evaluation runtime budget exceeded (steps: 4 > maxSteps=3)
+```
+
+Runtime budgets (`EvalRuntimeBudget` / `runTranspiled` options / `NUDO_EVAL_MAX_STEPS`, `NUDO_EVAL_MAX_WRITES`, `NUDO_EVAL_MAX_ALLOCATIONS`, `NUDO_EVAL_MAX_WALL_MS`) and cooperative cancellation (`AbortSignal` / `withEvalCancelSignal`) stop evaluation at generated/runtime boundaries instead of running unbounded. The analyzer reports this warning so the unknown result is explained; the check gate treats an incomplete evaluation as fail-closed instead of a silent pass.
+
+**Fix:** raise the runtime budget, simplify the analyzed code/loop, or rerun without cancelling. Budget/cancel state is fresh per evaluation scope (one store's budget does not leak into another).
+
 ### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
 
 | | |

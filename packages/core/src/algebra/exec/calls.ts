@@ -15,6 +15,8 @@ import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
 import { $copy } from "./runtime/containers/obj.ts";
 import { $snap, materializeSnapshotValue } from "./runtime/heap-transaction.ts";
 import { currentEvalStore, type EvalStore } from "../state/eval-store.ts";
+import { activeEvalRuntimeBudgetCount } from "../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../state/eval-runtime-guard.ts";
 import { addHeapWriteObserver, type HeapWriteTarget } from "../state/heap-barrier.ts";
 // 环参与方直接 import hooks 叶子（不经 state.ts 再导出）：本模块加载期
 // 顶层注册时，state.ts 在环上可能尚未执行到其 re-export 行（与 invoke.ts
@@ -1400,6 +1402,7 @@ export function $callNamed(
   loc?: [number, number],
   argLocs?: Array<[number, number] | null | undefined>,
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // #123 fix B：同文件 callee 的契约面——按名 resolver（checkSource 安装，
   // 对被分析文件自身的同名契约）优先（每次分析现解析，不滞留），对象注册
   // 兜底；命中后回写对象注册，同对象别名调用点（`const g = f`）后续直接命中。

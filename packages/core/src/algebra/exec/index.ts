@@ -89,3 +89,18 @@ export {
 } from "./unsupported.ts";
 
 // may-throw collectors live in @nudojs/core/internal (host plumbing, not $op runtime)
+
+// Runtime budget / cooperative cancellation API (re-exported for ./exec hosts)
+export {
+  EvalRuntimeAbortError,
+  getEvalRuntimeBudgetStats,
+  isEvalRuntimeAbort,
+  withEvalCancelSignal,
+  withEvalRuntimeBudget,
+  type EvalCancelSignalLike,
+  type EvalRuntimeAbortDetails,
+  type EvalRuntimeAbortKind,
+  type EvalRuntimeAbortRecord,
+  type EvalRuntimeBudget,
+  type EvalRuntimeBudgetStats,
+} from "../state/eval-runtime-guard.ts";

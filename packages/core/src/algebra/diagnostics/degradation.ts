@@ -37,6 +37,7 @@ const GENERIC_DEGRADED_CODES: readonly DiagCode[] = [
   DIAG.unknownInference,
   DIAG.moduleThrow,
   DIAG.moduleEvalAborted,
+  DIAG.evalAborted,
   DIAG.annotationUnresolved,
   DIAG.typeExpansionTruncated,
   DIAG.recursionTruncated,

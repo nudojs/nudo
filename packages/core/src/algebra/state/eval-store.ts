@@ -17,6 +17,13 @@
 import type { Abs } from "../abs.ts";
 import type { HeapSideState } from "./heap-side-tables.ts";
 import { createScopedStateSlot } from "../collector-scope.ts";
+import {
+  attachEvalRuntimeBudgetState,
+  cloneEvalRuntimeBudgetConfigState,
+  createEvalRuntimeBudgetStateFromEnv,
+  detachEvalRuntimeBudgetState,
+  type EvalRuntimeBudgetState,
+} from "./eval-runtime-budget.ts";
 
 export type TargetSnapshot = {
   /** Snapshot Abs view (cloned immediate containers, shared child Abs refs). */
@@ -90,6 +97,8 @@ export type EvalStore = {
   genEffectStack: unknown[];
   /** True while executing an abstract fork arm (abstract loop signal flag). */
   loopSignalFromAbstractArm: boolean;
+  /** Per-scope runtime budget / cooperative cancellation state (owned by eval-runtime). */
+  runtimeBudget: EvalRuntimeBudgetState | null;
 };
 
 export function createEvalStore(): EvalStore {
@@ -112,6 +121,7 @@ export function createEvalStore(): EvalStore {
     genSuspendStack: [],
     genEffectStack: [],
     loopSignalFromAbstractArm: false,
+    runtimeBudget: null,
   };
 }
 
@@ -135,6 +145,10 @@ export function resetEvalStore(store: EvalStore): void {
   store.genSuspendStack.length = 0;
   store.genEffectStack.length = 0;
   store.loopSignalFromAbstractArm = false;
+  if (store.runtimeBudget !== null) {
+    detachEvalRuntimeBudgetState(store.runtimeBudget);
+    store.runtimeBudget = null;
+  }
 }
 
 /** Module-level fallback store used outside any collector scope (tests/direct helpers). */
@@ -153,8 +167,25 @@ const storeSlot = createScopedStateSlot<EvalStore>({
   // Fallback cell holds the shared test/direct-helper store; scoped runs get a
   // fresh store and never publish it back into the fallback.
   init: () => fallbackEvalStore,
-  initScope: () => createEvalStore(),
+  initScope: (fallback) => {
+    const store = createEvalStore();
+    // Budget/cancel: inherit config from an outer/fallback store when present
+    // (fresh counters per scope), otherwise pick up host env-configured limits.
+    const budget =
+      fallback.runtimeBudget !== null
+        ? cloneEvalRuntimeBudgetConfigState(fallback.runtimeBudget)
+        : createEvalRuntimeBudgetStateFromEnv();
+    if (budget !== null) {
+      attachEvalRuntimeBudgetState(budget);
+      store.runtimeBudget = budget;
+    }
+    return store;
+  },
   publish: (scopeStore) => {
+    if (scopeStore.runtimeBudget !== null) {
+      detachEvalRuntimeBudgetState(scopeStore.runtimeBudget);
+      scopeStore.runtimeBudget = null;
+    }
     onScopeClosed?.(scopeStore);
   },
 });

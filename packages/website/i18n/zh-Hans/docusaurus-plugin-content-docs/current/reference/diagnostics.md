@@ -349,6 +349,22 @@ export function add(a, b) { … }   // 签名报成 unknown —— 没被分析
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
 
+### `nudo:eval-aborted` {#nudo-eval-aborted}
+
+| | |
+|--|--|
+| **含义** | 求值停在运行时预算或协作取消边界；受影响结果保守回落 `unknown` |
+| **层** | 分析器面 warning；check 门禁 fail-closed（文件/入口未能判定时 error） |
+| **展示** | `evaluation aborted — <file> evaluation runtime budget exceeded (...); affected results fall back to unknown` |
+
+```text
+evaluation runtime budget exceeded (steps: 4 > maxSteps=3)
+```
+
+运行时预算（`EvalRuntimeBudget` / `runTranspiled` 选项 / `NUDO_EVAL_MAX_STEPS`、`NUDO_EVAL_MAX_WRITES`、`NUDO_EVAL_MAX_ALLOCATIONS`、`NUDO_EVAL_MAX_WALL_MS`）与协作取消（`AbortSignal` / `withEvalCancelSignal`）在生成/运行时边界中止求值，而不是无界运行。分析器报本条 warning 解释 unknown 的成因；check 门禁把未完成的求值按 fail-closed 处理，而不是静默通过。
+
+**修复：** 抬高运行时预算、简化被分析代码/循环，或去掉取消信号后重跑。预算/取消状态按求值作用域独立（一个 store 的预算不会泄漏到另一个）。
+
 ### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
 
 | | |

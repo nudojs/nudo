@@ -249,7 +249,7 @@ export function assembleModuleGraph(args: {
         ],
       });
     }
-    if (aborted) {
+    if (aborted && !aborted.abort) {
       diagnostics.push({
         // 无源位置：service 的占位约定（与 internalEvalFailureDiagnostic 同款）——
         // 装载期抛出没有可指的源码位置。

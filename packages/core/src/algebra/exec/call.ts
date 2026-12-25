@@ -51,6 +51,8 @@ import {
   isDomainSummaryResult,
 } from "../call-budget.ts";
 import { refreshLiveImports } from "./live-imports.ts";
+import { activeEvalRuntimeBudgetCount } from "../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../state/eval-runtime-guard.ts";
 import { proxyPartsOf, proxyTrapOf } from "../state/match-iter.ts";
 import { classNameOfValue } from "../class-mark.ts";
 import { clearAllPureMemos, createPureMemo } from "./pure-memo.ts";
@@ -90,6 +92,7 @@ export function joinThrowsSince(mark: number): Abs {
 }
 
 export function $call(fn: Abs, args: Abs[], thisVal?: Abs): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // Bug 79：普通函数调用面——调用期间 new.target 读 undefined（构造帧清空）
   // Bug ②：调用出口刷新 ESM live import 绑定——依赖模块状态的变异只能经
   // 函数调用发生（顶层求值先于 import 绑定），返回即重读依赖当前导出值。

@@ -1,0 +1,304 @@
+/**
+ * Per-EvalStore runtime budget + cooperative cancellation:
+ * - deterministic step/write/allocation/wall limits trip at runtime boundaries;
+ * - cancellation-before / cancellation-during abort analysis conservatively;
+ * - budget/cancel state is per collector scope (and fallback reset clears it);
+ * - default unbudgeted runs are unaffected.
+ */
+import { describe, it, expect, beforeEach } from "vitest";
+import { anyAbs, litValue, numLit, type Abs } from "../abs.ts";
+import { absFunction } from "../abs-fn.ts";
+import { objOf } from "../objects.ts";
+import { runWithCollectorScope, runWithCollectorScopeSync } from "../collector-scope.ts";
+import { runTranspiled, tryRunTranspiled, callTranspiledExportFull, type EvalFallback } from "../exec/run.ts";
+import {
+  EvalRuntimeAbortError,
+  getEvalRuntimeBudgetStats,
+  installEvalRuntimeBudget,
+  isEvalRuntimeAbort,
+  resetEvalRuntimeBudgetForTest,
+  withEvalCancelSignal,
+  withEvalRuntimeBudget,
+} from "../state/eval-runtime-guard.ts";
+import {
+  currentEvalStore,
+  fallbackEvalStore,
+  resetEvalStore,
+} from "../state/eval-store.ts";
+import { resetHeapTransactionForTest } from "../exec/runtime/heap-transaction.ts";
+import { getEvalFallbackCollector, setEvalFallbackCollector } from "../exec/fallback-stats.ts";
+import { checkSource } from "../check/check.ts";
+import { resetEngineCaches } from "./eval-helpers.ts";
+
+const LOOP_SRC = `export function f(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += i;
+  return s;
+}`;
+
+const LOOP_WRITES_SRC = `export function f(n, o) {
+  for (let i = 0; i < n; i++) o[i] = i;
+  return o;
+}`;
+
+const FORK_SRC = `export function f(o, c) {
+  if (c) o.a = 1; else o.b = 2;
+  return o;
+}`;
+
+const OBJ_LOOP_SRC = `export function f(n) {
+  const out = [];
+  for (let i = 0; i < n; i++) out.push({ i });
+  return out;
+}`;
+
+function collectFallbacks<T>(body: () => T): { out: T; fallbacks: EvalFallback[] } {
+  const fallbacks: EvalFallback[] = [];
+  const prev = getEvalFallbackCollector();
+  setEvalFallbackCollector((f) => fallbacks.push(f));
+  try {
+    return { out: body(), fallbacks };
+  } finally {
+    setEvalFallbackCollector(prev);
+  }
+}
+
+beforeEach(() => {
+  resetEngineCaches();
+  resetHeapTransactionForTest();
+  resetEvalRuntimeBudgetForTest();
+});
+
+describe("runtime budget boundaries", () => {
+  it("aborts mid-loop on maxSteps and returns conservative unknown", () => {
+    const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalRuntimeBudget({ maxSteps: 3 }, () => {
+        const { out, fallbacks } = collectFallbacks(() =>
+          callTranspiledExportFull(exports, "f", [numLit(10)]),
+        );
+        result = out;
+        const stats = getEvalRuntimeBudgetStats();
+        expect(stats?.tripped).toBe("steps");
+        expect(stats?.steps).toBeGreaterThan(3);
+        expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+    // Default run remains exact after the aborted budgeted attempt.
+    const normal = callTranspiledExportFull(exports, "f", [numLit(10)]);
+    expect(litValue(normal.result)).toEqual({ ok: true, value: 45 });
+  });
+
+  it("aborts on maxWrites during heap/collection writes", () => {
+    const exports = runTranspiled(LOOP_WRITES_SRC, { mode: "analyze" });
+    const obj = objOf({});
+    const { out, fallbacks } = collectFallbacks(() =>
+      runWithCollectorScopeSync(() =>
+        withEvalRuntimeBudget({ maxWrites: 2 }, () => {
+          const r = callTranspiledExportFull(exports, "f", [numLit(10), obj]);
+          expect(getEvalRuntimeBudgetStats()?.tripped).toBe("writes");
+          return r;
+        }),
+      ),
+    );
+    expect(out.result.shape.k).toBe("unknown");
+    expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+  });
+
+  it("aborts inside a fork heap transaction and cleans up arm/fork stacks", () => {
+    const exports = runTranspiled(FORK_SRC, { mode: "analyze" });
+    const obj = objOf({});
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalRuntimeBudget({ maxWrites: 1 }, () => {
+        const { out, fallbacks } = collectFallbacks(() =>
+          callTranspiledExportFull(exports, "f", [obj, anyAbs]),
+        );
+        result = out;
+        expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+        const store = currentEvalStore();
+        expect(store.armStack.length).toBe(0);
+        expect(store.forkStack.length).toBe(0);
+        expect(getEvalRuntimeBudgetStats()?.tripped).toBe("writes");
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+    // The object/transaction state did not leak into a later default run.
+    const normal = callTranspiledExportFull(exports, "f", [objOf({}), anyAbs]);
+    expect(normal.result.shape.k).not.toBe("never");
+  });
+
+  it("aborts on maxAllocations during object allocation", () => {
+    const exports = runTranspiled(OBJ_LOOP_SRC, { mode: "analyze" });
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalRuntimeBudget({ maxAllocations: 5 }, () => {
+        result = callTranspiledExportFull(exports, "f", [numLit(20)]);
+        expect(getEvalRuntimeBudgetStats()?.tripped).toBe("allocations");
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+  });
+
+  it("honors runtimeBudget/cancelSignal options on export and module APIs", () => {
+    const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
+    const { out, fallbacks } = collectFallbacks(() =>
+      callTranspiledExportFull(exports, "f", [numLit(10)], {
+        runtimeBudget: { maxSteps: 2 },
+      }),
+    );
+    expect(out.result.shape.k).toBe("unknown");
+    expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+
+    const controller = new AbortController();
+    controller.abort("via-option");
+    const { out: mod, fallbacks: modFallbacks } = collectFallbacks(() =>
+      tryRunTranspiled(
+        `let s = 0; for (let i = 0; i < 3; i++) s += i; export const x = s;`,
+        { mode: "exec", cancelSignal: controller.signal },
+      ),
+    );
+    expect(mod).toBeUndefined();
+    expect(modFallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+  });
+
+  it("aborts deterministically on wall budget (maxWallMs: 0)", () => {
+    const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalRuntimeBudget({ maxWallMs: 0 }, () => {
+        result = callTranspiledExportFull(exports, "f", [numLit(10)]);
+        expect(getEvalRuntimeBudgetStats()?.tripped).toBe("wall");
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+  });
+});
+
+describe("cooperative cancellation", () => {
+  it("cancellation before analysis aborts conservatively with an explicit fallback", () => {
+    const controller = new AbortController();
+    controller.abort("stop-before-analysis");
+    const source = `let s = 0; for (let i = 0; i < 5; i++) s += i; export const out = s;`;
+    const { out, fallbacks } = collectFallbacks(() =>
+      withEvalCancelSignal(controller.signal, () =>
+        tryRunTranspiled(source, { mode: "exec" }),
+      ),
+    );
+    expect(out).toBeUndefined();
+    expect(fallbacks.some((f) => f.reason === "eval-aborted" && /cancelled/.test(f.message))).toBe(true);
+  });
+
+  it("cancellation during analysis (from an injected host call) stops the loop", () => {
+    const controller = new AbortController();
+    const tick = absFunction(
+      [],
+      {
+        apply: () => {
+          controller.abort("stop-mid-loop");
+          return numLit(1);
+        },
+      },
+      { name: "tick" },
+    );
+    const src = `export function f(n) {
+      let s = 0;
+      for (let i = 0; i < n; i++) s += tick();
+      return s;
+    }`;
+    const exports = runTranspiled(src, { mode: "analyze", envGlobals: { tick } });
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalCancelSignal(controller.signal, () => {
+        const { out, fallbacks } = collectFallbacks(() =>
+          callTranspiledExportFull(exports, "f", [numLit(10)]),
+        );
+        result = out;
+        expect(fallbacks.some((f) => f.reason === "eval-aborted" && /cancelled/.test(f.message))).toBe(true);
+        expect(getEvalRuntimeBudgetStats()?.tripped).toBe("cancel");
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+  });
+
+  it("runTranspiled exposes the dedicated sentinel (not NudoThrow) to direct callers", () => {
+    const controller = new AbortController();
+    controller.abort();
+    let caught: unknown;
+    try {
+      withEvalCancelSignal(controller.signal, () =>
+        runTranspiled(`export const x = 1;`, { mode: "analyze" }),
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(isEvalRuntimeAbort(caught)).toBe(true);
+    expect(caught).toBeInstanceOf(EvalRuntimeAbortError);
+    expect((caught as EvalRuntimeAbortError).kind).toBe("cancel");
+  });
+});
+
+describe("core analysis boundary (checkSource)", () => {
+  it("aborts conservatively without throwing when checkSource runs under a budget", () => {
+    let report: ReturnType<typeof checkSource> | undefined;
+    expect(() => {
+      report = withEvalRuntimeBudget({ maxSteps: 2 }, () =>
+        checkSource("/t/runtime-budget-check.js", LOOP_SRC),
+      );
+    }).not.toThrow();
+    expect(report).toBeDefined();
+    // No exact return claim survives the aborted evaluation.
+    expect(report!.signatures.length).toBeGreaterThan(0);
+  });
+});
+
+describe("scope isolation and fallback reset", () => {
+  it("one store's budget does not leak to another scope or to default runs", async () => {
+    const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
+    const budgetedScope = runWithCollectorScope(async () => {
+      const restore = installEvalRuntimeBudget({ maxSteps: 2 });
+      try {
+        await Promise.resolve();
+        return callTranspiledExportFull(exports, "f", [numLit(10)]);
+      } finally {
+        restore();
+      }
+    });
+    const defaultScope = runWithCollectorScope(async () => {
+      await Promise.resolve();
+      return callTranspiledExportFull(exports, "f", [numLit(10)]);
+    });
+    const [a, b] = await Promise.all([budgetedScope, defaultScope]);
+    expect(a.result.shape.k).toBe("unknown");
+    expect(litValue(b.result)).toEqual({ ok: true, value: 45 });
+    expect(fallbackEvalStore.runtimeBudget).toBeNull();
+    expect(currentEvalStore()).toBe(fallbackEvalStore);
+  });
+
+  it("fallback store budget resets in place and restores remaining behavior", () => {
+    expect(currentEvalStore()).toBe(fallbackEvalStore);
+    const restore = installEvalRuntimeBudget({ maxSteps: 1 });
+    expect(fallbackEvalStore.runtimeBudget).not.toBeNull();
+    expect(getEvalRuntimeBudgetStats()?.maxSteps).toBe(1);
+    resetEvalStore(fallbackEvalStore);
+    expect(fallbackEvalStore.runtimeBudget).toBeNull();
+    expect(getEvalRuntimeBudgetStats()).toBeNull();
+    restore();
+    // Plain loop runtime call is unaffected after reset.
+    expect(() => {
+      const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
+      const r = callTranspiledExportFull(exports, "f", [numLit(4)]);
+      expect(litValue(r.result)).toEqual({ ok: true, value: 6 });
+    }).not.toThrow();
+  });
+
+  it("default runs carry no budget state", () => {
+    expect(getEvalRuntimeBudgetStats()).toBeNull();
+    const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
+    const r = callTranspiledExportFull(exports, "f", [numLit(10)]);
+    expect(litValue(r.result)).toEqual({ ok: true, value: 45 });
+    expect(getEvalRuntimeBudgetStats()).toBeNull();
+  });
+});

@@ -6,6 +6,8 @@
 
 import type { Abs } from "./abs.ts";
 import { currentEvalStore } from "./state/eval-store.ts";
+import { activeEvalRuntimeBudgetCount } from "./state/eval-runtime-budget.ts";
+import { runtimeWriteBoundary } from "./state/eval-runtime-guard.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
 import { objOf, joinAbs, joinValuesFold } from "./objects.ts";
 import { undefAbs } from "./hof.ts";
@@ -469,6 +471,7 @@ export function beginCollectionFork(): void {
 }
 
 export function noteCollectionWrite(id: object): void {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeWriteBoundary();
   const stack = currentForkTouchedStack();
   const i = stack.length - 1;
   if (i < 0) return;

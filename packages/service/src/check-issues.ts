@@ -491,7 +491,10 @@ export function foldEvalGateFailures(
   const issues: CheckIssue[] = [];
   const lines: string[] = [];
   const engineFailures = failures.filter((f) => f.reason === "internal");
-  const loadThrows = failures.filter((f) => f.reason !== "internal");
+  const abortedFailures = failures.filter((f) => f.reason === "eval-aborted");
+  const loadThrows = failures.filter(
+    (f) => f.reason !== "internal" && f.reason !== "eval-aborted",
+  );
   if (engineFailures.length > 0) {
     const detail = [...new Set(engineFailures.map((f) => f.message))].join("; ");
     issues.push({
@@ -503,6 +506,19 @@ export function foldEvalGateFailures(
     });
     lines.push(
       `error: analysis failed for ${filePath}: module evaluation failed (engine internal fallback ×${engineFailures.length}) — ${detail}`,
+    );
+  }
+  if (abortedFailures.length > 0) {
+    const detail = [...new Set(abortedFailures.map((f) => f.message))].join("; ");
+    issues.push({
+      severity: "error",
+      code: DIAG.evalAborted,
+      message: `${filePath} — evaluation aborted (runtime budget or cancellation): ${detail}; the gate could not decide this file`,
+      suggestion:
+        "the analysis stopped at a runtime budget/cancellation boundary — raise the runtime budget (NUDO_EVAL_MAX_STEPS / NUDO_EVAL_MAX_WRITES / NUDO_EVAL_MAX_ALLOCATIONS / NUDO_EVAL_MAX_WALL_MS or the programmatic EvalRuntimeBudget) or rerun without cancelling",
+    });
+    lines.push(
+      `error: analysis failed for ${filePath}: evaluation aborted ×${abortedFailures.length} — ${detail}`,
     );
   }
   if (loadThrows.length > 0) {

@@ -28,6 +28,8 @@ import { MAX_CONCRETE_LOOP_ITERS } from "../runtime/loop-budget.ts";
 import { $get } from "../runtime/containers/guarded-entry.ts";
 import { namespaceNameOf } from "../runtime/containers/member.ts";
 import { callAtFunctionBoundary } from "../../state/runtime-state.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { symbolSlotKeyOf } from "../runtime/containers/symbol-slot.ts";
 import { accessorReadDomain } from "../../accessors.ts";
 import { withNewTargetReset, undef, asAbsVal, hostFnSigOf } from "../../state/runtime-state.ts";
@@ -152,6 +154,7 @@ export function $invoke(
    */
   keyOpts?: { symbolKey?: boolean },
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // Bug 152：实参 thunk（`() => [args]`）——调用点成员**先于实参**求值
   // （原生 CallExpression：引用取值（getter 触发）→ 实参 → 调用）。
   // 发射面（transpile/expr/call.ts）把实参包成 thunk 传入：此处**先读

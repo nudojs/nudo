@@ -7,6 +7,11 @@
  * can tell arm-private values (born after frame start) from baseline values
  * that need rollback/merge.
  */
+import {
+  activeEvalRuntimeBudgetCount,
+  notifyEvalRuntimeAllocationBoundary,
+} from "./eval-runtime-budget.ts";
+
 let allocationSeq = 0;
 let trackingDepth = 0;
 /**
@@ -54,6 +59,7 @@ function isHeapShared(obj: object): boolean {
 }
 
 export function noteHeapBorn(obj: object): void {
+  if (activeEvalRuntimeBudgetCount !== 0) notifyEvalRuntimeAllocationBoundary();
   if (trackingDepth === 0) return;
   // Leaf shapes are immutable and cannot be mutated in an arm; most Abs nodes
   // constructed in fork arms are primitives/never/unknown (semver profile:
