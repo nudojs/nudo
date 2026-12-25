@@ -37,6 +37,7 @@ import { createScopedSlot, registerCollectorScopeParticipant } from "../collecto
 import { $lit } from "./lit-abs.ts";
 import { noteHeapWrite } from "./heap-barrier.ts";
 import { noteHeapBorn } from "./heap-birth.ts";
+import { currentEvalStore } from "./eval-store.ts";
 
 export { NudoThrow, isNudoThrow };
 export { $lit, litAbsFromJs, undef } from "./lit-abs.ts";
@@ -455,16 +456,15 @@ export function isOobUndef(a: Abs | undefined): boolean {
   );
 }
 
-let loopSignalFromAbstractArm = false;
-
 /** 抽象 fork 臂执行期间置位（$fork 双臂路径 / $switch 抽象 disc 臂） */
 export function withAbstractForkArm<T>(fn: () => T): T {
-  const prev = loopSignalFromAbstractArm;
-  loopSignalFromAbstractArm = true;
+  const store = currentEvalStore();
+  const prev = store.loopSignalFromAbstractArm;
+  store.loopSignalFromAbstractArm = true;
   try {
     return fn();
   } finally {
-    loopSignalFromAbstractArm = prev;
+    store.loopSignalFromAbstractArm = prev;
   }
 }
 
@@ -475,7 +475,7 @@ export class NudoLoopSignal {
   constructor(kind: "break" | "continue", label?: string) {
     this.kind = kind;
     this.label = label;
-    this.abstract = loopSignalFromAbstractArm;
+    this.abstract = currentEvalStore().loopSignalFromAbstractArm;
   }
 }
 /** 保持原 `extends Error` 的公开类型面。 */

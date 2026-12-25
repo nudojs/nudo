@@ -50,7 +50,11 @@ import { joinAbs } from "../objects.ts";
 import { getSourceRecord, invalidateSourceFacts } from "../key/source-record.ts";
 import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from "../abs-modules.ts";
 import { formatAbs } from "../format/format.ts";
-import { transpileModule, transpileExpression } from "./transpile.ts";
+import {
+  cellPrototypeEnabled,
+  transpileModule,
+  transpileExpression,
+} from "./transpile.ts";
 import { compileWithExternalSourceCompiler } from "./source-compiler.ts";
 import type { TranspileOptions, UnsupportedSyntaxRecord } from "./transpile/types.ts";
 export type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
@@ -151,7 +155,7 @@ export type RunTranspiledOptions = {
   /** 节点级 Abs 记录插桩（hover 重放用——透传 transpile 的
    * recordPositions：Identifier 值读 / 静态成员读包 $nodoPos） */
   recordPositions?: boolean;
-  /** 实验性 Phase 4 词法绑定 cell 化原型（透传 TranspileOptions.cellPrototype）。 */
+  /** Phase 4 cell-backed 词法绑定降级（默认开启；显式 false 或 NUDO_CELL_PROTOTYPE=0 opt-out）。 */
   cellPrototype?: boolean;
   /** 宽松全局（调用点发现 exec 采集：未声明全局调用保守 unknown 不中断） */
   lenientGlobals?: boolean;
@@ -363,7 +367,10 @@ function mergeValueTables(
 export function runTranspiledOptionsMemoKey(
   opts: RunTranspiledOptions | undefined,
 ): string {
-  if (!opts) return "-";
+  // 有效 cell 模式必须进键：默认开 + `NUDO_CELL_PROTOTYPE=0` opt-out 或
+  // 显式 `cellPrototype:false` 产出不同代码，不能复用同一 memo 条目。
+  const cellMode = cellPrototypeEnabled(opts ?? {}) ? "cell1" : "cell0";
+  if (!opts) return `${cellMode}|-`;
   const seen = new WeakSet<object>();
   const fmt = (v: unknown): string => {
     if (v === null || v === undefined) return String(v);
@@ -414,7 +421,7 @@ export function runTranspiledOptionsMemoKey(
     }
     return `${out}}`;
   };
-  return fmt(opts);
+  return `${cellMode}|${fmt(opts)}`;
 }
 
 /** 运行时 import 行正则：单一真值源在 `transpile/runtime-import.ts`。
@@ -856,7 +863,6 @@ function transpileModuleCached(
     (opts.asOverrides !== undefined && opts.asOverrides.length > 0) ||
     (opts.opaqueOverrides !== undefined && opts.opaqueOverrides.length > 0) ||
     opts.skips !== undefined ||
-    opts.cellPrototype !== undefined ||
     opts.anchorDeclNodes !== undefined ||
     opts.unsupportedRecords !== undefined
   ) {
@@ -865,6 +871,10 @@ function transpileModuleCached(
   const key = [
     String(source.length),
     source,
+    // cell 化默认开启且可被 `NUDO_CELL_PROTOTYPE=0` 或显式 false 关闭：键里
+    // 必须放**有效模式**（不能只放原始 option），否则默认开与 env opt-out
+    // 会复用彼此的转译缓存，产出错模式代码。
+    cellPrototypeEnabled(opts) ? "cell1" : "cell0",
     opts.target ?? "",
     opts.runtimeImport === null ? "\u0000null" : (opts.runtimeImport ?? ""),
     opts.mode ?? "",
@@ -1435,8 +1445,20 @@ function runTranspiledInner(
     );
   }
   if (staticExportSlots.length > 0) {
+    // Phase 4 cell 原型（host target）：被 cell 化的静态声明导出绑定在产物
+    // 里不再有同名局部变量，静态描述符 getter 必须经 `$cellGet(cell)` 读当前
+    // 值；算子名用 opOf 做卫生避让（描述符在转译产物卫生收尾之后拼接，不会
+    // 被改名表重写）。finalizeModule 的静态槽优先级保持不变。
+    const cellGetOp = opOf("$cellGet");
     descriptorParts.push(
-      `static:[${staticExportSlots.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `static:[${staticExportSlots
+        .map((n) => {
+          const cell = meta.cellExports?.get(n);
+          return cell !== undefined
+            ? `[${JSON.stringify(n)},()=>${cellGetOp}(${cell})]`
+            : `[${JSON.stringify(n)},()=>${n}]`;
+        })
+        .join(",")}]`,
     );
   }
   const ret = cjsMerge === "{}"
@@ -1693,17 +1715,23 @@ export function callTranspiledExportFull(
   // 本次调用期间发生的模块级变异要由**调用方**出口的 refresh 重读进绑定。
   noteModuleEntry();
   try {
-    return runWithInjectedModuleIsolation(() => {
-      let result = callTranspiledExportFullBody(exports, name, args, opts);
-      // Result may alias the injected module graph that will be restored at
-      // session end: copy it while the post-analysis (possibly joined) state
-      // is visible so return values keep this call's state without mutating
-      // the shared baseline.
-      if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
-        result = { ...result, result: $copy(result.result) };
-      }
-      return result;
-    });
+    // collector 作用域（幂等）：同 runTranspiled——最外层宿主入口开新
+    // EvalStore，嵌套（同一次分析内的逐导出调用 / 导出桥）复用外层。
+    // 作用域必须先于注入隔离：observeInjectedWrite 在写入时解析当前 store
+    // 的 injectedSnapshots，隔离状态不能落到外层/fallback store。
+    return runWithCollectorScopeSync(() =>
+      runWithInjectedModuleIsolation(() => {
+        let result = callTranspiledExportFullBody(exports, name, args, opts);
+        // Result may alias the injected module graph that will be restored at
+        // session end: copy it while the post-analysis (possibly joined) state
+        // is visible so return values keep this call's state without mutating
+        // the shared baseline.
+        if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
+          result = { ...result, result: $copy(result.result) };
+        }
+        return result;
+      }),
+    );
   } finally {
     noteModuleEntry();
   }

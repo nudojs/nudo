@@ -36,6 +36,18 @@ import {
   restoreHeapSide,
   type HeapSideState,
 } from "../../state/heap-side-tables.ts";
+import {
+  currentEvalStore,
+  fallbackEvalStore,
+  resetEvalStore,
+  setEvalStoreScopeClosedHandler,
+  type ArmFrame,
+  type EvalStore,
+  type ForkFrame,
+  type PendingGroup,
+  type PendingRecord,
+  type TargetSnapshot,
+} from "../../state/eval-store.ts";
 
 // Side-table codecs register at module load (registration lives in owners).
 import "../../accessors.ts";
@@ -55,35 +67,6 @@ import "../super-access.ts";
 
 export { noteHeapWrite };
 
-type TargetSnapshot = {
-  /** Snapshot Abs view (cloned immediate containers, shared child Abs refs). */
-  view: Abs;
-  /** Side-table captures aligned with registered codecs. */
-  side: HeapSideState[];
-};
-
-type ArmEntry = {
-  baseline: TargetSnapshot;
-  after?: TargetSnapshot;
-};
-
-type ArmFrame = {
-  fork: ForkFrame;
-  /** Lazy: most fork arms write no shared heap targets (no Map allocation). */
-  touched: Map<Abs, ArmEntry> | null;
-  sharedWrites: boolean;
-  /** Arm-end path-copy views shared by all bindings in this arm. */
-  snapViews?: WeakMap<object, Abs | null>;
-};
-
-type ForkFrame = {
-  startSeq: number;
-  arms: ArmFrame[];
-};
-
-const forkStack: ForkFrame[] = [];
-const armStack: ArmFrame[] = [];
-
 // ---------------------------------------------------------------------------
 // Lazy COW snapshots (loop pack / generator capture / other snapshot sites)
 //
@@ -95,34 +78,9 @@ const armStack: ArmFrame[] = [];
 // graph is never mutated stay lazy (O(immediate slots) at creation, no deep
 // copy), and unrelated writes do not materialize them (reachability check).
 // ---------------------------------------------------------------------------
-type PendingRecord = {
-  sourceRef: WeakRef<Abs>;
-  snapRef: WeakRef<Abs>;
-  /** Cached reachable mutable-object set (WeakSet: never retains the graph). */
-  reach?: WeakSet<object>;
-};
-
-type PendingGroup = {
-  memoRef: WeakRef<object>;
-  records: PendingRecord[];
-  birthSeq: number;
-  /** 已完成隔离的 source -> snapshot 节点映射（跨多次写保持别名/环身份） */
-  isoMemo: WeakMap<object, Abs>;
-  /** 只属于本快照组的节点：可安全原地改写子指针（路径复制不碰活图） */
-  privateNodes: WeakSet<object>;
-  /** 大图组：不再在 fork 边界全量 flush，改由写屏障增量路径复制 */
-  keepPending?: boolean;
-};
-
 /** 小图快照仍在首次可达写/边界全量物化并移除组（避免长期待处理组拖慢
  * 普通求值）；超过该节点数的图走增量路径复制，避免整图深拷贝 OOM。 */
 const SNAPSHOT_FULL_MATERIALIZE_MAX_NODES = 32;
-
-let pendingGroups: PendingGroup[] = [];
-let groupByMemo: WeakMap<object, PendingGroup> = new WeakMap();
-let pendingBySnap: WeakMap<object, PendingGroup> = new WeakMap();
-let materializingSnapshots = false;
-let writesSinceSnapshotPrune = 0;
 
 function isLeafShape(k: Shape["k"]): boolean {
   return k === "prim" || k === "never" || k === "any" || k === "unknown";
@@ -430,22 +388,22 @@ function reachableNodeCount(group: PendingGroup): number {
 
 /** 在 fork 边界/周期清理**小图** pending snapshot（全量物化后移除组）；
  * 大图组保持 pending，由写屏障增量路径复制。 */
-function materializeSmallPendingSnapshots(): void {
-  if (pendingGroups.length === 0) return;
+function materializeSmallPendingSnapshots(store: EvalStore): void {
+  if (store.pendingGroups.length === 0) return;
   const small: PendingGroup[] = [];
-  for (const g of pendingGroups) {
+  for (const g of store.pendingGroups) {
     if (g.keepPending) continue;
     if (reachableNodeCount(g) <= SNAPSHOT_FULL_MATERIALIZE_MAX_NODES) small.push(g);
     else g.keepPending = true;
   }
-  if (small.length > 0) materializeGroups(small);
+  if (small.length > 0) materializeGroups(store, small);
 }
 
-function prunePendingGroups(): void {
-  if (pendingGroups.length === 0) return;
+function prunePendingGroups(store: EvalStore): void {
+  if (store.pendingGroups.length === 0) return;
   let changed = false;
   const kept: PendingGroup[] = [];
-  for (const g of pendingGroups) {
+  for (const g of store.pendingGroups) {
     const live: PendingRecord[] = [];
     for (const rec of g.records) {
       if (rec.snapRef.deref() !== undefined) live.push(rec);
@@ -463,37 +421,37 @@ function prunePendingGroups(): void {
     }
   }
   if (changed) {
-    pendingGroups = kept;
-    rebuildPendingMaps();
+    store.pendingGroups = kept;
+    rebuildPendingMaps(store);
   }
 }
 
 /** Test/debug surface for pending snapshot bookkeeping (no public API). */
-export function pendingSnapshotDebugForTest(): {
+export function pendingSnapshotDebugForTest(store: EvalStore = currentEvalStore()): {
   groups: number;
   records: number;
   reachCached: number;
 } {
   let records = 0;
   let reachCached = 0;
-  for (const g of pendingGroups) {
+  for (const g of store.pendingGroups) {
     for (const rec of g.records) {
       records++;
       if (rec.reach !== undefined) reachCached++;
     }
   }
-  return { groups: pendingGroups.length, records, reachCached };
+  return { groups: store.pendingGroups.length, records, reachCached };
 }
 
-export function prunePendingSnapshotsForTest(): void {
-  prunePendingGroups();
-  rebuildPendingMaps();
+export function prunePendingSnapshotsForTest(store: EvalStore = currentEvalStore()): void {
+  prunePendingGroups(store);
+  rebuildPendingMaps(store);
 }
 
-function rebuildPendingMaps(): void {
+function rebuildPendingMaps(store: EvalStore): void {
   const nextSnap = new WeakMap<object, PendingGroup>();
   const nextMemo = new WeakMap<object, PendingGroup>();
-  for (const g of pendingGroups) {
+  for (const g of store.pendingGroups) {
     const memo = g.memoRef.deref();
     if (memo) nextMemo.set(memo, g);
     for (const rec of g.records) {
@@ -501,38 +459,38 @@ function rebuildPendingMaps(): void {
       if (snap) nextSnap.set(snap as object, g);
     }
   }
-  groupByMemo = nextMemo;
-  pendingBySnap = nextSnap;
+  store.groupByMemo = nextMemo;
+  store.pendingBySnap = nextSnap;
 }
 
-function materializeGroups(groups: PendingGroup[]): void {
+function materializeGroups(store: EvalStore, groups: PendingGroup[]): void {
   if (groups.length === 0) return;
-  materializingSnapshots = true;
+  store.materializingSnapshots = true;
   const chosen = new Set(groups);
-  pendingGroups = pendingGroups.filter((g) => !chosen.has(g));
-  rebuildPendingMaps();
+  store.pendingGroups = store.pendingGroups.filter((g) => !chosen.has(g));
+  rebuildPendingMaps(store);
   try {
     for (const g of groups) materializeGroup(g);
   } finally {
-    materializingSnapshots = false;
-    syncWriteHandler();
+    store.materializingSnapshots = false;
+    syncWriteHandler(store);
   }
 }
 
-function materializeForWrite(target: HeapWriteTarget): void {
-  if (pendingGroups.length === 0) return;
-  if (pendingGroups.length > 32 || ++writesSinceSnapshotPrune >= 64) {
-    writesSinceSnapshotPrune = 0;
-    prunePendingGroups();
+function materializeForWrite(store: EvalStore, target: HeapWriteTarget): void {
+  if (store.pendingGroups.length === 0) return;
+  if (store.pendingGroups.length > 32 || ++store.writesSinceSnapshotPrune >= 64) {
+    store.writesSinceSnapshotPrune = 0;
+    prunePendingGroups(store);
   }
-  const snapGroup = pendingBySnap.get(target as object);
+  const snapGroup = store.pendingBySnap.get(target as object);
   if (snapGroup) {
-    materializeGroups([snapGroup]);
+    materializeGroups(store, [snapGroup]);
     return;
   }
   const tBirth = heapAllocationSeqOf(target as object);
   const toFull: PendingGroup[] = [];
-  for (const g of pendingGroups) {
+  for (const g of store.pendingGroups) {
     if (tBirth !== undefined && tBirth > g.birthSeq) continue;
     let reachable = false;
     for (const rec of g.records) {
@@ -548,15 +506,15 @@ function materializeForWrite(target: HeapWriteTarget): void {
       if (mode === "full") toFull.push(g);
     }
   }
-  if (toFull.length > 0) materializeGroups(toFull);
+  if (toFull.length > 0) materializeGroups(store, toFull);
 }
 
 /** Materialize every pending lazy snapshot now (explicit checkpoint / before
  * transaction rollback/merge mutates shared targets in place). */
-export function materializePendingSnapshots(): void {
-  if (pendingGroups.length === 0 || materializingSnapshots) return;
-  prunePendingGroups();
-  materializeGroups(pendingGroups.slice());
+export function materializePendingSnapshots(store: EvalStore = currentEvalStore()): void {
+  if (store.pendingGroups.length === 0 || store.materializingSnapshots) return;
+  prunePendingGroups(store);
+  materializeGroups(store, store.pendingGroups.slice());
 }
 
 /**
@@ -568,12 +526,13 @@ export function materializePendingSnapshots(): void {
 export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   if (!isAbsLike(a)) return a;
   if (isLeafShape(a.shape.k)) return a;
+  const store = currentEvalStore();
   const m = memo ?? new WeakMap<object, Abs>();
   const hit = m.get(a as object);
   if (hit) return hit;
-  let group = groupByMemo.get(m as object);
+  let group = store.groupByMemo.get(m as object);
   if (!group) {
-    if (pendingGroups.length > 64) prunePendingGroups();
+    if (store.pendingGroups.length > 64) prunePendingGroups(store);
     group = {
       memoRef: new WeakRef(m),
       records: [],
@@ -581,8 +540,8 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
       isoMemo: new WeakMap(),
       privateNodes: new WeakSet(),
     };
-    groupByMemo.set(m as object, group);
-    pendingGroups.push(group);
+    store.groupByMemo.set(m as object, group);
+    store.pendingGroups.push(group);
   }
   const view = makeSnapshotView(a);
   const side = captureHeapSide(a);
@@ -592,16 +551,16 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   group.privateNodes.add(view as object);
   const rec: PendingRecord = { sourceRef: new WeakRef(a), snapRef: new WeakRef(view) };
   group.records.push(rec);
-  pendingBySnap.set(view as object, group);
-  syncWriteHandler();
+  store.pendingBySnap.set(view as object, group);
+  syncWriteHandler(store);
   return view;
 }
 
 // Fork baselines for injected module values: the module table holds process-wide
 // singletons whose identity must not be mutated in place by an arm transaction.
 // Deep-copy the baseline and mark it so each arm entry deep-copies again (the
-// pre-Phase-2 isolation semantics for imported values).
-const injectedForkBaselines = new WeakSet<object>();
+// pre-Phase-2 isolation semantics for imported values). The marker set lives on
+// the active EvalStore (with module fallback) so it travels with the scope.
 
 /** 对象图是否可达注入模块值（局部包装 `{ a: box }` / 嵌套容器写也须隔离：
  * 只按根本身是否带标记会漏掉包装层，臂写会经共享子对象污染模块图）。只在
@@ -633,14 +592,15 @@ export function $forkBaseline(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   if (!isAbsLike(a)) return a;
   if (isLeafShape(a.shape.k)) return a;
   if (!isInjectedModuleValue(a) && !graphReachesInjected(a)) return a;
+  const store = currentEvalStore();
   const m = memo ?? new WeakMap<object, Abs>();
   const hit = m.get(a as object);
   if (hit) {
-    injectedForkBaselines.add(hit as object);
+    store.injectedForkBaselines.add(hit as object);
     return hit;
   }
   const copy = $copy(a, m);
-  injectedForkBaselines.add(copy as object);
+  store.injectedForkBaselines.add(copy as object);
   return copy;
 }
 
@@ -673,7 +633,7 @@ export function $forkArmInit(snap: Abs, memo?: WeakMap<object, Abs>): Abs {
   const m = memo ?? new WeakMap<object, Abs>();
   const hit = m.get(snap as object);
   if (hit) return hit;
-  if (injectedForkBaselines.has(snap as object)) return $copy(snap, m);
+  if (currentEvalStore().injectedForkBaselines.has(snap as object)) return $copy(snap, m);
   const k = snap.shape.k;
   if (k === "sum") return shallowArmCopy(snap, m);
   return snap;
@@ -782,7 +742,8 @@ function buildArmView(root: Abs, top: ArmFrame): Abs {
 export function $forkArmSnap(a: Abs, baseline: Abs): Abs {
   if (!isAbsLike(a)) return a;
   if (isLeafShape(a.shape.k)) return a;
-  const top = armStack[armStack.length - 1];
+  const store = currentEvalStore();
+  const top = store.armStack[store.armStack.length - 1];
   if (!top || !top.sharedWrites) return a;
   void baseline;
   return buildArmView(a, top);
@@ -791,10 +752,10 @@ export function $forkArmSnap(a: Abs, baseline: Abs): Abs {
 /** Read a snapshot value into live code: if it is a lazy snapshot, materialize
  * its group first so the returned value is a plain Abs with no pending lazy
  * state; callers that need an independent live copy should still `$copy`. */
-export function materializeSnapshotValue(a: Abs): Abs {
+export function materializeSnapshotValue(a: Abs, store: EvalStore = currentEvalStore()): Abs {
   if (!isAbsLike(a)) return a;
-  const g = pendingBySnap.get(a as object);
-  if (g) materializeGroups([g]);
+  const g = store.pendingBySnap.get(a as object);
+  if (g) materializeGroups(store, [g]);
   return a;
 }
 
@@ -927,25 +888,49 @@ function restoreTarget(target: Abs, snap: TargetSnapshot): void {
   restoreHeapSide(target, snap.side);
 }
 
-function combinedWriteHandler(target: HeapWriteTarget): void {
-  if (materializingSnapshots) return;
-  if (pendingGroups.length > 0) materializeForWrite(target);
-  noteHeapWriteImpl(target as Abs);
+// Active stores that need the write barrier installed. Multiple stores can be
+// live concurrently (interleaved async scopes); the single global handler routes
+// each write to the store resolved for the current scope, and is uninstalled
+// only once the last active store releases it.
+const activeStores = new Set<EvalStore>();
+
+function dispatchHeapWrite(target: HeapWriteTarget): void {
+  combinedWriteHandler(currentEvalStore(), target);
 }
 
-function syncWriteHandler(): void {
-  setHeapWriteHandler(
-    armStack.length > 0 || pendingGroups.length > 0 ? combinedWriteHandler : null,
-  );
+function refreshWriteHandler(): void {
+  setHeapWriteHandler(activeStores.size > 0 ? dispatchHeapWrite : null);
 }
 
-function noteHeapWriteImpl(target: Abs, seen?: Set<Abs>): void {
-  if (armStack.length === 0) return;
+setEvalStoreScopeClosedHandler((store) => {
+  if (activeStores.delete(store)) refreshWriteHandler();
+});
+
+function combinedWriteHandler(store: EvalStore, target: HeapWriteTarget): void {
+  if (store.materializingSnapshots) return;
+  if (store.pendingGroups.length > 0) materializeForWrite(store, target);
+  noteHeapWriteImpl(store, target as Abs);
+}
+
+function syncWriteHandler(store: EvalStore): void {
+  const active = store.armStack.length > 0 || store.pendingGroups.length > 0;
+  if (active) {
+    if (!activeStores.has(store)) {
+      activeStores.add(store);
+      refreshWriteHandler();
+    }
+    return;
+  }
+  if (activeStores.delete(store)) refreshWriteHandler();
+}
+
+function noteHeapWriteImpl(store: EvalStore, target: Abs, seen?: Set<Abs>): void {
+  if (store.armStack.length === 0) return;
   if (!target || typeof target !== "object" || !("shape" in (target as object))) return;
   if (seen?.has(target)) return;
   const birth = heapAllocationSeqOf(target as object);
-  for (let i = armStack.length - 1; i >= 0; i--) {
-    const arm = armStack[i]!;
+  for (let i = store.armStack.length - 1; i >= 0; i--) {
+    const arm = store.armStack[i]!;
     // Arm-private (born after this fork began): never baseline/rollback/merged.
     if (birth !== undefined && birth > arm.fork.startSeq) continue;
     arm.sharedWrites = true;
@@ -966,55 +951,55 @@ function noteHeapWriteImpl(target: Abs, seen?: Set<Abs>): void {
     if (inner && inner !== target) {
       const s = seen ?? new Set<Abs>();
       s.add(target);
-      noteHeapWriteImpl(inner, s);
+      noteHeapWriteImpl(store, inner, s);
     }
   }
 }
 
-export function beginHeapFork(): void {
+export function beginHeapFork(store: EvalStore = currentEvalStore()): void {
   // B7：小图快照仍在边界全量物化并移除；大图组保留 pending，写屏障按目标
   // 增量路径复制，避免每次 fork 把大图整图深拷贝（debug@3.2.7 OOM）。
-  materializeSmallPendingSnapshots();
+  materializeSmallPendingSnapshots(store);
   const frame: ForkFrame = { startSeq: currentHeapAllocationSeq(), arms: [] };
-  forkStack.push(frame);
+  store.forkStack.push(frame);
   beginHeapAllocationTracking();
 }
 
-export function pushHeapArm(): void {
-  const fork = forkStack[forkStack.length - 1];
+export function pushHeapArm(store: EvalStore = currentEvalStore()): void {
+  const fork = store.forkStack[store.forkStack.length - 1];
   if (!fork) return;
   const arm: ArmFrame = { fork, touched: null, sharedWrites: false };
-  armStack.push(arm);
-  syncWriteHandler();
+  store.armStack.push(arm);
+  syncWriteHandler(store);
 }
 
-export function heapArmHasSharedWrites(): boolean {
-  const top = armStack[armStack.length - 1];
+export function heapArmHasSharedWrites(store: EvalStore = currentEvalStore()): boolean {
+  const top = store.armStack[store.armStack.length - 1];
   return top ? top.sharedWrites : false;
 }
 
-export function popHeapArm(): void {
-  const arm = armStack.pop();
+export function popHeapArm(store: EvalStore = currentEvalStore()): void {
+  const arm = store.armStack.pop();
   if (!arm) return;
   try {
-    materializeSmallPendingSnapshots();
+    materializeSmallPendingSnapshots(store);
     arm.snapViews = undefined;
     if (arm.touched !== null) {
       for (const [target, entry] of arm.touched) {
         entry.after = snapshotTarget(target);
         // B7：只隔离当前目标相关的 pending snapshot（路径复制），不做整图 flush。
-        materializeForWrite(target);
+        materializeForWrite(store, target);
         restoreTarget(target, entry.baseline);
       }
     }
   } finally {
     arm.snapViews = undefined;
     arm.fork.arms.push(arm);
-    syncWriteHandler();
+    syncWriteHandler(store);
   }
 }
 
-function mergeForkFrame(frame: ForkFrame): void {
+function mergeForkFrame(store: EvalStore, frame: ForkFrame): void {
   if (frame.arms.length === 0) return;
   const targets = new Set<Abs>();
   for (const arm of frame.arms) {
@@ -1047,7 +1032,7 @@ function mergeForkFrame(frame: ForkFrame): void {
     for (let i = 1; i < views.length; i++) merged = joinAbs(merged, views[i]!);
     if (target.shape.k === "fn") merged = mergeFnTargetViews(target, views, merged);
     // B7：合并结果原地写回前，先按目标路径复制 pending snapshot。
-    materializeForWrite(target);
+    materializeForWrite(store, target);
     assignRootFrom(target, merged);
     applyMergedHeapSide(target, merged, armSide, baseline.side);
     noteInPlaceWrite(target);
@@ -1118,12 +1103,12 @@ function mergeFnTargetViews(target: Abs, views: Abs[], fallback: Abs): Abs {
   return merged;
 }
 
-export function endHeapFork(): void {
-  const frame = forkStack.pop();
+export function endHeapFork(store: EvalStore = currentEvalStore()): void {
+  const frame = store.forkStack.pop();
   if (!frame) return;
   endHeapAllocationTracking();
-  materializeSmallPendingSnapshots();
-  mergeForkFrame(frame);
+  materializeSmallPendingSnapshots(store);
+  mergeForkFrame(store, frame);
 }
 
 /**
@@ -1135,53 +1120,61 @@ export function endHeapFork(): void {
  * 在宿主入口最外层用 write observer 记录每个首次被写的注入节点基线快照，
  * 调用结束（含抛错）原地恢复；单次分析内的别名/形参/回调看到同一对象图，
  * 跨分析/跨函数模块表仍回到初始态。嵌套导出调用共享同一外层快照。
+ * 隔离状态属于当前 EvalStore；调用方须在对应 collector 作用域内进入。
  */
-let injectedIsolationDepth = 0;
-let injectedSnapshots: Map<Abs, TargetSnapshot> | null = null;
-
 function observeInjectedWrite(target: HeapWriteTarget): void {
-  if (injectedSnapshots === null) return;
+  // Resolve at write time so concurrently active scopes observe only their own
+  // store's snapshots (observer registration itself is process-wide).
+  const snapshots = currentEvalStore().injectedSnapshots;
+  if (snapshots === null) return;
   const a = target as unknown as Abs;
   if (!isAbsLike(a) || !isInjectedModuleValue(a)) return;
-  if (injectedSnapshots.has(a)) return;
+  if (snapshots.has(a)) return;
   // 写入发生在 arm 事务 / 普通 `$set` 之前；记录首次写的基线视图。
-  injectedSnapshots.set(a, snapshotTarget(a));
+  snapshots.set(a, snapshotTarget(a));
 }
 
-export function runWithInjectedModuleIsolation<T>(fn: () => T): T {
-  if (injectedIsolationDepth > 0) {
-    injectedIsolationDepth++;
+export function runWithInjectedModuleIsolation<T>(
+  fn: () => T,
+  store: EvalStore = currentEvalStore(),
+): T {
+  if (store.injectedIsolationDepth > 0) {
+    store.injectedIsolationDepth++;
     try {
       return fn();
     } finally {
-      injectedIsolationDepth--;
+      store.injectedIsolationDepth--;
     }
   }
-  injectedIsolationDepth = 1;
+  store.injectedIsolationDepth = 1;
   const snapshots = new Map<Abs, TargetSnapshot>();
-  injectedSnapshots = snapshots;
+  store.injectedSnapshots = snapshots;
   const dispose = addHeapWriteObserver(observeInjectedWrite);
   let result: T | undefined;
   try {
     result = fn();
   } finally {
     dispose();
-    injectedIsolationDepth = 0;
-    injectedSnapshots = null;
+    store.injectedIsolationDepth = 0;
+    store.injectedSnapshots = null;
     for (const [target, snap] of snapshots) restoreTarget(target, snap);
   }
   return result as T;
 }
 
-export function resetHeapTransactionForTest(): void {
-  forkStack.length = 0;
-  armStack.length = 0;
-  pendingGroups = [];
-  groupByMemo = new WeakMap();
-  pendingBySnap = new WeakMap();
-  materializingSnapshots = false;
-  injectedIsolationDepth = 0;
-  injectedSnapshots = null;
-  setHeapWriteHandler(null);
+export function resetHeapTransactionForTest(store?: EvalStore): void {
+  const targets: EvalStore[] = [];
+  if (store !== undefined) {
+    targets.push(store);
+  } else {
+    const current = currentEvalStore();
+    if (current !== fallbackEvalStore) targets.push(current);
+    targets.push(fallbackEvalStore);
+  }
+  for (const s of targets) {
+    resetEvalStore(s);
+    syncWriteHandler(s);
+  }
+  if (activeStores.size === 0) refreshWriteHandler();
   resetHeapBirthForTest();
 }

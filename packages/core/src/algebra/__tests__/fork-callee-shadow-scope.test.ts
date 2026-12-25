@@ -22,8 +22,13 @@ function nativeCall(src: string, fnName: string, args: unknown[]): unknown {
   return new Function("__args", `${code}\nreturn ${fnName}(...__args);`)(args);
 }
 
-function analyze(src: string) {
-  const attempt = tryRunTranspiledDetailed(src, { mode: "analyze" });
+const LEGACY_CELL = { cellPrototype: false } as const;
+
+function analyze(src: string, legacyCell = false) {
+  const attempt = tryRunTranspiledDetailed(src, {
+    mode: "analyze",
+    ...(legacyCell ? LEGACY_CELL : {}),
+  });
   expect(attempt.fallback, src).toBeUndefined();
   const run = attempt.run!;
   return {
@@ -113,8 +118,10 @@ export function outer(x) {
   function inner(c) { if (c) set(); return n; }
   return inner(x);
 }`;
-    expect(() => transpileSource(src, { source: src })).toThrow(/fork-callee-shadowed:n/);
-    const a = analyze(src);
+    expect(() => transpileSource(src, { source: src, ...LEGACY_CELL })).toThrow(
+      /fork-callee-shadowed:n/,
+    );
+    const a = analyze(src, true);
     expect(a.reasons).toContain("fork-callee-shadowed:n");
     expect(a.call("outer", [anyAbs]).shape.k).toBe("unknown");
   });
@@ -142,10 +149,10 @@ export function outer(x) {
       ],
     ];
     for (const [label, src] of cases) {
-      expect(() => transpileSource(src, { source: src }), label).toThrow(
+      expect(() => transpileSource(src, { source: src, ...LEGACY_CELL }), label).toThrow(
         /fork-callee-shadowed:n/,
       );
-      const a = analyze(src);
+      const a = analyze(src, true);
       expect(a.reasons, label).toContain("fork-callee-shadowed:n");
       expect(a.call("f", [anyAbs]).shape.k, label).toBe("unknown");
     }
@@ -158,7 +165,7 @@ export function outer(x) {
       try { throw 1; } catch (n) { if (x) { set(); } }
       return n;
     }`;
-    const a = analyze(src);
+    const a = analyze(src, true);
     expect(a.reasons.some((r) => r.startsWith("fork-callee-shadowed"))).toBe(true);
     expect(a.call("f", [anyAbs]).shape.k).toBe("unknown");
   });

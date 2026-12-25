@@ -98,6 +98,7 @@ const LOCAL_FAMILIES: readonly RegExp[] = [
   /^__nudoMp[A-Za-z0-9]*(?:_\d+)?$/, // 成员路径临时量族（member-path.ts / assignment.ts，含 K{i}/C{i}/P{i}）
   /^__nudoP\d+$/, // proto 段链属性键（object.ts，JSON 字符串键——无避让后缀）
   /^__nudoAcc\d+_[A-Za-z0-9_]*$/, // fork 遮蔽边界访问器（statement/fn-body/loop-stmt，含避让后缀）
+  /^__nudoCell_[A-Za-z0-9_$]+$/, // cell 化绑定（cell-prototype.ts allocCellName，含 `_N` 避让后缀）
 ];
 
 /** 生成码词形 ∈ 注入名 ∪ 局部名白名单？ */
@@ -216,6 +217,10 @@ describe("__nudo* 注入名 / 生成码局部名漂移守卫", () => {
     for (const [name, what] of mustSee) {
       expect(emitted.has(name), `语料未触发局部名 ${name}（${what}）`).toBe(true);
     }
+    expect(
+      [...emitted].some((n) => n.startsWith("__nudoCell_")),
+      "语料未触发 cell 化绑定名族（__nudoCell_*）",
+    ).toBe(true);
   });
 });
 

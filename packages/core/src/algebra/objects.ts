@@ -772,6 +772,22 @@ function spreadIndexSlots(over: Abs): Record<string, Slot> | undefined {
 }
 
 /**
+ * 槽位级 join 的元数据合并：optional / internal / inherited / symbolKey
+ * 取并（任一侧带标记即保留）；readonly 要求两侧都只读（一侧可写 ⇒ 结果
+ * 可写，避免把可写路径误判成 readonlyWrite）。cell 内部槽（internal）
+ * 与私有字段槽不得在 join 后失去隐藏标记。
+ */
+function joinSlotMetadata(sa: Slot, sb: Slot, value: Abs): Slot {
+  const slot: Slot = { value };
+  if (sa.optional === true || sb.optional === true) slot.optional = true;
+  if (sa.readonly === true && sb.readonly === true) slot.readonly = true;
+  if (sa.internal === true || sb.internal === true) slot.internal = true;
+  if (sa.inherited === true || sb.inherited === true) slot.inherited = true;
+  if (sa.symbolKey === true || sb.symbolKey === true) slot.symbolKey = true;
+  return slot;
+}
+
+/**
  * 对象 join：默认积之和（sum），不自动折 optional。
  * 同 key 集：槽位级 join（字面量并）；异 key 集：保持 sum。
  */
@@ -802,7 +818,6 @@ export function joinObjects(a: Abs, b: Abs): Abs {
   for (const k of ka) {
     const sa = a.shape.slots[k]!;
     const sb = b.shape.slots[k]!;
-    const optional = sa.optional || sb.optional;
     const accA = lookupObjAccessor(a, k);
     const accB = lookupObjAccessor(b, k);
     let jv: Abs;
@@ -820,7 +835,7 @@ export function joinObjects(a: Abs, b: Abs): Abs {
       jv = joinValues(va, vb);
     }
     conf = confJoin(conf, jv.conf);
-    setSlot(slots, k, { value: jv, optional });
+    setSlot(slots, k, joinSlotMetadata(sa, sb, jv));
   }
   // BUG-258：数组视图 facet（`view: "array"`）在 join 里**两侧都带**才传递。
   // 一侧是普通对象 ⇒ join 结果不是「数组视图」⇒ 丢弃 facet（保守方向：

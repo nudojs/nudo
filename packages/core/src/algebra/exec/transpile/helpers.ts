@@ -73,6 +73,7 @@ export {
   collectFreeAssignedNamesLexical,
   collectForkBindingNames,
   collectForkBindingNamesScoped,
+  collectForkBindingNamesDetailed,
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
   assertForkDynamicWritesSafe,

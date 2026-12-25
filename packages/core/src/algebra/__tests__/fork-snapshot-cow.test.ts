@@ -364,27 +364,29 @@ describe("generator capture lazy COW + restore isolation (live & eager)", () => 
 
 describe("Phase 2 emitted protocol", () => {
   it("fork/switch use shallow baselines and arm-end shallow views; loop/gen use $snap + unpack/restore $copy", () => {
+    // legacy 词法快照协议（cell-backed 默认路径不再走这些槽位）。
+    const legacy = { cellPrototype: false } as const;
     const forkSrc = `export function f(c) { let o = { x: 0 }; if (c) { o = { x: 1 }; } return o.x; }`;
-    const forkJs = transpileSource(forkSrc, { source: forkSrc });
+    const forkJs = transpileSource(forkSrc, { source: forkSrc, ...legacy });
     expect(forkJs).toContain("const __fk0_o = $forkBaseline(o, __fkCopyMemo);");
     expect(forkJs).toContain("o = $forkArmInit(__fk0_o, __fkArmMemo);");
     expect(forkJs).toContain("$forkArmSnap(o, __fk0_o)");
     expect(forkJs).not.toContain("$copy(__fk0_o");
 
     const swSrc = `export function f(c) { let o = { x: 0 }; switch (c) { case 1: o = { x: 1 }; break; default: o = { x: 2 }; } return o.x; }`;
-    const swJs = transpileSource(swSrc, { source: swSrc });
+    const swJs = transpileSource(swSrc, { source: swSrc, ...legacy });
     expect(swJs).toContain("let __sw0_o = $forkBaseline(o, __swCopyMemo);");
     expect(swJs).toContain("o = $forkArmInit(__sw0_o, __swArmMemo);");
     expect(swJs).toContain("$forkArmSnap(o, __sw0_o)");
     expect(swJs).not.toContain("$copy(__sw0_o");
 
     const loopSrc = `export function f(xs) { let s = 0; for (const x of xs) { s = s + x; } return s; }`;
-    const loopJs = transpileSource(loopSrc, { source: loopSrc });
+    const loopJs = transpileSource(loopSrc, { source: loopSrc, ...legacy });
     expect(loopJs).toContain('$snap(s, __packCopyMemo)');
     expect(loopJs).toContain('$copy($get(__lp, "s"), __unpackCopyMemo)');
 
     const genSrc = `export function f() { let n = 0; function* g() { n = n + 1; yield 1; } const it = g(); it.next(); return n; }`;
-    const genJs = transpileSource(genSrc, { source: genSrc });
+    const genJs = transpileSource(genSrc, { source: genSrc, ...legacy });
     expect(genJs).toContain("$snap(n, __gSnapMemo)");
     expect(genJs).toContain("$copy(__gSnapVals[0], __gRestoreMemo)");
   });

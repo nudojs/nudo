@@ -23,7 +23,7 @@ function nativeCall(src: string, fnName: string, args: unknown[]): unknown {
 }
 
 function engineCall(src: string, fnName: string, args: Abs[], mode: "analyze" | "exec" = "analyze") {
-  return callTranspiledExportFull(runTranspiled(src, { mode }), fnName, args);
+  return callTranspiledExportFull(runTranspiled(src, { mode, cellPrototype: false }), fnName, args);
 }
 
 beforeEach(() => resetEngineCaches());
@@ -103,7 +103,9 @@ describe("Phase 3 analyze-strip / 发射槽位矩阵", () => {
     ];
 
     for (const row of rows) {
-      const code = transpileSource(row.src, { source: row.src });
+      // 本矩阵钉的是 legacy fork/switch 词法槽协议；cell-backed 默认路径
+      // 由 cell-prototype.test.ts 覆盖。显式 opt-out 保留协议断言。
+      const code = transpileSource(row.src, { source: row.src, cellPrototype: false });
       if (row.slots === "none") {
         expect(code, row.name).not.toMatch(FORK_SLOT);
       } else if (row.slots === "fork") {
@@ -130,8 +132,9 @@ describe("Phase 3 analyze-strip / 发射槽位矩阵", () => {
     const heapIf = `const o = { x: 0 };
 if (Math.random() < 0.5) { o.x = 1; }
 export function read() { return o.x; }`;
-    const heapIfExec = transpileSource(heapIf, { source: heapIf });
-    const heapIfAnalyze = transpileSource(heapIf, { source: heapIf, mode: "analyze" });
+    const legacy = { cellPrototype: false } as const;
+    const heapIfExec = transpileSource(heapIf, { source: heapIf, ...legacy });
+    const heapIfAnalyze = transpileSource(heapIf, { source: heapIf, mode: "analyze", ...legacy });
     expect(heapIfExec).not.toMatch(FORK_SLOT);
     expect(heapIfAnalyze).not.toMatch(FORK_SLOT);
     for (const mode of ["analyze", "exec"] as const) {
@@ -143,8 +146,12 @@ export function read() { return o.x; }`;
     const lexicalIf = `let n = 0;
 if (Math.random() < 0.5) { n = 1; }
 export function read() { return n; }`;
-    const lexicalIfExec = transpileSource(lexicalIf, { source: lexicalIf });
-    const lexicalIfAnalyze = transpileSource(lexicalIf, { source: lexicalIf, mode: "analyze" });
+    const lexicalIfExec = transpileSource(lexicalIf, { source: lexicalIf, ...legacy });
+    const lexicalIfAnalyze = transpileSource(lexicalIf, {
+      source: lexicalIf,
+      mode: "analyze",
+      ...legacy,
+    });
     expect(lexicalIfExec).toContain("__fk0_n");
     expect(lexicalIfAnalyze).toContain("__fk0_n");
     for (const mode of ["analyze", "exec"] as const) {
@@ -156,8 +163,12 @@ export function read() { return n; }`;
     const heapSwitch = `const o = { x: 0 };
 switch (Math.random() < 0.5 ? 1 : 2) { case 1: o.x = 1; break; default: o.x = 2; }
 export function read() { return o.x; }`;
-    const heapSwitchExec = transpileSource(heapSwitch, { source: heapSwitch });
-    const heapSwitchAnalyze = transpileSource(heapSwitch, { source: heapSwitch, mode: "analyze" });
+    const heapSwitchExec = transpileSource(heapSwitch, { source: heapSwitch, ...legacy });
+    const heapSwitchAnalyze = transpileSource(heapSwitch, {
+      source: heapSwitch,
+      mode: "analyze",
+      ...legacy,
+    });
     expect(heapSwitchExec).not.toMatch(FORK_SLOT);
     expect(heapSwitchAnalyze).not.toMatch(FORK_SLOT);
     expect(heapSwitchAnalyze).toContain("$switch");
@@ -170,10 +181,11 @@ export function read() { return o.x; }`;
     const lexicalSwitch = `let n = 0;
 switch (Math.random() < 0.5 ? 1 : 2) { case 1: n = 1; break; default: n = 2; }
 export function read() { return n; }`;
-    const lexicalSwitchExec = transpileSource(lexicalSwitch, { source: lexicalSwitch });
+    const lexicalSwitchExec = transpileSource(lexicalSwitch, { source: lexicalSwitch, ...legacy });
     const lexicalSwitchAnalyze = transpileSource(lexicalSwitch, {
       source: lexicalSwitch,
       mode: "analyze",
+      ...legacy,
     });
     expect(lexicalSwitchExec).toContain("__sw0_n");
     expect(lexicalSwitchAnalyze).toContain("__sw0_n");

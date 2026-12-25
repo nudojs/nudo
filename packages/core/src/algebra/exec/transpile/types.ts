@@ -244,12 +244,21 @@ export interface BaseEmitOpts {
    */
   recordPositions?: boolean;
   /**
-   * **实验性** Phase 4 词法绑定 cell 化原型（默认关；也可用环境变量
-   * `NUDO_CELL_PROTOTYPE=1` 开启）。仅对单个函数内被嵌套函数捕获且可变的
-   * 简单 `let` 绑定发射 `$cellNew/$cellGet/$cellSet`；未覆盖的捕获可变绑定
-   * 仍走既有 fork-callee fail-closed。用于验证 cell 模型收益/风险，非稳定 API。
+   * Phase 4 cell-backed 词法绑定降级开关（**默认开启**）。显式 `false` 或
+   * 环境变量 `NUDO_CELL_PROTOTYPE=0` opt-out（环境变量 0 优先）。覆盖捕获
+   * 可变 `let`/`var`/形参/解构、经典 `for` 头、`for-of/in` 头、`catch`
+   * 形参、host target 导出绑定；直接 `eval`/`with` 与未覆盖绑定仍走既有
+   * fail-closed 路径。
    */
   cellPrototype?: boolean;
+  /**
+   * Phase 4 cell 原型：host target 下被 cell 化的模块级导出绑定映射
+   * （源导出绑定名 → 生成 cell 变量名）。由降级步骤产出并经发射器 / meta
+   * 线程化；ESM target 导出不 cell 化，故通常为空。
+   */
+  cellExports?: ReadonlyMap<string, string>;
+  /** 本次降级生成的全部 cell 变量名（用于生成器快照/capture 区分普通绑定与 cell）。 */
+  cellNames?: ReadonlySet<string>;
 }
 
 /**
@@ -693,6 +702,12 @@ export type TranspileMeta = {
    */
   stableFnNames: string[];
   declaredNames: string[];
+  /**
+   * Phase 4 cell 原型（host target）：被 cell 化的模块级导出绑定映射
+   * （源导出绑定名 → 生成 cell 变量名）；静态导出描述符据此经 `$cellGet`
+   * 读取当前 cell 值。未发生 cell 化导出时不出现。
+   */
+  cellExports?: ReadonlyMap<string, string>;
   /**
    * 本单元**会被赋值**、且不是模块级声明的标识符名：成员写的根
    * （`process.exitCode = 1` 的 `process`）、直接赋值 / 自增、for-in·of 的非声明

@@ -12,6 +12,7 @@
  *   init 临时）与 `_n{n}`（子模式临时）共用同一序号源，不得各自新建。
  */
 import type { Expression, Node } from "@babel/types";
+import { VISITOR_KEYS } from "../../scan/ast-keys.ts";
 import type { TranspileOptions } from "./types.ts";
 import { emitTranspileExpression } from "./transpile-dispatch.ts";
 import { foldRequireSpecArg, staticKeyOf, isConstAssignTarget, symbolKeyOf, userIdentInfoOf, bumpDestrTmpSeq, safeTmpName, internalTmpName, internalTmpNameSet, collectFreeAssignedNames, collectVarHoistNames, expandAliasNames, collectPatternNames, shadowedIntrinsicsOf, stmtEmitStateOf } from "./helpers.ts";
@@ -169,6 +170,62 @@ export function emitStmtWritebackRebinds(
   return lines;
 }
 
+/** Phase 4 cell 原型：解构绑定标识符上的 cell 标记（由 cell-prototype 设置）。 */
+export type CellBindMarker = { cell: string; mode: "decl" | "set" };
+
+/** 读取绑定标识符上的 cell 标记（无标记 → undefined）。 */
+export function cellBindMarkerOf(node: Node | undefined): CellBindMarker | undefined {
+  if (node === undefined) return undefined;
+  return (node as unknown as { __nudoCellBind?: CellBindMarker }).__nudoCellBind;
+}
+
+/**
+ * 收集模式里带 cell 标记的绑定名 → cell 名（按模式遍历序）。
+ * 供语句位发射（模块顶层 `$recordBinding`）在 cell 化后按源名读 cell 值。
+ */
+export function cellBindNamesOf(
+  pattern: Node | null | undefined,
+  out: Map<string, string> = new Map(),
+): Map<string, string> {
+  if (pattern === null || pattern === undefined) return out;
+  if (pattern.type === "Identifier") {
+    const marker = cellBindMarkerOf(pattern);
+    if (marker !== undefined) out.set((pattern as unknown as { name: string }).name, marker.cell);
+    return out;
+  }
+  if (pattern.type === "RestElement") {
+    return cellBindNamesOf((pattern as unknown as { argument?: Node }).argument, out);
+  }
+  if (pattern.type === "AssignmentPattern") {
+    return cellBindNamesOf((pattern as unknown as { left?: Node }).left, out);
+  }
+  if (pattern.type === "TSParameterProperty") {
+    return cellBindNamesOf((pattern as unknown as { parameter?: Node }).parameter, out);
+  }
+  if (pattern.type === "ObjectPattern") {
+    const props = (pattern as unknown as { properties?: unknown[] }).properties;
+    if (Array.isArray(props)) {
+      for (const raw of props) {
+        if (raw === null || typeof raw !== "object") continue;
+        const p = raw as { type?: string; argument?: Node; value?: Node };
+        if (p.type === "RestElement") cellBindNamesOf(p.argument, out);
+        else cellBindNamesOf(p.value, out);
+      }
+    }
+    return out;
+  }
+  if (pattern.type === "ArrayPattern") {
+    const els = (pattern as unknown as { elements?: unknown[] }).elements;
+    if (Array.isArray(els)) {
+      for (const raw of els) {
+        if (raw !== null && typeof raw === "object") cellBindNamesOf(raw as Node, out);
+      }
+    }
+    return out;
+  }
+  return out;
+}
+
 export function emitDestructure(
   pattern: Node,
   fromSrc: string,
@@ -191,11 +248,7 @@ export function emitDestructure(
   // 声明位发 `const cell = $cellNew(v)`，赋值/var 声明位发 `$cellSet(cell, v)`；
   // 在解构逐项求值的**原位置**落盘，保持求值顺序与默认值语义。
   const bindIdent = (name: string, valueSrc: string, node?: Node): void => {
-    const marker =
-      node === undefined
-        ? undefined
-        : (node as unknown as { __nudoCellBind?: { cell: string; mode: "decl" | "set" } })
-            .__nudoCellBind;
+    const marker = cellBindMarkerOf(node);
     if (marker !== undefined) {
       if (marker.mode === "decl") {
         out.push(`${pad}const ${marker.cell} = $cellNew(${valueSrc});`);
@@ -981,6 +1034,55 @@ export function forkJoinBindings(
  * 扩直接 const 别名伙伴（`const a = …; const b = a;` 只写 a 时 b 也快照，
  * 否则 join 后 a/b 别名身份断开）。
  */
+const GEN_CELL_WRITE_OPS: ReadonlySet<string> = new Set([
+  "$cellSet",
+  "$cellPostUpdateAdd",
+  "$cellPostUpdateSub",
+]);
+
+type CellWriteScan = {
+  writes: Set<string>;
+  declared: Set<string>;
+};
+
+function scanCellWrites(node: unknown, out: CellWriteScan): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) scanCellWrites(item, out);
+    return;
+  }
+  const rec = node as {
+    type?: string;
+    __nudoCellOp?: string;
+    __nudoCellBind?: { cell?: string; mode?: string };
+    arguments?: unknown[];
+    id?: unknown;
+  };
+  if (rec.type === "VariableDeclarator" && rec.id !== undefined) {
+    const names = new Set<string>();
+    collectPatternNames(rec.id as Node, names);
+    for (const n of names) out.declared.add(n);
+  }
+  if (typeof rec.__nudoCellOp === "string" && GEN_CELL_WRITE_OPS.has(rec.__nudoCellOp)) {
+    const first = rec.arguments?.[0] as { type?: string; name?: string } | undefined;
+    if (first?.type === "Identifier" && typeof first.name === "string") out.writes.add(first.name);
+  }
+  if (rec.__nudoCellBind?.mode === "set" && typeof rec.__nudoCellBind.cell === "string") {
+    out.writes.add(rec.__nudoCellBind.cell);
+  }
+  if (typeof rec.type !== "string") return;
+  const keys = VISITOR_KEYS[rec.type as keyof typeof VISITOR_KEYS] as
+    | readonly string[]
+    | undefined;
+  if (keys === undefined) return;
+  const obj = rec as unknown as Record<string, unknown>;
+  for (const key of keys) scanCellWrites(obj[key], out);
+}
+
+function isGeneratorCellName(name: string, opts: TranspileOptions): boolean {
+  return opts.cellNames?.has(name) === true;
+}
+
 export function genOuterFreeWriteNames(
   body: { type?: string; body?: unknown } | undefined | null,
   paramNames: ReadonlySet<string>,
@@ -990,7 +1092,21 @@ export function genOuterFreeWriteNames(
   const skip = new Set<string>(paramNames);
   for (const n of collectVarHoistNames(body.body as unknown[])) skip.add(n);
   const free = collectFreeAssignedNames(...(body.body as unknown[])).filter((n) => !skip.has(n));
-  return expandAliasNames(free, opts);
+  const names = expandAliasNames(free, opts);
+  const seen = new Set(names);
+  // Cell-backed outer bindings are written via `$cellSet(...)` on the generated
+  // cell variable, not by a JS assignment to the source name. Include those
+  // cell locations so eager/fallback generator snapshots still join/replay the
+  // actual mutable state (cell variables are const; restore writes the slot).
+  const scan: CellWriteScan = { writes: new Set(), declared: new Set() };
+  scanCellWrites(body.body, scan);
+  for (const cell of scan.writes) {
+    if (scan.declared.has(cell) || skip.has(cell) || seen.has(cell)) continue;
+    if (!isGeneratorCellName(cell, opts)) continue;
+    names.push(cell);
+    seen.add(cell);
+  }
+  return names;
 }
 
 /**
@@ -1021,17 +1137,25 @@ export function genFreeWriteWrap(
   if (names.length === 0) return bodySrc;
   const snap = internalTmpNameSet(names.map((n) => `__g0_${n}`), opts);
   const memo = internalTmpName("__gCopyMemo", opts);
+  const cellFlags = names.map((n) => isGeneratorCellName(n, opts));
   return [
     `${padIn}const ${memo} = new WeakMap();`,
-    ...names.map((n, i) => `${padIn}const ${snap[i]} = $snap(${n}, ${memo});`),
+    ...names.map((n, i) =>
+      cellFlags[i]
+        ? `${padIn}const ${snap[i]} = $snap($cellGet(${n}), ${memo});`
+        : `${padIn}const ${snap[i]} = $snap(${n}, ${memo});`,
+    ),
     `${padIn}try {`,
     bodySrc,
     `${padIn}} finally {`,
     // B1 同款：外层绑定是**宿主全局**时（快照不是 Abs）不回写——否则包装 Abs 会
     // 写进 globalThis。局部/模块绑定恒持 Abs ⇒ 快照是 Abs ⇒ 行为不变。
-    ...names.map(
-      (n, i) =>
-        `${padIn}  ${n} = $rebindable(${JSON.stringify(n)}, ${snap[i]}) ? $join($snapFreeze(${snap[i]}), ${n}) : ${n};`,
+    // Cell-backed bindings are const cell objects: join/replay the cell *value*
+    // through $cellSet rather than reassigning the cell variable.
+    ...names.map((n, i) =>
+      cellFlags[i]
+        ? `${padIn}  $cellSet(${n}, $join($snapFreeze(${snap[i]}), $cellGet(${n})));`
+        : `${padIn}  ${n} = $rebindable(${JSON.stringify(n)}, ${snap[i]}) ? $join($snapFreeze(${snap[i]}), ${n}) : ${n};`,
     ),
     `${padIn}}`,
   ].join("\n");
@@ -1079,11 +1203,17 @@ export function genSuspendTail(
   const memo = internalTmpName("__gSnapMemo", opts);
   const vals = internalTmpName("__gSnapVals", opts);
   const restoreMemo = internalTmpName("__gRestoreMemo", opts);
-  const captures = names.map((n) => `$snap(${n}, ${memo})`).join(", ");
+  const cellFlags = names.map((n) => isGeneratorCellName(n, opts));
+  const captures = names
+    .map((n, i) =>
+      cellFlags[i] ? `$snap($cellGet(${n}), ${memo})` : `$snap(${n}, ${memo})`,
+    )
+    .join(", ");
   const restores = names
-    .map(
-      (n, i) =>
-        `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $copy(${vals}[${i}], ${restoreMemo}) : ${n};`,
+    .map((n, i) =>
+      cellFlags[i]
+        ? `$cellSet(${n}, $copy(${vals}[${i}], ${restoreMemo}));`
+        : `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $copy(${vals}[${i}], ${restoreMemo}) : ${n};`,
     )
     .join(" ");
   return (

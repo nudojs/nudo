@@ -3135,6 +3135,52 @@ export interface ForkBindingNames {
   untraceableCalls?: UntraceableCallSite[];
   /** 仅经**继承**被调写到的名字 → 写它的被调函数节点（遮蔽精确解析用）。 */
   calleeWriters?: ReadonlyMap<string, readonly unknown[]>;
+  /** 臂内（含被调展开）存在 cell 写（`$cellSet` / 后缀更新 / 解构 set 标记）
+   *  ——cell 是堆状态，analyze 顶层效应剥离据此保留对应语句。 */
+  hasCellWrites?: boolean;
+}
+
+const CELL_WRITE_OPS: ReadonlySet<string> = new Set([
+  "$cellSet",
+  "$cellPostUpdateAdd",
+  "$cellPostUpdateSub",
+]);
+
+const cellWritePresenceCache = new WeakMap<object, boolean>();
+
+/** 节点子树（含无位置元数据属性）是否含 cell 写。 */
+function containsCellWrite(root: unknown): boolean {
+  if (!root || typeof root !== "object") return false;
+  const cached = cellWritePresenceCache.get(root);
+  if (cached !== undefined) return cached;
+  const stack: unknown[] = [root];
+  let found = false;
+  while (stack.length > 0 && !found) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== "object") continue;
+    if (Array.isArray(cur)) {
+      for (const item of cur) stack.push(item);
+      continue;
+    }
+    const rec = cur as {
+      __nudoCellOp?: string;
+      __nudoCellBind?: { mode?: string };
+    };
+    if (
+      (typeof rec.__nudoCellOp === "string" && CELL_WRITE_OPS.has(rec.__nudoCellOp)) ||
+      rec.__nudoCellBind?.mode === "set"
+    ) {
+      found = true;
+      break;
+    }
+    for (const key of Object.keys(cur)) {
+      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+      const child = (cur as Record<string, unknown>)[key];
+      if (child && typeof child === "object") stack.push(child);
+    }
+  }
+  cellWritePresenceCache.set(root, found);
+  return found;
 }
 
 export function collectForkBindingNamesDetailed(
@@ -3155,6 +3201,9 @@ export function collectForkBindingNamesDetailed(
         : collectFreeAssignedNamesLexical(...ns)
       : collectFreeAssignedNames(...ns);
   const direct = scanNodes(nodes);
+  let hasCellWrites = !lexicalOnly && nodes.some(containsCellWrite);
+  const cellWriteField = (): Pick<ForkBindingNames, "hasCellWrites"> =>
+    hasCellWrites ? { hasCellWrites: true } : {};
   // 无任何调用形节点 ⇒ 扫描必然无产出（不触发边界捕获分析的解析）。
   const dyn =
     trackDynamic && hasAnyCallLike(nodes) ? collectDynamicCallSites(nodes, scopeFns) : undefined;
@@ -3163,7 +3212,7 @@ export function collectForkBindingNamesDetailed(
       ? undefined
       : { untraceableCalls: dyn.untraceableCalls, hasDirectEval: dyn.hasDirectEval };
   if (scopeFns === undefined || scopeFns.size === 0) {
-    return { names: direct, calleeNames: [], ...dynFields };
+    return { names: direct, calleeNames: [], ...dynFields, ...cellWriteField() };
   }
   const seen = new Set<object>();
   const extra: Array<{ node: unknown; inherited: boolean }> = [];
@@ -3208,9 +3257,17 @@ export function collectForkBindingNamesDetailed(
     }
   }
   if (pendingRoots.length > 0) budgetExceeded = true;
+  if (!lexicalOnly && !hasCellWrites) {
+    for (const { node } of extra) {
+      if (containsCellWrite(node)) {
+        hasCellWrites = true;
+        break;
+      }
+    }
+  }
   const budgetField = budgetExceeded ? { budgetExceeded } : {};
   if (extra.length === 0) {
-    return { names: direct, calleeNames: [], ...budgetField, ...dynFields };
+    return { names: direct, calleeNames: [], ...budgetField, ...dynFields, ...cellWriteField() };
   }
   // 逐节点调用：`collectFreeAssignedNames` 的 AST 节点缓存让同一被调函数在
   // 多个 fork 站点只扫一遍（批量调用会把「整批合并结果」缓存到每个节点上）。
@@ -3246,6 +3303,7 @@ export function collectForkBindingNamesDetailed(
     ...(calleeWriters.size > 0 ? { calleeWriters } : {}),
     ...budgetField,
     ...dynFields,
+    ...cellWriteField(),
   };
 }
 

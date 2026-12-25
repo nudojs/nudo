@@ -126,6 +126,7 @@ import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import {
   emitStmtWritebackRebinds,
   emitDestructure,
+  cellBindNamesOf,
   emitParamBinding,
   forkBindingDecls,
   forkJoinBindings,
@@ -1059,11 +1060,22 @@ function emitExpressionStatement(
     assertion !== undefined
       ? `${pad}${assertion.name} = $narrowTypeOf(${assertion.name}, ${JSON.stringify(assertion.typeOf)}, true);`
       : undefined;
-  if (exprRebinds.length > 0 || assertionLine !== undefined) {
+  // Phase 4 cell 原型：模块级 `var` 声明被改写为移动后的 `$cellSet(...)` 语句，
+  // 绑定表须在初始化点按**源名**登记 cell 当前值（而非内部 cell 变量名）。
+  const cellRec = (stmt as unknown as {
+    __nudoCellRecordSource?: string;
+    __nudoCellRecordCell?: string;
+  });
+  const cellRecordLine =
+    depth === 0 && cellRec.__nudoCellRecordSource !== undefined && cellRec.__nudoCellRecordCell !== undefined
+      ? `${pad}$recordBinding(${JSON.stringify(cellRec.__nudoCellRecordSource)}, $cellGet(${cellRec.__nudoCellRecordCell}));`
+      : undefined;
+  if (exprRebinds.length > 0 || assertionLine !== undefined || cellRecordLine !== undefined) {
     return [
       `${pad}${emitTranspileExpression(expr, opts)};`,
       ...exprRebinds,
       ...(assertionLine !== undefined ? [assertionLine] : []),
+      ...(cellRecordLine !== undefined ? [cellRecordLine] : []),
     ].join("\n");
   }
   return `${pad}${emitTranspileExpression(stmt.expression, opts)};`;
@@ -1091,6 +1103,15 @@ function emitVariableDeclaration(
   opts: TranspileOptions,
 ): string {
   const pad = indent(depth);
+  // Phase 4 cell 原型：生成 cell 声明上的元数据。
+  // - `__nudoCellSourceName`：该 cell 对应模块级源绑定名（顶层层记录用源名
+  //   读 cell 值，而不是把内部 cell 变量名/对象登记进绑定表）；
+  // - `__nudoCellInternal`：函数体入口/模块顶提升的内部 cell 声明，跳过它
+  //   自身的 `$recordBinding`（源名记录在原始声明点发射）。
+  const cellDeclMeta = stmt as unknown as {
+    __nudoCellSourceName?: string;
+    __nudoCellInternal?: boolean;
+  };
   // TS enum 声明合并（`enum E` 重复 / `enum E` + `namespace E`）：strip 阶段
   // 合成的运行时对象只表示**一份**投影，而引擎没有枚举对象模型 ⇒ 显式能力
   // 边界（标记是分析面专属，迁移产物不带）。
@@ -1196,7 +1217,13 @@ function emitVariableDeclaration(
       lines.push(`${pad}${declKw} ${d.id.name} = ${init};`);
       // 顶层绑定表（checkSource varAbs / scanLiteralCalls 实参解析）
       if (depth === 0) {
-        lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+        if (cellDeclMeta.__nudoCellSourceName !== undefined) {
+          lines.push(
+            `${pad}$recordBinding(${JSON.stringify(cellDeclMeta.__nudoCellSourceName)}, $cellGet(${d.id.name}));`,
+          );
+        } else if (cellDeclMeta.__nudoCellInternal !== true) {
+          lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+        }
       }
       // P1：表达式位置 mutator（`const x = a.pop()`）同样重绑容器
       // （Bug 164：原 init 仍求值 ⇒ 写回照发）
@@ -1250,11 +1277,15 @@ function emitVariableDeclaration(
     // 登记时机 = 解构绑定**之后**（值已就位）；范围 = 顶层（depth 0）——
     // 块内 / 形参 / catch / for 头的解构子名不是顶层绑定（与 Identifier
     // 分支的 depth 0 口径一致）。
-    if (depth === 0) {
+    if (depth === 0 && cellDeclMeta.__nudoCellInternal !== true) {
       const boundNames = new Set<string>();
       collectPatternNames(d.id, boundNames);
+      const cellBindings = cellBindNamesOf(d.id as Node);
       for (const n of boundNames) {
-        lines.push(`${pad}$recordBinding(${JSON.stringify(n)}, ${n});`);
+        const cell = cellBindings.get(n);
+        lines.push(
+          `${pad}$recordBinding(${JSON.stringify(n)}, ${cell !== undefined ? `$cellGet(${cell})` : n});`,
+        );
       }
     }
   }

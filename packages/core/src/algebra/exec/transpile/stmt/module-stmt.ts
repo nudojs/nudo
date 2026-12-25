@@ -267,8 +267,14 @@ function emitHostExportNamedDeclaration(
           `${pad}__nudoExportLazy(${exported}, () => __nudoBindImport(${spec}, ${JSON.stringify(moduleExportNameOf(s.local))}));`,
         );
       } else {
+        const localName = moduleExportNameOf(s.local);
+        // cell 化模块绑定：specifier local 标识符本身不改写（避免破坏
+        // 导出名读取），getter 经 `$cellGet(cell)` 读当前 cell 值。
+        const cell =
+          (s as unknown as { __nudoCellExportCell?: string })
+            .__nudoCellExportCell ?? opts.cellExports?.get(localName);
         lines.push(
-          `${pad}__nudoExportLazy(${exported}, () => ${moduleExportNameOf(s.local)});`,
+          `${pad}__nudoExportLazy(${exported}, ${hostExportGetter(localName, cell)});`,
         );
       }
     }
@@ -283,9 +289,22 @@ function emitHostExportNamedDeclaration(
       : {}),
   });
   const lines = [inner];
-  for (const name of exportedDeclBindingNames(decl as Statement)) {
-    lines.push(`${pad}__nudoExportLazy(${JSON.stringify(name)}, () => ${name});`);
+  // cell 化导出声明：降级后的声明形态可能已改写（`export let x` → cell
+  // 声明 / `export var x` → `$cellSet` 语句），源导出名由降级期注解保留。
+  const annotatedNames = (stmt as unknown as { __nudoCellExportNames?: string[] })
+    .__nudoCellExportNames;
+  const exportNames = annotatedNames ?? exportedDeclBindingNames(decl as Statement);
+  for (const name of exportNames) {
+    const cell = opts.cellExports?.get(name);
+    lines.push(
+      `${pad}__nudoExportLazy(${JSON.stringify(name)}, ${hostExportGetter(name, cell)});`,
+    );
   }
   return lines.filter((l) => l !== "").join("\n");
+}
+
+/** host live export getter：cell 化绑定经 `$cellGet(cell)` 读当前值。 */
+function hostExportGetter(name: string, cell: string | undefined): string {
+  return cell !== undefined ? `() => $cellGet(${cell})` : `() => ${name}`;
 }
 

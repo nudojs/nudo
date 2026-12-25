@@ -39,7 +39,7 @@ export { $asyncGen, $genYield } from "./runtime/async.ts";
 // Phase 2 lazy COW snapshot for loop/generator snapshot capture.
 export { $snap, $snapFreeze, $forkArmSnap, $forkBaseline, $forkArmInit } from "./runtime/heap-transaction.ts";
 
-// Phase 4 cell prototype (experimental; gated by TranspileOptions.cellPrototype / NUDO_CELL_PROTOTYPE=1).
+// Phase 4 cell-backed lexical bindings (default on; opt out via TranspileOptions.cellPrototype=false / NUDO_CELL_PROTOTYPE=0).
 export {
   $cellNew,
   $cellGet,

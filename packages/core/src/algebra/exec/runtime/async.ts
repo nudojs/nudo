@@ -54,6 +54,7 @@ import { $get } from "./containers/guarded-entry.ts";
 export { generatorProtoProtocolMember } from "./generator-proto.ts";
 import { $call } from "../call.ts";
 import { loopExitsAls } from "../../state/runtime-state.ts";
+import { currentEvalStore } from "../../state/eval-store.ts";
 import { softFrameActiveAls } from "../../state/exit-stacks.ts";
 import { genReturnAtOf, registerGenReturnAt } from "./gen-return-at.ts";
 import {
@@ -767,7 +768,9 @@ interface GenDelegation {
   /** 委托并出的元素（下标漂移校验用——fork 合并后下标失配 → 不转发） */
   els: Abs[];
 }
-const genDelegationStack: GenDelegation[][] = [];
+function genDelegationStack(): GenDelegation[][] {
+  return currentEvalStore().genDelegationStack as GenDelegation[][];
+}
 
 /**
  * A1 步骤 4（2026-11-07）：**挂起点绑定回放**。
@@ -800,7 +803,9 @@ const genDelegationStack: GenDelegation[][] = [];
  * 内层生成器，其 `$yield` 会读到栈顶的外层帧并把快照错记进外层时间轴
  * （`exec-generator-consumption` 的 inner `.return(77)` 钉住过该污染）。
  */
-const genSuspendStack: Array<GenSuspendFrame | undefined> = [];
+function genSuspendStack(): Array<GenSuspendFrame | undefined> {
+  return currentEvalStore().genSuspendStack as Array<GenSuspendFrame | undefined>;
+}
 
 /**
  * A1 步骤 4 真挂起：宿主生成器 live 驱动的共享状态。
@@ -834,9 +839,12 @@ interface GenEffectFrame {
   buckets: MayThrowEffect[][];
   forceFirst: boolean;
 }
-const genEffectStack: Array<GenEffectFrame | undefined> = [];
+function genEffectStack(): Array<GenEffectFrame | undefined> {
+  return currentEvalStore().genEffectStack as Array<GenEffectFrame | undefined>;
+}
 function noteGenEffectBoundary(): void {
-  const f = genEffectStack[genEffectStack.length - 1];
+  const effectStack = genEffectStack();
+  const f = effectStack[effectStack.length - 1];
   if (!f) return;
   const active = softFrameActiveAls.getStore();
   if (f.baselineSoft === undefined || active === undefined || active.length !== f.baselineSoft) {
@@ -861,7 +869,8 @@ function noteGenEffectBoundary(): void {
 
 /** `$yield` / `$yieldStar` 的挂起点标记：记录此刻外层绑定状态。 */
 function noteGenSuspendPoint(count = 1): void {
-  const f = genSuspendStack[genSuspendStack.length - 1];
+  const stack = genSuspendStack();
+  const f = stack[stack.length - 1];
   if (!f) return;
   noteGenSuspendFrameWrite(f);
   const snap = f.hooks.capture();
@@ -1002,13 +1011,13 @@ function makeGenObject(
       // 每次段执行都必须压帧（无钩子时压 undefined 哨兵）——否则嵌在外层
       // 静态收集帧里的内层 live 生成器，其 `$genYield` 会把内层挂起点快照
       // 错记进外层时间轴（与外层 collectGenBody 的哨兵隔离开关同款）。
-      genSuspendStack.push(liveFrame);
+      genSuspendStack().push(liveFrame);
       try {
         const r = loopExitsAls.run(liveExits, () => hostGen!.next());
         done = r.done === true;
         val = r.value;
       } finally {
-        genSuspendStack.pop();
+        genSuspendStack().pop();
       }
     } catch (e) {
       if (isNudoReturn(e)) {
@@ -1632,13 +1641,13 @@ function makeGenObject(
       let threw: Abs | undefined;
       let ctrl: unknown;
       try {
-        genSuspendStack.push(liveFrame);
+        genSuspendStack().push(liveFrame);
         try {
           const r = loopExitsAls.run([...c.exits], () => gen!.next());
           done = r.done === true;
           val = r.value;
         } finally {
-          genSuspendStack.pop();
+          genSuspendStack().pop();
         }
       } catch (e) {
         if (isNudoReturn(e)) {
@@ -2828,11 +2837,11 @@ function collectGenBody(
   const frame: GenSuspendFrame | undefined = hooks
     ? { hooks, timeline: [], enabled: true, lastApplied: 0 }
     : undefined;
-  genSuspendStack.push(frame);
+  genSuspendStack().push(frame);
   // Bug 229：本帧的 yield* 委托表（.return(v) 转发用）——与 yieldStack 平行
   // 压栈，$yieldStar 记入（起始下标 + 元素数 + 委托对象 + 并出元素）。
   const delegations: GenDelegation[] = [];
-  genDelegationStack.push(delegations);
+  genDelegationStack().push(delegations);
   pushMayThrowFrame();
   // A1 fallback 效果时间轴帧（与 genSuspendStack 同款哨兵隔离：无效果帧时
   // 也压一格，避免嵌套生成器的 yield 把效果记进外层桶）。
@@ -2842,7 +2851,7 @@ function collectGenBody(
     buckets: [],
     forceFirst: false,
   };
-  genEffectStack.push(effectFrame);
+  genEffectStack().push(effectFrame);
   let retVal: Abs | undefined;
   let thrown: Abs | undefined;
   let thrownAt: number | undefined;
@@ -2875,10 +2884,10 @@ function collectGenBody(
     // token 再抛路径保持丢弃式（旧行为）；正常/延迟异常路径保留帧内
     // soft 效果挂生成器对象（gate 面：消费点重记，见 registerGenDeferred）
     soft = popMayThrowFrame(controlToken !== undefined);
-    genEffectStack.pop();
+    genEffectStack().pop();
     popYieldCollector();
-    genDelegationStack.pop();
-    genSuspendStack.pop();
+    genDelegationStack().pop();
+    genSuspendStack().pop();
     if (controlToken !== undefined) throw controlToken;
   }
   // A1 步骤 4：时间轴的**终态格** = 体跑完之后、步骤 1 的 finally join
@@ -3159,7 +3168,8 @@ export function $yieldStar(
     // Bug 229：记入本帧委托表（.return(v) 转发用）——起始下标 = 委托元素在
     // 收集序列里的起点；并出元素一并记下（fork 合并致下标漂移时校验失败
     // → 不转发，保守不猜）。
-    const frame = genDelegationStack[genDelegationStack.length - 1];
+    const delegationStack = genDelegationStack();
+    const frame = delegationStack[delegationStack.length - 1];
     if (frame) frame.push({ start: top.els.length, count: els.length, delegate: a, els });
     top.els.push(...els);
     // R1a：委托进生成器对象的 yield 点标 YIELD_DELEGATED_GEN——.throw()

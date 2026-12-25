@@ -310,14 +310,14 @@ export function f(x, cb) { if (x) cb(); return n; }`;
 
   it("严格 transpile / exec：NudoUnsupportedError reason=fork-dynamic-callee", () => {
     try {
-      transpileSource(src);
+      transpileSource(src, { cellPrototype: false });
       expect.unreachable("transpile must throw");
     } catch (e) {
       expect(e).toBeInstanceOf(NudoUnsupportedError);
       expect((e as NudoUnsupportedError).reason).toBe("fork-dynamic-callee");
     }
     try {
-      runTranspiled(src, { mode: "exec" });
+      runTranspiled(src, { mode: "exec", cellPrototype: false });
       expect.unreachable("exec must throw");
     } catch (e) {
       expect(e).toBeInstanceOf(NudoUnsupportedError);
@@ -326,7 +326,7 @@ export function f(x, cb) { if (x) cb(); return n; }`;
   });
 
   it("analyze：只降级受损声明，兄弟声明仍精确", () => {
-    const run = runTranspiled(src, { mode: "analyze" });
+    const run = runTranspiled(src, { mode: "analyze", cellPrototype: false });
     expect(unsupportedRecordsOf(run).map((r) => [r.reason, r.scope])).toEqual([
       ["fork-dynamic-callee", "f"],
     ]);

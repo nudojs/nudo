@@ -5,6 +5,7 @@
  */
 
 import type { Abs } from "./abs.ts";
+import { currentEvalStore } from "./state/eval-store.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
 import { objOf, joinAbs, joinValuesFold } from "./objects.ts";
 import { undefAbs } from "./hof.ts";
@@ -189,10 +190,14 @@ const setTables = new WeakMap<object, SetTable>();
 /** $fork 抽象分支：每侧独立 overlay，避免身份表被另一侧 set 污染。
  *  惰性：无集合写入时不分配 WeakMap（fork 热路径上无 Map/Set 是常态）。 */
 type ArmOverlay = WeakMap<object, { map?: MapTable; set?: SetTable }>;
-let armOverlays: (ArmOverlay | null)[] = [];
+
+/** Per-store arm overlay stack for the current collector scope. */
+function currentArmOverlays(): (ArmOverlay | null)[] {
+  return currentEvalStore().collectionArmOverlays as unknown as (ArmOverlay | null)[];
+}
 
 export function pushCollectionArm(): void {
-  armOverlays.push(null);
+  currentArmOverlays().push(null);
 }
 
 /**
@@ -201,19 +206,20 @@ export function pushCollectionArm(): void {
  * 见 containers/member.ts 的 `setHostMember`）据此决定写落原对象还是落快照副本。
  */
 export function inForkArmScope(): boolean {
-  return armOverlays.length > 0;
+  return currentArmOverlays().length > 0;
 }
 
 export function popCollectionArm(): ArmOverlay | undefined {
-  return armOverlays.pop() ?? undefined;
+  return currentArmOverlays().pop() ?? undefined;
 }
 
 function topArmOverlay(): ArmOverlay {
-  const i = armOverlays.length - 1;
-  let top = armOverlays[i];
+  const overlays = currentArmOverlays();
+  const i = overlays.length - 1;
+  let top = overlays[i];
   if (!top) {
     top = new WeakMap();
-    armOverlays[i] = top;
+    overlays[i] = top;
   }
   return top;
 }
@@ -454,25 +460,28 @@ export function mergeCollectionArms(arms: Array<ArmOverlay | undefined | null>):
 
 /** $fork 用：记录本 fork 探索中被写过的 identity。
  *  惰性：无写入时栈槽为 null（fork 常态），避免每 fork 分配 Set。 */
-let forkTouchedStack: (Set<object> | null)[] = [];
+function currentForkTouchedStack(): (Set<object> | null)[] {
+  return currentEvalStore().collectionForkTouchedStack;
+}
 
 export function beginCollectionFork(): void {
-  forkTouchedStack.push(null);
+  currentForkTouchedStack().push(null);
 }
 
 export function noteCollectionWrite(id: object): void {
-  const i = forkTouchedStack.length - 1;
+  const stack = currentForkTouchedStack();
+  const i = stack.length - 1;
   if (i < 0) return;
-  let top = forkTouchedStack[i];
+  let top = stack[i];
   if (!top) {
     top = new Set();
-    forkTouchedStack[i] = top;
+    stack[i] = top;
   }
   top.add(id);
 }
 
 export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): void {
-  const touched = forkTouchedStack.pop();
+  const touched = currentForkTouchedStack().pop();
   // 无集合写入 → 零 merge（fork 热路径快出）
   if (!touched || touched.size === 0) return;
   // 空臂槽位必须计入 perArm.length（条件写入的 maybeAbsent 依赖臂计数）
@@ -480,8 +489,9 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
   // 嵌套 fork：外层臂 overlay 仍在栈上时，merge 结果只能写入当前臂，
   // 绝不能落盘全局——否则兄弟臂未写时会读到内层污染。
   // 外层臂可能尚未 materialize（惰性 overlay）——commit 时再建，不能落全局。
-  const nested = armOverlays.length > 0;
-  const outerArm = nested ? armOverlays[armOverlays.length - 1] : undefined;
+  const overlays = currentArmOverlays();
+  const nested = overlays.length > 0;
+  const outerArm = nested ? overlays[overlays.length - 1] : undefined;
   const commitMap = (id: object, merged: MapTable): void => {
     if (nested) {
       const outer = topArmOverlay();
@@ -1296,10 +1306,11 @@ function setTableOf(a: Abs): SetTable {
 
 function mapTableForWrite(a: Abs): MapTable {
   noteCollectionWrite(a as object);
-  if (armOverlays.length > 0) {
+  const overlays = currentArmOverlays();
+  if (overlays.length > 0) {
     let base: MapTable | undefined;
-    for (let i = 0; i < armOverlays.length; i++) {
-      const e = armOverlays[i]?.get(a as object);
+    for (let i = 0; i < overlays.length; i++) {
+      const e = overlays[i]?.get(a as object);
       if (e?.map) base = e.map;
     }
     if (!base) base = mapTables.get(a as object);
@@ -1317,8 +1328,9 @@ function mapTableForWrite(a: Abs): MapTable {
 }
 
 function mapTableForRead(a: Abs): MapTable | undefined {
-  for (let i = armOverlays.length - 1; i >= 0; i--) {
-    const entry = armOverlays[i]?.get(a as object);
+  const overlays = currentArmOverlays();
+  for (let i = overlays.length - 1; i >= 0; i--) {
+    const entry = overlays[i]?.get(a as object);
     if (entry?.map) return entry.map;
   }
   return mapTables.get(a as object);
@@ -1326,10 +1338,11 @@ function mapTableForRead(a: Abs): MapTable | undefined {
 
 function setTableForWrite(a: Abs): SetTable {
   noteCollectionWrite(a as object);
-  if (armOverlays.length > 0) {
+  const overlays = currentArmOverlays();
+  if (overlays.length > 0) {
     let base: SetTable | undefined;
-    for (let i = 0; i < armOverlays.length; i++) {
-      const e = armOverlays[i]?.get(a as object);
+    for (let i = 0; i < overlays.length; i++) {
+      const e = overlays[i]?.get(a as object);
       if (e?.set) base = e.set;
     }
     if (!base) base = setTables.get(a as object);
@@ -1347,8 +1360,9 @@ function setTableForWrite(a: Abs): SetTable {
 }
 
 function setTableForRead(a: Abs): SetTable | undefined {
-  for (let i = armOverlays.length - 1; i >= 0; i--) {
-    const entry = armOverlays[i]?.get(a as object);
+  const overlays = currentArmOverlays();
+  for (let i = overlays.length - 1; i >= 0; i--) {
+    const entry = overlays[i]?.get(a as object);
     if (entry?.set) return entry.set;
   }
   return setTables.get(a as object);

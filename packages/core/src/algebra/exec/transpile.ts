@@ -68,6 +68,19 @@ import { lowerCellPrototype } from "./transpile/cell-prototype.ts";
 export { transpileBodyNode } from "./transpile/stmt.ts";
 export { transpileExpression } from "./transpile/expr.ts";
 
+/**
+ * 本次转译是否启用 cell-backed 词法绑定降级（Phase 4 cell 模型）。
+ *
+ * 默认**开启**；显式 opt-out 两条：`opts.cellPrototype === false` 或环境变量
+ * `NUDO_CELL_PROTOTYPE=0`（环境变量 0 优先——调用方未逐次传选项的宿主也能
+ * 整体关掉）。缓存键必须用本函数算出的**有效模式**，不能只看原始 option。
+ */
+export function cellPrototypeEnabled(
+  opts: Pick<TranspileOptions, "cellPrototype"> = {},
+): boolean {
+  return opts.cellPrototype !== false && process.env.NUDO_CELL_PROTOTYPE !== "0";
+}
+
 export function transpileSource(source: string, opts: TranspileOptions = {}): string {
   const file = parseSource(source, opts.filename ? { filename: opts.filename } : undefined);
   return transpileFile(file, { ...opts, source: opts.source ?? source });
@@ -119,16 +132,15 @@ function transpileFileDetailed(
   opts: TranspileOptions,
   wantMeta: boolean,
 ): { code: string; meta: TranspileMeta | null } {
-  // Phase 4 原型 flag（默认关）：只在开启且存在可 cell 化绑定时克隆改写 AST；
-  // 原 parseSource 缓存树保持只读。改写后把生成 cell 名并入 userIdents，让
-  // 发射器内部临时名与 hygiene 占位名避开它们。
+  // Phase 4 cell 降级现已**默认开启**（默认走 cell-backed store-passing 词法
+  // 绑定）；显式 `cellPrototype: false` 或 `NUDO_CELL_PROTOTYPE=0` opt-out。
+  // 只在有效开启且存在可 cell 化绑定时克隆改写 AST（原 parseSource 缓存树
+  // 保持只读）。改写后把生成 cell 名并入 userIdents，让发射器内部临时名与
+  // hygiene 占位名避开它们。
   let targetFile = file;
   let emitOpts = opts;
   let extraRuntimeImports: readonly string[] | undefined;
-  const cellPrototypeOn =
-    opts.cellPrototype === true ||
-    (opts.cellPrototype !== false && process.env.NUDO_CELL_PROTOTYPE === "1");
-  if (cellPrototypeOn) {
+  if (cellPrototypeEnabled(opts)) {
     const lowered = lowerCellPrototype(file, opts);
     if (lowered.changed) {
       targetFile = lowered.file;
@@ -136,16 +148,21 @@ function transpileFileDetailed(
       emitOpts = {
         ...opts,
         userIdents: new Set([...(opts.userIdents ?? []), ...lowered.generatedNames]),
+        ...(lowered.exportCells.size > 0 ? { cellExports: lowered.exportCells } : {}),
+        cellNames: lowered.generatedNames,
       };
     }
   }
   // 元数据按需计算：默认 esm target 的既有调用方不为未使用字段付扫描成本；
   // host target 需要 imports 面生成 live refresh，必须算。
+  // cell 化会改写导出声明形态（`export let x` → cell 声明、`export var x` →
+  // `$cellSet` 语句），元数据必须从**源 AST**（降级前）计算以保留源导出名 /
+  // 顶层声明名；发射仍使用降级后的 targetFile。
   const meta =
-    wantMeta || emitOpts.target === "host" ? computeTranspileMeta(targetFile, emitOpts) : null;
+    wantMeta || emitOpts.target === "host" ? computeTranspileMeta(file, emitOpts) : null;
   // 静态导出名按**源名**算（占位化之前；见下方算子名卫生）。
   const staticExportSourceNames =
-    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(targetFile.program);
+    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(file.program);
   // BUG-164：算子名卫生（模块级 α-重命名）。**就地**改源 AST 里与运行时算子
   // 同名的用户标识符 ⇒ 占位名（发射后原样还原，见 finally）。无冲突时原样
   // 返回且不碰 AST（产物逐字不变）。
