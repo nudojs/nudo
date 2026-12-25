@@ -78,6 +78,8 @@ export type EvalStore = {
   pendingBySnap: WeakMap<object, PendingGroup>;
   materializingSnapshots: boolean;
   writesSinceSnapshotPrune: number;
+  /** Next pending-group count that triggers a dead-snapshot prune (amortized). */
+  pendingPruneAt: number;
   injectedForkBaselines: WeakSet<object>;
   injectedIsolationDepth: number;
   injectedSnapshots: Map<Abs, TargetSnapshot> | null;
@@ -110,6 +112,7 @@ export function createEvalStore(): EvalStore {
     pendingBySnap: new WeakMap(),
     materializingSnapshots: false,
     writesSinceSnapshotPrune: 0,
+    pendingPruneAt: 64,
     injectedForkBaselines: new WeakSet(),
     injectedIsolationDepth: 0,
     injectedSnapshots: null,
@@ -134,6 +137,7 @@ export function resetEvalStore(store: EvalStore): void {
   store.pendingBySnap = new WeakMap();
   store.materializingSnapshots = false;
   store.writesSinceSnapshotPrune = 0;
+  store.pendingPruneAt = 64;
   store.injectedForkBaselines = new WeakSet();
   store.injectedIsolationDepth = 0;
   store.injectedSnapshots = null;

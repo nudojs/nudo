@@ -157,6 +157,39 @@ describe("injected module value fork isolation (aliases / params / callbacks)", 
     expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
   });
 
+  it("export boundary isolates injected paths inside a composite result while restoring baseline", () => {
+    const body = `export function f(c) {
+      const local = { tag: 1 };
+      if (c) { box.meta.note = "A"; }
+      return { box, local, again: box };
+    }`;
+    const box = makeBox();
+    const ex = runModule(body, box);
+    const r = callTranspiledExportFull(ex, "f", [boolAbs(true)]);
+    const text = formatAbs(r.result) ?? "";
+    expect(text).toContain('"A"');
+    expect(text.split('"A"').length - 1).toBeGreaterThanOrEqual(2);
+    expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
+  });
+
+  it("read-only export result shares untouched injected graph; written target is isolated", () => {
+    const body = `export function readBox() { return box; }
+export function writeBox(c) { if (c) { box.meta.note = "A"; } return box; }`;
+    const box = makeBox();
+    const ex = runModule(body, box);
+    const read = callTranspiledExportFull(ex, "readBox", []);
+    expect(read.result).toBe(box);
+    const write = callTranspiledExportFull(ex, "writeBox", [boolAbs(true)]);
+    expect(write.result).not.toBe(box);
+    const boxResult = write.result;
+    const metaSlot = (boxResult.shape as ObjShape).slots.meta!.value;
+    expect(litValue((metaSlot.shape as ObjShape).slots.note!.value)).toEqual({
+      ok: true,
+      value: "A",
+    });
+    expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
+  });
+
   it("nested injected Abs are marked and snapshotted independently", () => {
     const box = makeBox();
     markInjectedModuleValue(box);

@@ -986,6 +986,60 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   （token/target/userIdents，48 tests）；`benchmark/micro/bench-cell.mts` 为可复现夹具
   基准；`lint` / `lint:tests` / `git diff --check` 通过。
 
+**2026-12-26 残余快照 / COW 与导出边界收口**：
+
+- **pending group 簿记摊还**：`EvalStore.pendingPruneAt` 在 `$snap` 建组时按
+  「达到阈值才 prune，prune 后阈值至少翻倍」调度，避免同一同步 tick 内大量
+  存活快照触发 O(n²) prune（500 个 41 节点快照创建从约 24.6ms 降到 2.8–3.0ms）。
+  写检查点每 64 次写做一次有界 dead-group prune，超过
+  `MAX_PENDING_SNAPSHOT_GROUPS = 1024` 时先物化最旧溢出组，写屏障每次扫描
+  的 pending 组数有界（2000 组首次写约 36ms 一次性冻结溢出、后续写约
+  0.18ms/次；500 组首次可达写约 3–6ms，后续无关写约 0.03–0.14ms/次）。
+- **写时物化阈值收窄到 8 可变节点**：`SNAPSHOT_FULL_MATERIALIZE_MAX_NODES`
+  32→8；极小图（≤8）首次可达写/fork 边界仍全量物化并移除组（避免小快照长期
+  挂起屏障），>8 的组走增量路径复制并在 fork 边界保持 pending（不再整图
+  flush）。单次 `$snap` 创建在 17/33/65 节点图上的测量约 2.8/4.4/11.2µs，对比
+  `$copy` 6.1/13.2/23.1µs（见 `benchmark/micro/bench-snapshot.mts`）；首次可达
+  写的路径复制在扁平中等图上可能高于直接 eager copy（33 节点约 29µs vs
+  13µs），换来未写快照零深拷贝与超大图避免整图复制。
+- **侧表快照快路径**：`captureHeapSide` 在无任何注册侧表状态时返回共享空数组
+  （不再每节点分配 34 长度数组）；新增 `applyFreshHeapSide` 只恢复实际捕获
+  到的 codec，新鲜视图不再对 absent 槽逐 codec 调 delete/clear；现有目标
+  restore 仍走 `restoreHeapSide` 清理完整状态。所有 codec 的 absent restore
+  分支经审计均为 delete/no-op。
+- **物化使用共享 memo 的追踪深拷贝**：`copyAbsGraphTracked` 复用 `$copy` 的
+  identity graph 路径（直接迁移侧表/别名/环），把新副本登记进 group
+  `privateNodes` / `isoMemo`；`cloneImmediateShape` 修复 arr/tuple `readonly`
+  元数据丢失，`makeSnapshotView` 为带 `qid` 的 brand 登记身份子树配对，
+  `$copy` 补齐 tuple/arr/obj/eff/sum 的 `fresh-instance-id` 与 obj `view`
+  facet 迁移，cell/optional/readonly/internal/symbolKey 槽与 `fromWrite` 索引
+  标记在拷贝/快照/路径复制中保留。
+- **导出边界按已写注入目标隔离**：`runWithInjectedModuleIsolation` 暴露本次
+  调用实际写过的注入目标集合（`currentInjectedWriteTargets`）；
+  只读调用（集合为空）直接跳过结果遍历与拷贝；有写时
+  `isolateResultFromInjected(root, writtenTargets)` 只复制结果中可达的已写
+  注入节点及其祖先路径，保留别名/环/侧表/readonly 元数据，未触及的本地子树
+  继续共享（不再整图 `$copy`）。对 1,093 节点本地子树 + 1 个注入节点的结果，
+  路径复制与全量 `$copy` 大致同量级（约 0.25–0.31ms vs 0.30ms，取决于形状），
+  空写集合路径为 O(1)（约 50–80ns）。
+- **调用实参阈值保持 32**：`$snap` 裸创建约 9 节点起优于 `$copy`，但调用点
+  记录快照还付 batch/observer 建组成本且被调可能写实参；实测把阈值降到 8 后
+  20 节点只读调用夹具 700 次从 53ms 退化到 94ms，因此维持 ≤32 个可变节点
+  用 `$copy`、大图用 `$snap` + `keepPending`（closed batch 上限 64）。
+- **仍保留 `$copy` 的路径（有意）**：循环 unpack 与生成器 restore（活绑定需要
+  独立可变图；`$snap` 视图的写屏障隔离的是历史/快照侧而非活绑定侧，直接写入
+  活绑定会让嵌套写改到源对象而视图指向旧副本）、`copyEscapedForkArm` 逃逸臂
+  值、注入模块 `$forkBaseline`/`$forkArmInit` 深基线、`run.ts` D1 宿主实参
+  `shapeExportCallArgs`、`structuredClone` 的 `snapshotAbs`、以及显式 opt-out
+  的 legacy 协议。这些路径保持完整深拷贝以维持别名/逃逸/宿主隔离边界。
+- **回归与测量**：新增
+  `packages/core/src/algebra/__tests__/snapshot-metadata-boundary.test.ts`
+  （readonly/slot/fromWrite/brand pair/嵌套环/注入路径复制/写集合/组上限），
+  扩展 `call-arg-lazy-snapshot.test.ts`（lazy 子数组 readonly）、
+  `injected-module-fork-isolation.test.ts`（只读共享 vs 写入隔离 composite
+  result）；`benchmark/micro/bench-snapshot.mts` 为可复现夹具；`$copy` 默认路径
+  与基线 worktree 交替微基准比值 0.99–1.02（9/41/121 节点）。
+
 **诚实边界**：
 
 - 这是**事务堆 + cell-backed 词法位置**的 store-passing kernel；不是把 `Abs` 改成

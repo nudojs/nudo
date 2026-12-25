@@ -294,6 +294,9 @@ function cloneSlot(v: Slot, value: Abs): Slot {
   return out;
 }
 
+/** Optional tracking sink used by lazy snapshot materialization (see copy graph helper below). */
+let trackedCopies: Abs[] | undefined;
+
 function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
   const s = a.shape;
   // 叶子形状：不可变、不进 memo、无环 ⇒ 拷贝可原样返回（共享安全）。
@@ -321,11 +324,13 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       a.conf,
     );
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     for (const el of s.elements) elements.push(copyWithMemo(el, memo));
     // rest 槽必须随快照迁移（与 hof snapshotAbs 同口径），否则副本丢尾段
     if (s.rest) (next.shape as Extract<Shape, { k: "tuple" }>).rest = copyWithMemo(s.rest, memo);
     if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
+    migrateFreshInstance(a, next);
     migrateExternalSource(a, next);
     return next;
   }
@@ -337,9 +342,11 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
       a.conf,
     );
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     (next.shape as Extract<Shape, { k: "arr" }>).element = copyWithMemo(s.element, memo);
     if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
+    migrateFreshInstance(a, next);
     migrateExternalSource(a, next);
     return next;
   }
@@ -351,6 +358,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // 归一化与 abs() 同口径。
     const shape: Extract<Shape, { k: "obj" }> = { k: "obj", slots };
     if (s.open) shape.open = true;
+    if (s.view) shape.view = s.view;
     const next: Abs = {
       shape,
       term: a.term,
@@ -359,6 +367,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     };
     noteHeapBorn(next);
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     // `for...in` + hasOwn（own-only 语义与 Object.keys 相同，不枚举继承
     // 属性），避免每节点分配 Object.keys 结果数组（ABS-17 夹具 N=800 每次
     // analyze 约 392 万 obj 副本）；不用 `Object.entries` 是为了免掉每个
@@ -416,6 +425,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // @@iterator 槽）：侧表随副本迁移，否则臂内消费点
     // 重放查不到副本（延迟异常静默丢弃，L2 假阴）
     copyMatchIterTables(a, next);
+    migrateFreshInstance(a, next);
     migrateExternalSource(a, next);
     return next;
   }
@@ -441,6 +451,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     };
     noteHeapBorn(next);
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     if (s.paramTypes) {
       const ps = s.paramTypes;
       const out = new Array<Abs>(ps.length);
@@ -490,6 +501,7 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // 指回自身）也由 memo 终止。
     const next = abs({ ...s, shape: unknown }, a.term, a.pred, a.conf);
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     (next.shape as Extract<Shape, { k: "brand" }>).shape = copyWithMemo(s.shape, memo);
     // 身份键 × 就地写：副本可独立于源被改 ⇒ 源与副本各登记身份子树（abs.ts）
     if (s.qid !== undefined) tagIdentitySubtreePair(s, next.shape as Extract<Shape, { k: "brand" }>);
@@ -515,16 +527,19 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // 复制 inner，fork 后拒绝臂/悬挂面静默丢失）。
     const next = abs({ ...s, inner: unknown }, a.term, a.pred, a.conf);
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     (next.shape as Extract<Shape, { k: "eff" }>).inner = copyWithMemo(s.inner, memo);
     if (s.rejected) (next.shape as Extract<Shape, { k: "eff" }>).rejected = copyWithMemo(s.rejected, memo);
     if (a.facets !== undefined) next.facets = a.facets;
     migrateInvariants(a, next);
+    migrateFreshInstance(a, next);
     migrateExternalSource(a, next);
     return next;
   }
   if (s.k === "sum") {
     const next = abs({ k: "sum", members: [] }, a.term, a.pred, a.conf);
     memo.set(a, next);
+    if (trackedCopies !== undefined) trackedCopies.push(next);
     (next.shape as Extract<Shape, { k: "sum" }>).members = s.members.map((m) => copyWithMemo(m, memo));
     if (a.facets !== undefined) next.facets = a.facets;
     // 所有可能挂 extState/propFlags 的形状都必须迁移不变性侧表（与
@@ -532,12 +547,33 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     // markEntryDomainAbs）就挂在 sum 上——fork/调用边界快照丢标记会把
     // `x?: T` 的 nullish 臂重新折成「无入口 throws」（BUG-208 回退）。
     migrateInvariants(a, next);
+    migrateFreshInstance(a, next);
     migrateExternalSource(a, next);
     return next;
   }
   // prim / never / any / unknown：已在函数开头返回（不可变、不进 memo、无环）。
   // 保留本行只为让 switch 的形状覆盖在类型层闭合（运行期不可达）。
   return a;
+}
+
+/**
+ * Internal snapshot materialization helper: copy `a`'s reachable graph with
+ * the shared identity memo while collecting every newly allocated copy into
+ * `created`. Leaf values and memo hits allocate nothing and are not reported.
+ * Not part of the public API surface.
+ */
+export function copyAbsGraphTracked(
+  a: Abs,
+  memo: WeakMap<object, Abs>,
+  created: Abs[],
+): Abs {
+  const prev = trackedCopies;
+  trackedCopies = created;
+  try {
+    return copyWithMemo(a, memo);
+  } finally {
+    trackedCopies = prev;
+  }
 }
 
 /** 对象字面量 → Abs obj（槽位写走 setSlot，`__proto__` 不踩宿主 setter） */

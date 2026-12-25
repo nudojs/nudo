@@ -31,20 +31,52 @@ export type HeapSideCodec = {
 };
 
 const codecs: HeapSideCodec[] = [];
+/** Shared empty capture result for nodes with no registered side-table state. */
+const NO_HEAP_SIDE: HeapSideState[] = [];
 
 export function registerHeapSideCodec(codec: HeapSideCodec): void {
   codecs.push(codec);
 }
 
+/**
+ * Capture all registered side state for `target`. The result array is only
+ * allocated when at least one codec reports state; the common no-side-state
+ * node returns a shared empty array so snapshot creation / path-copy does not
+ * pay per-node array allocation for absent tables.
+ */
 export function captureHeapSide(target: Abs): HeapSideState[] {
-  const out = new Array<HeapSideState>(codecs.length);
-  for (let i = 0; i < codecs.length; i++) out[i] = codecs[i]!.capture(target);
-  return out;
+  let out: HeapSideState[] | undefined;
+  for (let i = 0; i < codecs.length; i++) {
+    const state = codecs[i]!.capture(target);
+    if (state !== HEAP_SIDE_ABSENT) {
+      if (out === undefined) {
+        out = new Array<HeapSideState>(codecs.length);
+        out.fill(HEAP_SIDE_ABSENT);
+      }
+      out[i] = state;
+    }
+  }
+  return out ?? NO_HEAP_SIDE;
 }
 
+/** Restore an existing target: absent entries must clear stale side state. */
 export function restoreHeapSide(target: Abs, states: HeapSideState[]): void {
   for (let i = 0; i < codecs.length; i++) {
     codecs[i]!.restore(target, states[i] ?? HEAP_SIDE_ABSENT);
+  }
+}
+
+/**
+ * Apply captured state to a freshly-created snapshot view. A fresh view has no
+ * pre-existing side state, so absent entries need no cleanup pass; only codecs
+ * that actually captured state run (none when `states` is the empty sentinel).
+ */
+export function applyFreshHeapSide(target: Abs, states: HeapSideState[]): void {
+  if (states.length === 0) return;
+  for (let i = 0; i < codecs.length; i++) {
+    const state = states[i];
+    if (state === undefined || state === HEAP_SIDE_ABSENT) continue;
+    codecs[i]!.restore(target, state);
   }
 }
 

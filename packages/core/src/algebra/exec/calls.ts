@@ -121,8 +121,10 @@ function isCuratedNamespaceProjection(fn: unknown): boolean {
   return impl?.body === noBody && impl.apply !== undefined;
 }
 
-/** 深拷贝上限（与 heap-transaction 的 small-group 阈值同值）：超过它的参数图
- *  改用 `$snap` 惰性 COW 视图，未写子树不分配副本。 */
+/** Call-argument snapshot limit: above this mutable-node count use lazy `$snap`
+ *  views instead of eager `$copy` (measured crossover is ~9 nodes for bare
+ *  snapshots, but recorded call args also pay batch/observer setup and can be
+ *  mutated by the callee, so medium graphs keep the eager copy). */
 const LAZY_SNAPSHOT_NODE_LIMIT = 32;
 /** 跨作用域仍需保持待处理状态的惰性批次上限（防止旧分析作用域的图长期滞留扫描面）。 */
 const MAX_CLOSED_LAZY_BATCHES = 64;
@@ -375,28 +377,6 @@ function createLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
   return batch;
 }
 
-/** cloneImmediateShape 不搬 arr/tuple 的 readonly 标记；记录快照保持与 $copy 同形。 */
-function restoreSnapshotReadonly(src: Abs, view: Abs): void {
-  if (view === src) return;
-  if (
-    src.shape.k === "arr" &&
-    src.shape.readonly === true &&
-    view.shape.k === "arr" &&
-    view.shape.readonly !== true
-  ) {
-    view.shape.readonly = true;
-    return;
-  }
-  if (
-    src.shape.k === "tuple" &&
-    src.shape.readonly === true &&
-    view.shape.k === "tuple" &&
-    view.shape.readonly !== true
-  ) {
-    view.shape.readonly = true;
-  }
-}
-
 /**
  * 入参记录快照：叶子形状不可变、直接共享；小图（≤32 可变节点）保持原样
  * 深拷贝；大图用 `$snap` 惰性 COW 视图（heap transaction 在写入时物化/路径
@@ -421,7 +401,6 @@ function snapshotCallArgs(args: Abs[]): Abs[] {
     const m = memo ??= new WeakMap<object, Abs>();
     const s = store ??= currentEvalStore();
     const view = $snap(a, m);
-    restoreSnapshotReadonly(a, view);
     const group = s.pendingBySnap.get(view as object);
     if (group !== undefined) {
       group.keepPending = true;

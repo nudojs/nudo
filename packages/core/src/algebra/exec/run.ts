@@ -119,7 +119,8 @@ import { NudoThrow, isNudoThrow } from "../diagnostics/nudo-throw.ts";
 import { isNudoReturn, runWithLoopExits, takeLoopExits, takeThrowExits } from "../state/exit-stacks.ts";
 import { $isForkExit } from "./runtime/control.ts";
 import {
-  absGraphReachesInjected,
+  currentInjectedWriteTargets,
+  isolateResultFromInjected,
   runWithInjectedModuleIsolation,
 } from "./runtime/heap-transaction.ts";
 import { asAbsVal, callWithNewTargetReset } from "../state/runtime-state.ts";
@@ -1765,8 +1766,12 @@ export function callTranspiledExportFull(
           // session end: copy it while the post-analysis (possibly joined) state
           // is visible so return values keep this call's state without mutating
           // the shared baseline.
-          if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
-            result = { ...result, result: $copy(result.result) };
+          if (isAbsLike(result.result)) {
+            const written = currentInjectedWriteTargets();
+            if (written === undefined || written.size > 0) {
+              const isolated = isolateResultFromInjected(result.result, written);
+              if (isolated !== result.result) result = { ...result, result: isolated };
+            }
           }
           return result;
         });

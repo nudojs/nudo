@@ -11,7 +11,7 @@
  * snapshotted/merged for that frame (its in-arm mutations survive unchanged).
  */
 import type { Abs, Shape } from "../../abs.ts";
-import { cloneAbsFacets, confJoin, isAbsLike, noteInPlaceWrite } from "../../abs.ts";
+import { cloneAbsFacets, confJoin, isAbsLike, noteInPlaceWrite, tagIdentitySubtreePair } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
 import { fnProtoOf } from "../../state/class-registry.ts";
 import {
@@ -28,9 +28,10 @@ import {
   setHeapWriteHandler,
   type HeapWriteTarget,
 } from "../../state/heap-barrier.ts";
-import { $copy, registerLiveSnapshotCopy } from "./containers/obj.ts";
+import { $copy, copyAbsGraphTracked, registerLiveSnapshotCopy } from "./containers/obj.ts";
 import { isInjectedModuleValue } from "../../diagnostics/module-init.ts";
 import {
+  applyFreshHeapSide,
   applyMergedHeapSide,
   captureHeapSide,
   restoreHeapSide,
@@ -81,9 +82,19 @@ export { noteHeapWrite };
 // graph is never mutated stay lazy (O(immediate slots) at creation, no deep
 // copy), and unrelated writes do not materialize them (reachability check).
 // ---------------------------------------------------------------------------
-/** 小图快照仍在首次可达写/边界全量物化并移除组（避免长期待处理组拖慢
- * 普通求值）；超过该节点数的图走增量路径复制，避免整图深拷贝 OOM。 */
-const SNAPSHOT_FULL_MATERIALIZE_MAX_NODES = 32;
+/**
+ * Very small snapshot groups still materialize fully and drop their pending
+ * group on the first reachable write / fork boundary (cheap, avoids keeping the
+ * write barrier installed for tiny snapshots). Larger groups use incremental
+ * path-copy instead: 2026-12-26 measurement showed path-copy is faster than
+ * full materialization from ~9 mutable nodes on and avoids whole-graph copies
+ * for large graphs (debug OOM regression).
+ */
+const SNAPSHOT_FULL_MATERIALIZE_MAX_NODES = 8;
+/** Hard cap on live pending groups per store: beyond this, the oldest group is
+ * materialized (frozen) so each write checkpoint scans a bounded population
+ * instead of degrading linearly with every recorded call / captured view. */
+const MAX_PENDING_SNAPSHOT_GROUPS = 1024;
 
 function isLeafShape(k: Shape["k"]): boolean {
   return k === "prim" || k === "never" || k === "any" || k === "unknown";
@@ -226,6 +237,7 @@ function isolateChildrenOf(
   memo: WeakMap<object, Abs>,
   privateNodes: WeakSet<object>,
   done: WeakSet<object>,
+  created: Abs[],
 ): void {
   if (done.has(view as object)) return;
   done.add(view as object);
@@ -233,21 +245,22 @@ function isolateChildrenOf(
     if (!isAbsLike(child)) return child;
     if (isLeafShape(child.shape.k)) return child;
     if (privateNodes.has(child as object)) {
-      isolateChildrenOf(child, memo, privateNodes, done);
+      isolateChildrenOf(child, memo, privateNodes, done, created);
       return child;
     }
     const hit = memo.get(child as object);
     if (hit) {
       privateNodes.add(hit as object);
-      isolateChildrenOf(hit, memo, privateNodes, done);
+      isolateChildrenOf(hit, memo, privateNodes, done, created);
       return hit;
     }
-    const copy = makeSnapshotView(child);
-    const side = captureHeapSide(child);
-    restoreHeapSide(copy, side);
-    memo.set(child as object, copy);
-    privateNodes.add(copy as object);
-    isolateChildrenOf(copy, memo, privateNodes, done);
+    // Deep-copy the whole unshared child subtree in one identity-graph pass
+    // (shared `$copy` memo/fast path: direct side-table migrations, DAG/cycle
+    // safe) instead of per-node snapshot views + side-codec capture/restore.
+    created.length = 0;
+    const copy = copyAbsGraphTracked(child, memo, created);
+    for (let i = 0; i < created.length; i++) privateNodes.add(created[i]! as object);
+    isolateChildrenOf(copy, memo, privateNodes, done, created);
     return copy;
   });
 }
@@ -273,8 +286,9 @@ function materializeGroup(group: PendingGroup): void {
     group.privateNodes.add(rec.snap as object);
   }
   const done = new WeakSet<object>();
+  const created: Abs[] = [];
   for (const rec of live) {
-    isolateChildrenOf(rec.snap, memo, group.privateNodes, done);
+    isolateChildrenOf(rec.snap, memo, group.privateNodes, done, created);
   }
 }
 
@@ -345,8 +359,7 @@ function isolateGroupForWrite(group: PendingGroup, target: Abs): "none" | "full"
       return existingIso;
     }
     const copy = makeSnapshotView(n);
-    const side = captureHeapSide(n);
-    restoreHeapSide(copy, side);
+    applyFreshHeapSide(copy, captureHeapSide(n));
     group.isoMemo.set(n as object, copy);
     group.privateNodes.add(copy as object);
     repl.set(n, copy);
@@ -389,8 +402,8 @@ function reachableNodeCount(group: PendingGroup): number {
   return count;
 }
 
-/** 在 fork 边界/周期清理**小图** pending snapshot（全量物化后移除组）；
- * 大图组保持 pending，由写屏障增量路径复制。 */
+/** 在 fork 边界/周期清理**极小图** pending snapshot（全量物化后移除组）；
+ * 其余组保持 pending，由写屏障增量路径复制（不再在边界整图 flush）。 */
 function materializeSmallPendingSnapshots(store: EvalStore): void {
   if (store.pendingGroups.length === 0) return;
   const small: PendingGroup[] = [];
@@ -429,6 +442,19 @@ function prunePendingGroups(store: EvalStore): void {
   }
 }
 
+/**
+ * Amortized prune scheduling: when many snapshot views stay live in one
+ * synchronous analysis turn, re-scanning every group on each new snapshot or
+ * write is quadratic. Prune when the population reaches `pendingPruneAt`, then
+ * double the threshold if most groups are still live; dead groups below the
+ * threshold are bounded in number and still get pruned at write checkpoints.
+ */
+function runPendingPrune(store: EvalStore): void {
+  prunePendingGroups(store);
+  store.pendingPruneAt = Math.max(64, store.pendingGroups.length * 2);
+  store.writesSinceSnapshotPrune = 0;
+}
+
 /** Test/debug surface for pending snapshot bookkeeping (no public API). */
 export function pendingSnapshotDebugForTest(store: EvalStore = currentEvalStore()): {
   groups: number;
@@ -447,7 +473,7 @@ export function pendingSnapshotDebugForTest(store: EvalStore = currentEvalStore(
 }
 
 export function prunePendingSnapshotsForTest(store: EvalStore = currentEvalStore()): void {
-  prunePendingGroups(store);
+  runPendingPrune(store);
   rebuildPendingMaps(store);
 }
 
@@ -482,9 +508,22 @@ function materializeGroups(store: EvalStore, groups: PendingGroup[]): void {
 
 function materializeForWrite(store: EvalStore, target: HeapWriteTarget): void {
   if (store.pendingGroups.length === 0) return;
-  if (store.pendingGroups.length > 32 || ++store.writesSinceSnapshotPrune >= 64) {
+  if (store.pendingGroups.length > MAX_PENDING_SNAPSHOT_GROUPS) {
+    // Freeze the oldest overflow snapshots once so repeated writes scan a
+    // bounded population. Snapshot-only workloads never pay this copy; it is
+    // charged at the first write checkpoint.
+    const overflow = store.pendingGroups.length - MAX_PENDING_SNAPSHOT_GROUPS;
+    materializeGroups(store, store.pendingGroups.slice(0, overflow));
+    store.pendingPruneAt = Math.max(64, store.pendingGroups.length * 2);
     store.writesSinceSnapshotPrune = 0;
+  } else if (++store.writesSinceSnapshotPrune >= 64) {
+    // Population is capped here, so periodic dead-group pruning is bounded.
+    store.writesSinceSnapshotPrune = 0;
+    const before = store.pendingGroups.length;
     prunePendingGroups(store);
+    if (store.pendingGroups.length < before) {
+      store.pendingPruneAt = Math.max(64, store.pendingGroups.length * 2);
+    }
   }
   const snapGroup = store.pendingBySnap.get(target as object);
   if (snapGroup) {
@@ -516,7 +555,7 @@ function materializeForWrite(store: EvalStore, target: HeapWriteTarget): void {
  * transaction rollback/merge mutates shared targets in place). */
 export function materializePendingSnapshots(store: EvalStore = currentEvalStore()): void {
   if (store.pendingGroups.length === 0 || store.materializingSnapshots) return;
-  prunePendingGroups(store);
+  runPendingPrune(store);
   materializeGroups(store, store.pendingGroups.slice());
 }
 
@@ -535,7 +574,7 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   if (hit) return hit;
   let group = store.groupByMemo.get(m as object);
   if (!group) {
-    if (store.pendingGroups.length > 64) prunePendingGroups(store);
+    if (store.pendingGroups.length >= store.pendingPruneAt) runPendingPrune(store);
     group = {
       memoRef: new WeakRef(m),
       records: [],
@@ -547,8 +586,7 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
     store.pendingGroups.push(group);
   }
   const view = makeSnapshotView(a);
-  const side = captureHeapSide(a);
-  restoreHeapSide(view, side);
+  applyFreshHeapSide(view, captureHeapSide(a));
   m.set(a as object, view);
   group.isoMemo.set(a as object, view);
   group.privateNodes.add(view as object);
@@ -572,7 +610,7 @@ export function absGraphReachesInjected(a: Abs): boolean {
   return graphReachesInjected(a);
 }
 
-function graphReachesInjected(a: Abs): boolean {
+function graphReachesInjected(a: Abs, targets?: ReadonlyMap<Abs, unknown>): boolean {
   const seen = new Set<object>();
   const stack: Abs[] = [a];
   while (stack.length > 0) {
@@ -581,14 +619,90 @@ function graphReachesInjected(a: Abs): boolean {
     const id = cur as object;
     if (seen.has(id)) continue;
     seen.add(id);
-    if (isInjectedModuleValue(cur)) return true;
+    const hit = targets !== undefined ? targets.has(cur) : isInjectedModuleValue(cur);
+    if (hit) return true;
     if (isLeafShape(cur.shape.k)) continue;
+    let leafHit = false;
     eachMutableChild(cur, (child) => {
-      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return;
+      if (!isAbsLike(child)) return;
+      if (isLeafShape(child.shape.k)) {
+        if (targets !== undefined ? targets.has(child) : isInjectedModuleValue(child)) {
+          leafHit = true;
+        }
+        return;
+      }
       if (!seen.has(child as object)) stack.push(child);
     });
+    if (leafHit) return true;
   }
   return false;
+}
+
+/** Written injected-module targets for the active export call, if isolation is on. */
+export function currentInjectedWriteTargets(): ReadonlyMap<Abs, unknown> | undefined {
+  const snapshots = currentEvalStore().injectedSnapshots;
+  return snapshots === null ? undefined : snapshots;
+}
+
+/**
+ * Export-boundary result isolation for injected module state. When a result
+ * graph reaches module-injected Abs nodes (which are restored in place at the
+ * end of the call), only those nodes and their ancestor paths need private
+ * copies; untouched local subtrees stay shared instead of deep-copying the
+ * entire result graph. Aliases, cycles, side tables, readonly metadata and
+ * declared-brand identity pairs are preserved via the same shallow-view
+ * machinery used by heap transactions. Returns `root` unchanged when no
+ * injected value is reachable.
+ */
+export function isolateResultFromInjected(
+  root: Abs,
+  targets?: ReadonlyMap<Abs, unknown>,
+): Abs {
+  if (!isAbsLike(root) || isLeafShape(root.shape.k)) return root;
+  if (targets !== undefined && targets.size === 0) return root;
+  if (!graphReachesInjected(root, targets)) return root;
+  const isTarget = (a: Abs): boolean =>
+    targets !== undefined ? targets.has(a) : isInjectedModuleValue(a);
+  const hits = new Map<Abs, boolean>();
+  const onPath = new Set<Abs>();
+  const clones = new Map<Abs, Abs>();
+  const visit = (a: Abs): boolean => {
+    if (isLeafShape(a.shape.k)) return isTarget(a);
+    const memo = hits.get(a);
+    if (memo !== undefined) return memo;
+    // Conservative back-edge handling: an in-progress cycle returns true so
+    // every cycle member that can loop to an injected node is cloned.
+    if (onPath.has(a)) return true;
+    onPath.add(a);
+    let reach = isTarget(a);
+    eachMutableChild(a, (child) => {
+      if (!isAbsLike(child)) return;
+      if (isLeafShape(child.shape.k)) {
+        if (isTarget(child)) reach = true;
+        return;
+      }
+      if (visit(child)) reach = true;
+    });
+    onPath.delete(a);
+    hits.set(a, reach);
+    if (reach) {
+      const view = makeSnapshotView(a);
+      applyFreshHeapSide(view, captureHeapSide(a));
+      clones.set(a, view);
+    }
+    return reach;
+  };
+  if (!visit(root)) return root;
+  for (const view of clones.values()) {
+    mapViewChildrenOf(view, (child) => {
+      if (!isAbsLike(child)) return child;
+      return clones.get(child as Abs) ?? child;
+    });
+  }
+  const out = clones.get(root);
+  if (!out) return root;
+  if (root.shape.k === "tuple" || root.shape.k === "arr") registerLiveSnapshotCopy(out, root);
+  return out;
 }
 
 export function $forkBaseline(a: Abs, memo?: WeakMap<object, Abs>): Abs {
@@ -619,8 +733,7 @@ function shallowArmCopy(a: Abs, memo: WeakMap<object, Abs>): Abs {
   const hit = memo.get(a as object);
   if (hit) return hit;
   const copy = makeSnapshotView(a);
-  const side = captureHeapSide(a);
-  restoreHeapSide(copy, side);
+  applyFreshHeapSide(copy, captureHeapSide(a));
   if (a.shape.k === "tuple" || a.shape.k === "arr") registerLiveSnapshotCopy(copy, a);
   memo.set(a as object, copy);
   if (a.shape.k === "sum" && copy.shape.k === "sum") {
@@ -715,8 +828,7 @@ function buildArmView(root: Abs, top: ArmFrame): Abs {
   for (const n of need) {
     if (views.get(n as object) !== undefined) continue;
     const view = makeSnapshotView(n);
-    const side = captureHeapSide(n);
-    restoreHeapSide(view, side);
+    applyFreshHeapSide(view, captureHeapSide(n));
     views.set(n as object, view);
     created.push(view);
   }
@@ -809,8 +921,11 @@ export function cloneImmediateShape(s: Shape): Shape {
       if (s.view) shape.view = s.view;
       return shape;
     }
-    case "arr":
-      return { k: "arr", element: s.element };
+    case "arr": {
+      const shape: Extract<Shape, { k: "arr" }> = { k: "arr", element: s.element };
+      if (s.readonly === true) shape.readonly = true;
+      return shape;
+    }
     case "tuple": {
       const shape: Extract<Shape, { k: "tuple" }> = {
         k: "tuple",
@@ -818,6 +933,7 @@ export function cloneImmediateShape(s: Shape): Shape {
       };
       if (s.rest) shape.rest = s.rest;
       if (s.holes) shape.holes = s.holes.slice();
+      if (s.readonly === true) shape.readonly = true;
       return shape;
     }
     case "fn": {
@@ -856,8 +972,9 @@ export function cloneImmediateShape(s: Shape): Shape {
 }
 
 function makeSnapshotView(target: Abs): Abs {
+  const shape = cloneImmediateShape(target.shape);
   const view: Abs = {
-    shape: cloneImmediateShape(target.shape),
+    shape,
     term: target.term,
     pred: target.pred,
     conf: target.conf,
@@ -865,13 +982,19 @@ function makeSnapshotView(target: Abs): Abs {
   if (target.pathNote !== undefined) view.pathNote = target.pathNote;
   if (target.facets !== undefined) view.facets = cloneAbsFacets(target.facets);
   noteHeapBorn(view);
+  // Declared-brand identity is keyed by qid/args; a clone is initially equal
+  // to the source, so register the identity pair exactly like `$copy` does.
+  // A later in-place write on either side then strips its own identity.
+  if (shape.k === "brand" && shape.qid !== undefined && target.shape.k === "brand") {
+    tagIdentitySubtreePair(target.shape, shape);
+  }
   return view;
 }
 
 function snapshotTarget(target: Abs): TargetSnapshot {
   const view = makeSnapshotView(target);
   const side = captureHeapSide(target);
-  restoreHeapSide(view, side);
+  applyFreshHeapSide(view, side);
   return { view, side };
 }
 
@@ -960,7 +1083,7 @@ function noteHeapWriteImpl(store: EvalStore, target: Abs, seen?: Set<Abs>): void
 }
 
 export function beginHeapFork(store: EvalStore = currentEvalStore()): void {
-  // B7：小图快照仍在边界全量物化并移除；大图组保留 pending，写屏障按目标
+  // B7：极小图快照仍在边界全量物化并移除；其余组保留 pending，写屏障按目标
   // 增量路径复制，避免每次 fork 把大图整图深拷贝（debug@3.2.7 OOM）。
   materializeSmallPendingSnapshots(store);
   const frame: ForkFrame = { startSeq: currentHeapAllocationSeq(), arms: [] };

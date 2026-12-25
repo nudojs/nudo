@@ -140,6 +140,46 @@ describe("call argument snapshots (lazy large graphs)", () => {
     expect(numAt(slotsOf(slug).v!.value)).toBe(0);
   });
 
+  it("preserves readonly metadata on lazily snapshot-cloned child arrays/tuples", () => {
+    const src = `
+      function touch(o) {
+        o.roTuple.push(3);
+        o.roArr.push(9);
+        return 1;
+      }
+      export function f(o) { return touch(o); }
+    `;
+    const roTuple = abs(
+      { k: "tuple", elements: [numLit(1), numLit(2)], readonly: true },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const roArr = abs(
+      { k: "arr", element: numLit(1), readonly: true },
+      undefined,
+      undefined,
+      "exact",
+    );
+    withCollector((records) => {
+      const run = runTranspiled(src, { mode: "analyze" });
+      const slots: SlotMap = {};
+      for (let i = 0; i < 40; i++) slots[`g${i}`] = { value: objOf({ v: { value: numLit(i) } }) };
+      slots.roTuple = { value: roTuple };
+      slots.roArr = { value: roArr };
+      const root = objOf(slots);
+      callTranspiledExportFull(run, "f", [root]);
+      const rec = records.find((r) => r.fnName === "touch");
+      expect(rec).toBeDefined();
+      const arg = rec!.args[0]!;
+      const snapTuple = slotsOf(arg).roTuple!.value;
+      expect((snapTuple.shape as { readonly?: boolean }).readonly).toBe(true);
+      expect((snapTuple.shape as { elements: Abs[] }).elements).toHaveLength(2);
+      const snapArr = slotsOf(arg).roArr!.value;
+      expect((snapArr.shape as { readonly?: boolean }).readonly).toBe(true);
+    });
+  });
+
   it("generated export boundary still isolates external mutable args (D1)", () => {
     const src = `
       function touch(o) { o.g0.v = 5; }
