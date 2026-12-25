@@ -106,14 +106,14 @@
 
 | 面 | 状态 / 开关 | 冻结与发布口径 |
 |---|---|---|
-| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub`（`@nudojs/core/exec`）+ `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=1` | **实验，默认关闭**；仅显式开启时转译产物才引用/导入这些名字，默认产物逐字不变 | 刻意列入 `public-api.snapshot.json` 只为让误增/误删可见；**不受 `./exec` 冻结承诺保护**，可在正式 Phase 4 决策前随 changeset 改名/移除。Phase 4 全量 cell 化仍暂缓 |
+| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub`（`@nudojs/core/exec`）+ `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=0` | **默认开启（2026-12-25 store-passing 重写）；`cellPrototype:false` / `NUDO_CELL_PROTOTYPE=0` opt-out** | cell helper 仅在源含可 cell 化绑定时按需导入；仍不受 `./exec` 冻结承诺保护，可在后续 changeset 调整。 |
 | guard / schema / standard 0.x | 实验 pre-1.0，支持矩阵见 §2 | minor 可破坏；不承诺与 1.x 同等兼容 |
 | inlay / template / denote / language 等渲染面 | 实验性展示辅助（`packages/core/PUBLIC_API.md`） | 无兼容承诺；不进入分析/校验决策 |
 
 ## 6. 已接受的语义边界（不是静默跳过）
 
 - **生成器体时间轴**：线性安全体已编译为真挂起（`function*` + `$gen(..., live=true)`）；fallback 体（分支/循环/try/`yield*`/async generator）仍在首次消费点收集，外层绑定写按 yield 段号回放，显式 throw/may-throw 按段或保守首段记录。**未闭合**：fallback 体内任意宿主调用的非绑定副作用仍在首次消费点执行（全量 CPS 未做）。见 [`generator-laziness.md`](./generator-laziness.md)。
-- **fork 臂内动态被调写词法绑定**：无法静态证明被调写集时以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值；`cellPrototype` 原型只作为默认关闭的实验 flag 保留。
+- **fork 臂内动态被调写词法绑定**：默认 cell 化覆盖捕获可变绑定、classic `for`/catch/host 导出后，动态被调写这些位置由 EvalStore 事务隔离；显式 `cellPrototype:false` / 未覆盖绑定形态仍以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值。
 - **未支持语法 / 显式逃生**：`using`、类 `accessor`、装饰器、合并 `namespace` 等局部降级并报 `nudo:unsupported-syntax`；`@nudo:skip` / 侧车 escape / `// @nudo:opaque` 是显式逃生，均不静默跳过。见 [`limitations.md`](./limitations.md)。
 - **可选原型名槽的 dts / zod 输出不对称（D5=B）**：`Object.prototype` 成员名（如 `toString` / `valueOf` / `constructor`）作可选槽时，dts 按 TS 表观规则发布 `<T> | Function`；schema/zod 的 `z.output` 保持声明域 `T | undefined`（不合成 `Function` 断言）。guard/standard/运行时校验器对缺席可选键统一按自有属性判定。该 dts/zod 输出侧不对称按文档化边界接受，不做机制类型断言同步。
 - **React / JSX 边界**：分析语法转换由项目工具链完成（Babel 配置及隐式注入的内部插件，或无 Babel 配置时的 Vite/esbuild / tsup / SWC），`@nudojs/core` 不内置 JSX lowering 或 React hooks/元素模型；缺失的运行时框架语义由项目侧宿主模型或独立适配包提供，无法建模时诚实报 `unknown` warning。

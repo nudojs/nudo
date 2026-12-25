@@ -80,7 +80,7 @@ Nudo 的目标语言是 JavaScript，目标不是替换 `tsc` 在 TS 项目里�
 - 不把 `.d.ts` 做成一等公民，不复刻 `tsc` 编译器/emit/声明发布链。
 - 不默认排除 `build`。
 - 不引入第二套 Abs/类型 IR；不放宽 soundness；不把 `unknown` 伪装成精确契约。
-- 不默认启用 Phase 4 `cellPrototype`，不把生成器全量 CPS 作为本决策前置。
+- 2026-12-25 store-passing 重写后 `cellPrototype` 默认开启（opt-out）；生成器全量 CPS 仍不作为本决策前置。
 - 不在无信任策略下自动执行第三方 `.nudo.js`。
 
 ## 后果

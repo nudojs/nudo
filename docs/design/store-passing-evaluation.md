@@ -1,7 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）、入口精度抽样脚本（`stats:entry-precision`）、类方法/访问器早退函数边界修复、WeakMap 私有字段身份表、用户 symbol 计算类方法与 CJS 非可调用别名静默跳过均已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
-> store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
+> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`/catch/host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 仍不改 `kernel-merge.md` 的单引擎纪律；详细残余见 §8。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
 > [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)（fork 残余 B5/B7）。
@@ -839,3 +838,60 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 CPS 边界保留。阈值 32 是基于 debug fixture 图规模（11–124 节点）与 semver/yargs
 普通包回归的经验门槛；极密 SCC/超大祖先链仍可能放大路径复制成本，后续若要彻底
 资源可预测仍需工作/堆预算或正式 store-passing/CPS 设计。
+
+## 8. 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）
+
+**目标**：把分散在 `heap-transaction` / `collections` / `iter-transaction` / `async`
+的模块级事务状态收敛为显式 per-scope `EvalStore`，并把捕获可变词法绑定默认迁到
+cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使词法写、堆写、
+集合、迭代器、生成器快照共享同一个 store 隔离模型。
+
+**落地**：
+
+- `state/eval-store.ts`：`EvalStore` 拥有 heap fork/arm 栈、pending snapshot 组/
+  映射、物化状态、注入模块隔离、collection arm overlays/touched stack、iterator
+  fork/arm 栈、generator delegation/suspend/effect 栈、abstract-arm loop signal；
+  `createScopedStateSlot` 每个顶层 collector scope 分配新 store，嵌套 scope 复用，
+  作用域结束 detach。`run.ts` 的 `callTranspiledExportFull` 先开 collector scope
+  再开 `runWithInjectedModuleIsolation`，注入隔离状态落在调用自己的 store。
+- `heap-transaction.ts` / `collections.ts` / `iter-transaction.ts` /
+  `exec/runtime/async.ts` / `state/runtime-state.ts`：模块级可变栈全部改走
+  `currentEvalStore()`；写屏障用 active-store dispatcher，最后一个 store 离开时
+  卸载；保留 fallback store 供直接 runtime/test 调用。
+- **cell-backed 词法绑定默认开启**（`cellPrototypeEnabled`；opt-out 为
+  `cellPrototype:false` 或 `NUDO_CELL_PROTOTYPE=0`）：覆盖捕获可变
+  `let`/`var`/形参/解构、classic `for` 头、`for-of/in` 头、`catch` 形参、host
+  target 导出绑定（含解构/多声明符/local specifier live export）；ESM target 导出
+  保持原形态。
+- cell 运行时：join 保留 `internal/readonly/optional/inherited/symbolKey` 槽元数据；
+  cell 值用单元素 tuple 包装以避免普通 prim 槽的 leq 拓宽让循环 stuck 检测提前
+  收敛；模块级解构的 `$recordBinding` 走 `$cellGet`；host 导出 getter / 静态描述符
+  走 `$cellGet(cell)`（经算子卫生改名）。
+- 生成器快照：`genOuterFreeWriteNames` 扫描 `$cellSet/$cellPostUpdate*`/解构 set
+  标记，把外层 cell 变量纳入自由写集；`genFreeWriteWrap` / `genSuspendTail` 对
+  cell 用 `$cellGet` 捕获、`$cellSet` 回放/join（cell 变量是 const，不改写绑定名）。
+- 静态写集/analyze 剥离：cell 写被视为可观察效应，顶层 if 臂的 cell 写不再被
+  analyze 模式剥除；legacy snapshot 协议测试显式 opt-out。
+
+**验证（本机）**：
+
+- 全量 `vitest run --maxWorkers=4`：**14,732 passed / 1 expected fail / 4 todo**；
+  仅 `cli-e2e-golden.e2e.test.ts` 两条既有快照失败（来自提交 `8de1a9d1` 的 check
+  报告布局未同步，与本重写无关）。
+- 定向：`cell-prototype` / `eval-store-isolation` / generator/abrupt/switch/
+  heap/collection/iterator/export 等套件全部通过（详见落地提交说明与后续验证）。
+- `benchmark:oss`：L1 FP 0；cold 14451.04ms / check all 5611.81ms（与 B7 改前调查
+  同量级；`benchmark:oss:gate` 仍报 4 条既有信封超限，非本变更引入）。
+- `stats:unsupported:check`：61 files / 0 warnings / 0 events，baseline 已缩至 0；
+  `validator:roundtrip`：12 families / 726 checks / 0 divergences。
+- `lint` / `lint:tests` / `lint:website` / `lint:hygiene` / `verify-readme-links` 通过。
+
+**诚实边界**：
+
+- 这是**事务堆 + cell-backed 词法位置**的 store-passing kernel；不是把 `Abs` 改成
+  不可变 IR 的经典模型 A。63 个身份侧表仍以 WeakMap 承载、由事务 codec 捕获/恢复；
+  `$copy`/static snapshot 仍保留给非 cell 化路径和逃逸值。
+- 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、
+  `for(var ...)`、multi-declarator/解构 classic `for`、`for-of` 左值赋值；ESM
+  target 导出不 cell 化。生成器 fallback 全量 CPS 仍未做；本轮只补了 cell 感知的
+  快照/回放。

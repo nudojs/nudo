@@ -357,11 +357,11 @@ createEnvironment(parent?, bindings?)
 | <a id="$await"></a>`$await` | fn | async / generator | `$await(v: Abs): Abs` |
 | <a id="$callnamed"></a>`$callNamed` | fn | call-site recording for analyze | `$callNamed( name: string, fn: unknown, args: Abs[], loc?: [number, number], argLocs?: Array<[number, number] \| null \| undefined>, ): Abs` |
 | <a id="$catchval"></a>`$catchVal` | fn | control-signal / throw | `$catchVal(e: unknown): Abs` |
-| <a id="$cellget"></a>`$cellGet` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
-| <a id="$cellnew"></a>`$cellNew` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
-| <a id="$cellpostupdateadd"></a>`$cellPostUpdateAdd` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
-| <a id="$cellpostupdatesub"></a>`$cellPostUpdateSub` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
-| <a id="$cellset"></a>`$cellSet` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | — |
+| <a id="$cellget"></a>`$cellGet` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` default on; opt-out `NUDO_CELL_PROTOTYPE=0`; experimental helpers emitted only when cellizable bindings exist) | — |
+| <a id="$cellnew"></a>`$cellNew` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` default on; opt-out `NUDO_CELL_PROTOTYPE=0`; experimental helpers emitted only when cellizable bindings exist) | — |
+| <a id="$cellpostupdateadd"></a>`$cellPostUpdateAdd` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` default on; opt-out `NUDO_CELL_PROTOTYPE=0`; experimental helpers emitted only when cellizable bindings exist) | — |
+| <a id="$cellpostupdatesub"></a>`$cellPostUpdateSub` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` default on; opt-out `NUDO_CELL_PROTOTYPE=0`; experimental helpers emitted only when cellizable bindings exist) | — |
+| <a id="$cellset"></a>`$cellSet` | const | Phase 4 lexical-binding cell prototype (`cellPrototype` default on; opt-out `NUDO_CELL_PROTOTYPE=0`; experimental helpers emitted only when cellizable bindings exist) | — |
 | <a id="$classexpr"></a>`$classExpr` | fn | value / class runtime | `$classExpr(name?: string): Abs` |
 | <a id="$concat"></a>`$concat` | fn | object / member runtime | `$concat(a: Abs, b: Abs): Abs` |
 | <a id="$copy"></a>`$copy` | fn | array runtime | `$copy( a: Abs, memo?: WeakMap<object, Abs>, ): Abs` |

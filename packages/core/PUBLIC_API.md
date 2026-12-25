@@ -89,7 +89,7 @@ changing the signature of any row below is **major**.
 | `foldStaticStringExpr`, `foldRequireSpecArg` | static folding helpers | **public** |
 | `$add`…`$pow`, `$eq`…`$ge`, `$neg`/`$not`/`$typeof`, `$join` | operator runtime | **public** |
 | `$fork`, `$for`, `$whileSeq`, `$switch`, `$nullishTest` | control-flow lowering | **public** |
-| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub` | Phase 4 lexical-binding cell prototype (`cellPrototype` / `NUDO_CELL_PROTOTYPE=1`, default off; experimental helpers emitted only by flag) | **public (experimental)** |
+| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub` | cell-backed lexical-binding runtime (`cellPrototype` default on; opt-out `cellPrototype:false` / `NUDO_CELL_PROTOTYPE=0`; emitted only when cellizable bindings exist) | **public (experimental)** |
 | `$arr`, `$idx`, `$idxSet`, `$len`, `$arrMutContainer`, `$copy`, `fillTuple`, `$arrWithHoles`, `$arguments`, `isArrMutator` | array runtime | **public** |
 | `$obj`, `$get`, `$set`, `$del`, `$spread`, `$objRest`, `$arrRest`, `$concat`, `$elems`, `$tpl` | object / member runtime | **public** |
 | `$fnVal`, `$rawThis`, `$lit`, `asAbsVal`, `$classExpr`, `$instanceof`, `$in` | value / class runtime | **public** |
@@ -101,12 +101,12 @@ changing the signature of any row below is **major**.
 
 `./exec` is a **published, frozen surface**: its export names are pinned in
 `public-api.snapshot.json` (§5) and generated code imports the `$op` runtime
-from it by name. **Single experimental exception:** the five Phase 4
-cell-prototype helpers in the `$cell*` row above (`cellPrototype` /
-`NUDO_CELL_PROTOTYPE=1`, default off) are pinned only so accidental additions
-or removals are visible; they carry **no stability promise**, default generated
-output never references them, and they may be renamed or removed with a
-changeset/snapshot update until a formal Phase 4 decision. Cross-face support
+from it by name. **Single experimental exception:** the five cell-backed
+lexical-binding helpers in the `$cell*` row above (`cellPrototype` default on;
+opt-out `cellPrototype:false` / `NUDO_CELL_PROTOTYPE=0`) are pinned only so
+accidental additions or removals are visible; they carry **no stability
+promise**, are emitted only when a source has cellizable bindings, and may be
+renamed or removed with a changeset/snapshot update. Cross-face support
 and diagnostic conventions live in
 [`docs/design/projection-support-matrix.md`](../../docs/design/projection-support-matrix.md).
 It does **not** re-export may-throw / member-diag collectors;
