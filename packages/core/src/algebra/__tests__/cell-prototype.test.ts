@@ -1161,6 +1161,29 @@ describe("cell prototype: default-on precision and opt-out regressions", () => {
     }
   });
 
+  it("cell lowering cache keys effective target and userIdents", () => {
+    const modSrc = `export let count = 0;
+export function inc() { count += 1; return count; }`;
+    const esm = transpileModule(modSrc, { target: "esm", cellPrototype: true }).code;
+    const host = transpileModule(modSrc, { target: "host", cellPrototype: true }).code;
+    expect(esm).not.toContain("__nudoCell_count");
+    expect(host).toContain("__nudoCell_count");
+    const innerSrc = `export function f(c) {
+      let n = 0;
+      function set() { n = 5; }
+      if (c) set();
+      return n;
+    }`;
+    const base = transpileSource(innerSrc, { filename: "/t/cell-cache.js" });
+    const shifted = transpileSource(innerSrc, {
+      filename: "/t/cell-cache.js",
+      userIdents: new Set(["__nudoCell_n"]),
+    });
+    expect(base).toContain("__nudoCell_n = $cellNew");
+    expect(shifted).toContain("__nudoCell_n_1 = $cellNew");
+    expect(transpileSource(innerSrc, { filename: "/t/cell-cache.js" })).toBe(base);
+  });
+
   it("run.ts transpile cache distinguishes default-on from env opt-out", () => {
     const src = `export function f(c) {
       let n = 0;

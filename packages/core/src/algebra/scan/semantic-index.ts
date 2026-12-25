@@ -747,43 +747,48 @@ interface FunctionBinding {
  * 形参名 = `name`，解构元素 = `pattern` / `shorthand`），进到模式内部后按元素
  * 重判。入口面只要名字，按基类型 {@link BindingName} 收。
  */
-function bindingNamesOf(raw: unknown, out: BindingName[], form: BindingForm = "pattern"): void {
+function bindingNamesOf(
+  raw: unknown,
+  out: BindingName[],
+  form: BindingForm = "pattern",
+  allow?: ReadonlySet<string>,
+): void {
   const formed = out as FormedBindingName[];
   if (!isNode(raw)) return;
   if (raw.type === "Identifier") {
     const n = nameOf(raw);
-    if (n) formed.push({ name: n, node: raw, form });
+    if (n && (allow === undefined || allow.has(n))) formed.push({ name: n, node: raw, form });
     return;
   }
   if (raw.type === "RestElement") {
-    bindingNamesOf(raw.argument, out, form);
+    bindingNamesOf(raw.argument, out, form, allow);
     return;
   }
   if (raw.type === "AssignmentPattern") {
-    bindingNamesOf(raw.left, out, form);
+    bindingNamesOf(raw.left, out, form, allow);
     return;
   }
   // TS 参数属性（`constructor(private x: T)`）：绑定是里面的形参
   if (raw.type === "TSParameterProperty") {
-    bindingNamesOf(raw.parameter, out, form);
+    bindingNamesOf(raw.parameter, out, form, allow);
     return;
   }
   if (raw.type === "ObjectPattern" && Array.isArray(raw.properties)) {
     for (const p of raw.properties) {
       if (!isNode(p)) continue;
       if (p.type === "RestElement") {
-        bindingNamesOf(p.argument, out, "pattern");
+        bindingNamesOf(p.argument, out, "pattern", allow);
         continue;
       }
       const value = isNode(p.value) ? p.value : undefined;
       // 简写 `{ x }`：键与值同名，值位的标识符就是绑定（babel 8 里键 / 值是同
       // 一段源码的两个节点，只按 `shorthand` 标志判，不比较节点身份）
-      bindingNamesOf(value, out, p.shorthand === true ? "shorthand" : "pattern");
+      bindingNamesOf(value, out, p.shorthand === true ? "shorthand" : "pattern", allow);
     }
     return;
   }
   if (raw.type === "ArrayPattern" && Array.isArray(raw.elements)) {
-    for (const e of raw.elements) bindingNamesOf(e, out, "pattern");
+    for (const e of raw.elements) bindingNamesOf(e, out, "pattern", allow);
   }
 }
 
@@ -1533,7 +1538,7 @@ function buildIndex(
     pattern: unknown, frame: Frame, kind: SymbolKind, form: BindingForm,
   ): void {
     const names: FormedBindingName[] = [];
-    bindingNamesOf(pattern, names, form);
+    bindingNamesOf(pattern, names, form, selected);
     for (const b of names) declare(frame, b.name, b.node, kind, b.form);
   }
 
@@ -1545,10 +1550,10 @@ function buildIndex(
   function declareDeclarator(
     d: AnyNode, frame: Frame, kind: SymbolKind, form: BindingForm = "name",
   ): void {
-    declarePattern(d.id, frame, kind, form);
     const names: FormedBindingName[] = [];
-    bindingNamesOf(d.id, names, form);
+    bindingNamesOf(d.id, names, form, selected);
     for (const b of names) {
+      declare(frame, b.name, b.node, kind, b.form);
       const id = declaredIds.get(b.node);
       if (id !== undefined) declarationInits.set(id, d as unknown as Node);
     }
@@ -2256,7 +2261,11 @@ function buildIndex(
 
     if (type === "Identifier") {
       const nm = nameOf(node);
-      if (nm && isNameOccurrence(node, parentNode, parentType, parentKey)) {
+      if (
+        nm &&
+        (selected === undefined || selected.has(nm)) &&
+        isNameOccurrence(node, parentNode, parentType, parentKey)
+      ) {
         recordOccurrence(node, nm, frame, {
           parentType, parentKey, ...(parentNode ? { parent: parentNode } : {}),
         }, inType);
@@ -2264,6 +2273,7 @@ function buildIndex(
     }
 
     if (type === "PrivateName") {
+      if (selected !== undefined) return;
       const idNode = isNode(node.id) ? node.id : undefined;
       const nm = idNode ? nameOf(idNode) : undefined;
       if (idNode && nm) recordOccurrence(idNode, `#${nm}`, frame, { parentType, parentKey, privateName: node });

@@ -821,7 +821,7 @@ function widenLoopJoinInner(a: Abs): Abs {
     for (const [k, slot] of Object.entries(s.slots)) {
       const w = widenValue(slot.value);
       if (w !== slot.value) changed = true;
-      slots[k] = { value: w };
+      slots[k] = w === slot.value ? slot : { ...slot, value: w };
     }
     return changed ? abs({ ...s, slots }, undefined, undefined, a.conf) : a;
   }

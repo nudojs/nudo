@@ -868,9 +868,10 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   `let`/`var`/形参/解构、classic `for` 头、`for-of/in` 头、`catch` 形参、host
   target 导出绑定（含解构/多声明符/local specifier live export）；ESM target 导出
   保持原形态。
-- cell 运行时：join 保留 `internal/readonly/optional/inherited/symbolKey` 槽元数据；
-  cell 值用单元素 tuple 包装以避免普通 prim 槽的 leq 拓宽让循环 stuck 检测提前
-  收敛；模块级解构的 `$recordBinding` 走 `$cellGet`；host 导出 getter / 静态描述符
+- cell 运行时：join 保留 `internal/readonly/optional/inherited/symbolKey/cell`
+  槽元数据；cell 槽直接存值 Abs 并打 `cell: true`（`leqShape` 对 cell 槽跳过普通
+  prim 槽的字面量拓宽、`joinObjects` 走 `joinAbs`），不再用单元素 tuple 包裹；
+  模块级解构的 `$recordBinding` 走 `$cellGet`；host 导出 getter / 静态描述符
   走 `$cellGet(cell)`（经算子卫生改名）。
 - 生成器快照：`genOuterFreeWriteNames` 扫描 `$cellSet/$cellPostUpdate*`/解构 set
   标记，把外层 cell 变量纳入自由写集；`genFreeWriteWrap` / `genSuspendTail` 对
@@ -905,6 +906,44 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   跨作用域关闭后由写观察者在首个可达写前冻结（closed batch 上限 64，超出物化），
   保留 `f(obj,obj)` 别名/入参态；`run.ts` 的 D1 导出边界和逃脱结果仍用 `$copy`。
 
+**2026-12-25 cell 化性能收口（默认开启后的降级/转译/运行时成本）**：
+
+- 转译侧：`cell-prototype.ts` 预扫去掉冗余 `allIdentNames` 收集、改并行栈免每节点
+  包装分配、`allIdentNames` 仅 possible 时构建；按 File 缓存预扫 / 父映射 / 候选
+  选择（候选键含有效 target）；合并 AST 克隆与 orig→clone 映射为单遍
+  `cloneAstWithMap`。`semantic-index.ts` 的 selected binding 索引在标识符处先按
+  selected 名字过滤、`bindingNamesOf` 支持 selected 过滤、声明符单次模式遍历。
+  `tmp-names.ts` 的 `userIdentInfoOf` 按「源信息对象 + userIdents 内容签名」缓存
+  并集结果（此前每次临时名分配都复制整份源词形集）。
+- 发射侧：`transpile.ts` 的小容量 LRU（≤8 个结果，键 = File 身份 + host/other
+  target + userIdents 内容）复用 cell lowering 结果；热转译同 AST 同时命中发射器
+  以克隆节点身份为键的 scope-collect 缓存。完整发射仍只读该克隆 AST（卫生占位
+  改写 try/finally 还原）。
+- cell 运行时：`cell.ts` 槽直接存值 Abs（`internal: true, cell: true`），去掉每次
+  `$cellNew/$cellSet/$cellPostUpdate*` 的单元素 tuple 包装与 `$cellGet` 解包；
+  `objects.ts` / `leq.ts` / `keys/abs-key.ts` / `containers/obj.ts` /
+  `control.ts` 保留 `cell` 槽标记并保持精确 leq / `joinAbs` 合并语义。
+- **测量**（`npx tsx benchmark/micro/bench-cell.mts`，10,949 字节合成夹具：10 组
+  捕获可变 let/for-let/解构/for-of/var 头 + 80 个只读填充函数；paired interleaved
+  采样；基线 `cb5014b6cd` vs 本轮，记录两次运行的区间）：
+
+| 指标 | 基线 | 本轮 | 变化 |
+|---|---|---|---|
+| 冷转译 cell on（ms） | 23.34 / 22.80 | 22.60 / 21.76 | 约 −3%–4.5% |
+| 热转译 cell on（ms） | 16.23 / 16.45 | 8.00 / 7.90 | 约 −51% |
+| 热转译 on/off 比 | 2.26× / 2.30× | 1.11× / 1.13× | 基本消除克隆导致的缓存 miss |
+| 冷分析 `analyzeFile`（ms） | 182.88 / 184.29 | 173.28 / 178.27 | 约 −3.3%–5.2% |
+| `$cellSet`+`$cellGet`（ns/op） | 63.1 / 63.8 | 48.3 / 42.6 | 约 −23%–33% |
+| 两个 cell `joinObjects`（ns/op） | 2124 / 2075 | 849 / 844 | 约 −59%–60% |
+
+- **残余成本**：冷分析首次命中候选文件仍需遍历 AST 建 selected 绑定索引、建父
+  映射并全树 clone/transform（上表冷转译 on/off 仍约 1.5×；无候选文件首次仍付
+  一次预扫，随后按 File 缓存命中）；lowering LRU 最多保留 8 份克隆 AST（键只含
+  target 与 userIdents，其他发射选项复用同一 AST）；cell 仍是稳定 Abs + 槽，
+  `$cellNew`/`$cellSet` 各含一次对象/槽分配，cell 合并时改为在 join 处递归
+  `joinAbs`（与原先延迟到 `$cellGet` 的语义一致）；generic 槽重建路径若遇到
+  cell 槽必须保留 `cell` 标记（本轮已更新 clone / join / loop-widen 路径）。
+
 **验证（本机）**：
 
 - 全量 `vitest run --maxWorkers=4`：**1119 files passed / 1 failed**；**14,763
@@ -925,6 +964,16 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 - `stats:unsupported:check`：61 files / 0 warnings / 0 events，baseline 已缩至 0；
   `validator:roundtrip`：12 families / 726 checks / 0 divergences。
 - `lint` / `lint:tests` / `lint:website` / `lint:hygiene` / `verify-readme-links` 通过。
+- 2026-12-25 cell 性能收口：定向 20 文件 608 tests 通过（cell-prototype / cell-for-left /
+  heap-transaction / heap-barrier-coverage / fork-heap-isolation / fork-join-bindings /
+  fork-snapshot-cow / fork-analyze-emit-matrix / fork-lexical-write-set /
+  fork-callee-shadow-scope / exec-generator* / eval-generator-semantics /
+  destructure-mutability-and-export-names / runtime-import-surface / semantic-index-* /
+  ast-keys / transpile-temp-names / algebra-transpile）；扩展 fork/heap/generator/alias
+  40 文件 484 tests（新增 cache 表已登记 `scripts/heap-side-table-classifications.json`，
+  `heap-side-table-audit` 复跑通过）；新增 `cell-prototype` lowering 缓存键回归
+  （token/target/userIdents，48 tests）；`benchmark/micro/bench-cell.mts` 为可复现夹具
+  基准；`lint` / `lint:tests` / `git diff --check` 通过。
 
 **诚实边界**：
 

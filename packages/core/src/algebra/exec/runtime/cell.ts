@@ -14,7 +14,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { abs, isAbsLike, unknown } from "../../abs.ts";
-import { getSlot, joinAbs, setSlot } from "../../objects.ts";
+import { getSlot, setSlot } from "../../objects.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { undef } from "../../state/lit-abs.ts";
 import { asAbsVal } from "../../state/runtime-state.ts";
@@ -25,48 +25,31 @@ import { $toNumeric, $updateAdd, $updateSub } from "./ops.ts";
 const CELL_VALUE_KEY = "@@nudo.cell.value";
 
 /**
- * cell 槽内的值用**单元素 tuple** 包裹：
- * - 对象槽位的结构 leq 对「同类 prim 字面量」做拓宽（1 ≤ 2），直接存标量会让
- *   携带 cell 的循环状态线程在两轮后被 `$for` 的 stuck 检测误判为不动点；
- *   tuple 元素比较走精确字面量判定（1 ⊭ 2），保持迭代推进；
- * - `$cellGet` 统一解包，cell 对外仍持有/返回原始值 Abs；
- * - joinObjects 合并两个 cell 时，槽值 join 成 tuple sum ⇒ 解包时逐成员解包并
- *   join（等价于原先直接 join 槽值）。
+ * cell 槽直接存值 Abs，槽上打 `cell: true` 元数据标记：
+ * - `leqShape` 对 cell 槽跳过普通槽的「同 prim 字面量可赋」拓宽（1 ⊭ 2），
+ *   携带 cell 的循环状态不会在两轮后被 `$for` 的 stuck 检测误判为不动点；
+ * - `joinObjects` 对 cell 槽走 `joinAbs`（槽值直接 join），无需单元素 tuple
+ *   包裹 / 每次写的 wrapper 分配与读取解包；
+ * - `$copy` / `cloneImmediateShape` / `joinSlotMetadata` 均保留该槽标记，
+ *   cell 仍带 `internal` 槽，不参与用户枚举。
  */
-function wrapCellValue(value: Abs): Abs {
-  return abs({ k: "tuple", elements: [value] }, undefined, undefined, value.conf);
+
+/** 读 cell 当前值。 */
+export function $cellGet(cell: Abs): Abs {
+  if (!isAbsLike(cell) || cell.shape.k !== "obj") return unknown;
+  const slot = getSlot(cell.shape.slots, CELL_VALUE_KEY);
+  return slot === undefined ? unknown : slot.value;
 }
 
-function isCellWrapper(v: Abs): boolean {
-  return (
-    v.shape.k === "tuple" &&
-    v.shape.elements.length === 1 &&
-    v.shape.rest === undefined
-  );
-}
-
-function unwrapCellValue(v: Abs): Abs {
-  if (
-    v.shape.k === "tuple" &&
-    v.shape.elements.length === 1 &&
-    v.shape.rest === undefined
-  ) {
-    return v.shape.elements[0]!;
-  }
-  if (v.shape.k === "sum") {
-    const members = v.shape.members;
-    if (members.length > 0 && members.every(isCellWrapper)) {
-      let acc: Abs | undefined;
-      for (const m of members) {
-        const s = m.shape;
-        if (s.k !== "tuple" || s.elements.length !== 1 || s.rest !== undefined) return v;
-        const val = s.elements[0]!;
-        acc = acc === undefined ? val : joinAbs(acc, val);
-      }
-      if (acc !== undefined) return acc;
-    }
-  }
-  return v;
+/** 写 cell 当前值并返回写入值（赋值表达式值语义）。
+ * 屏障先于槽变异：heap transaction 在此拍基线，臂尾恢复/合并 cell 槽。
+ */
+export function $cellSet(cell: Abs, value: Abs): Abs {
+  const next = normalizeCellValue(value, unknown);
+  if (!isAbsLike(cell) || cell.shape.k !== "obj") return next;
+  noteHeapWrite(cell);
+  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: next, internal: true, cell: true });
+  return next;
 }
 
 /** 新分配稳定 cell（初值缺省为 `undefined`）。`abs()` 同时登记 heap birth。 */
@@ -76,7 +59,7 @@ export function $cellNew(init?: Abs): Abs {
     {
       k: "obj",
       slots: {
-        [CELL_VALUE_KEY]: { value: wrapCellValue(value), internal: true },
+        [CELL_VALUE_KEY]: { value, internal: true, cell: true },
       },
     },
     undefined,
@@ -98,34 +81,14 @@ function normalizeCellValue(value: unknown, fallback: Abs): Abs {
   return fallback;
 }
 
-/** 读 cell 当前值。 */
-export function $cellGet(cell: Abs): Abs {
-  if (!isAbsLike(cell) || cell.shape.k !== "obj") return unknown;
-  const slot = getSlot(cell.shape.slots, CELL_VALUE_KEY);
-  return slot === undefined ? unknown : unwrapCellValue(slot.value);
-}
-
-/**
- * 写 cell 当前值并返回写入值（赋值表达式值语义）。
- * 屏障先于槽变异：heap transaction 在此拍基线，臂尾恢复/合并 cell 槽。
- */
-export function $cellSet(cell: Abs, value: Abs): Abs {
-  const next = normalizeCellValue(value, unknown);
-  if (!isAbsLike(cell) || cell.shape.k !== "obj") return next;
-  noteHeapWrite(cell);
-  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: wrapCellValue(next), internal: true });
-  return next;
-}
-
 function postUpdateCell(cell: Abs, increment: boolean): Abs {
   if (!isAbsLike(cell) || cell.shape.k !== "obj") return unknown;
   const slot = getSlot(cell.shape.slots, CELL_VALUE_KEY);
   if (slot === undefined) return unknown;
-  const oldValue = unwrapCellValue(slot.value);
-  const oldNumeric = $toNumeric(oldValue);
+  const oldNumeric = $toNumeric(slot.value);
   const next = increment ? $updateAdd(oldNumeric) : $updateSub(oldNumeric);
   noteHeapWrite(cell);
-  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: wrapCellValue(next), internal: true });
+  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: next, internal: true, cell: true });
   return oldNumeric;
 }
 

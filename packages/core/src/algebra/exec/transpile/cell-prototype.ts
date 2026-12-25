@@ -218,17 +218,21 @@ type PrescanResult = {
   unavailable: boolean;
   possible: boolean;
   interestingNames: ReadonlySet<string>;
-  allIdentNames: ReadonlySet<string>;
+  /** 源文本里出现过的标识符词形（仅 possible 时构建；用于分配 cell 名避让）。 */
+  allIdentNames?: ReadonlySet<string>;
 };
 
+const prescanCache = new WeakMap<Node, PrescanResult>();
+
 function prescan(file: Node): PrescanResult {
+  const cached = prescanCache.get(file);
+  if (cached !== undefined) return cached;
   /** name → 声明时的最浅函数嵌套深度（模块顶层为 0） */
   const declaredMinDepth = new Map<string, number>();
   /** name → 标识符出现的最深函数嵌套深度 */
   const identMaxDepth = new Map<string, number>();
   /** 语法上可能被写入的名字（赋值/更新/for-in·of 左值）：只读捕获无需 cell。 */
   const writeNames = new Set<string>();
-  const allIdentNames = new Set<string>();
   const tmp: string[] = [];
   const empty = new Set<string>();
   const noteWritePattern = (node: unknown): void => {
@@ -241,16 +245,26 @@ function prescan(file: Node): PrescanResult {
     const prev = declaredMinDepth.get(name);
     if (prev === undefined || depth < prev) declaredMinDepth.set(name, depth);
   };
-  const stack: { node: Node; fnDepth: number }[] = [{ node: file, fnDepth: 0 }];
+  // 并行节点/深度栈：避免每个 AST 节点分配一个 `{node, fnDepth}` 包装对象。
+  const stack: Node[] = [file];
+  const depths: number[] = [0];
+  const stopUnavailable = (): PrescanResult => {
+    const result: PrescanResult = {
+      unavailable: true,
+      possible: false,
+      interestingNames: empty,
+    };
+    prescanCache.set(file, result);
+    return result;
+  };
   while (stack.length > 0) {
-    const { node, fnDepth } = stack.pop()!;
-    if (node.type === "WithStatement") {
-      return { unavailable: true, possible: false, interestingNames: empty, allIdentNames };
-    }
+    const node = stack.pop()!;
+    const fnDepth = depths.pop()!;
+    if (node.type === "WithStatement") return stopUnavailable();
     if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
       const callee = (node as CallExpression).callee as Node | undefined;
       if (callee?.type === "Identifier" && (callee as Identifier).name === "eval") {
-        return { unavailable: true, possible: false, interestingNames: empty, allIdentNames };
+        return stopUnavailable();
       }
     }
     if (node.type === "AssignmentExpression") {
@@ -278,7 +292,6 @@ function prescan(file: Node): PrescanResult {
     }
     if (node.type === "Identifier") {
       const name = (node as Identifier).name;
-      allIdentNames.add(name);
       const prev = identMaxDepth.get(name);
       if (prev === undefined || fnDepth > prev) identMaxDepth.set(name, fnDepth);
     }
@@ -325,10 +338,14 @@ function prescan(file: Node): PrescanResult {
       const child = record[key];
       if (Array.isArray(child)) {
         for (const item of child) {
-          if (isAstNode(item)) stack.push({ node: item, fnDepth: nextDepth });
+          if (isAstNode(item)) {
+            stack.push(item);
+            depths.push(nextDepth);
+          }
         }
       } else if (isAstNode(child)) {
-        stack.push({ node: child, fnDepth: nextDepth });
+        stack.push(child);
+        depths.push(nextDepth);
       }
     }
   }
@@ -339,12 +356,16 @@ function prescan(file: Node): PrescanResult {
       interestingNames.add(name);
     }
   }
-  return {
+  const result: PrescanResult = {
     unavailable: false,
     possible: interestingNames.size > 0,
     interestingNames,
-    allIdentNames,
+    ...(interestingNames.size > 0
+      ? { allIdentNames: new Set(identMaxDepth.keys()) }
+      : {}),
   };
+  prescanCache.set(file, result);
+  return result;
 }
 
 function nearestOwnerScope(
@@ -1363,35 +1384,38 @@ function allocCellName(bindingName: string, used: Set<string>): string {
   return candidate;
 }
 
-/** 在克隆树与源树同构遍历中建立 orig → clone 节点映射（O(n) 单遍）。 */
-function mapCloneNodes(orig: Node, cloned: Node, out: WeakMap<Node, Node>): void {
-  out.set(orig, cloned);
-  const keys = VISITOR_KEYS[orig.type as keyof typeof VISITOR_KEYS] as
+/** 克隆 AST 同时建立 orig → clone 节点映射（O(n) 单遍：省掉独立映射遍历）。 */
+function cloneAstWithMap(node: Node, out: WeakMap<Node, Node>): Node {
+  const cloned = { ...node } as unknown as Node;
+  out.set(node, cloned);
+  const keys = VISITOR_KEYS[node.type as keyof typeof VISITOR_KEYS] as
     | readonly string[]
     | undefined;
-  if (keys === undefined) return;
-  const o = orig as unknown as Record<string, unknown>;
-  const c = cloned as unknown as Record<string, unknown>;
+  if (keys === undefined) return cloned;
+  const src = node as unknown as Record<string, unknown>;
+  const dst = cloned as unknown as Record<string, unknown>;
   for (const key of keys) {
-    const ov = o[key];
-    const cv = c[key];
-    if (Array.isArray(ov)) {
-      if (!Array.isArray(cv)) continue;
-      const len = Math.min(ov.length, cv.length);
-      for (let i = 0; i < len; i++) {
-        const oi = ov[i];
-        const ci = cv[i];
-        if (isAstNode(oi) && isAstNode(ci)) mapCloneNodes(oi, ci, out);
+    const value = src[key];
+    if (Array.isArray(value)) {
+      const next: unknown[] = new Array(value.length);
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        next[i] = isAstNode(item) ? cloneAstWithMap(item, out) : item;
       }
-    } else if (isAstNode(ov) && isAstNode(cv)) {
-      mapCloneNodes(ov, cv, out);
+      dst[key] = next;
+    } else if (isAstNode(value)) {
+      dst[key] = cloneAstWithMap(value, out);
     }
   }
+  return cloned;
 }
 
 /**
  * 对克隆 AST 做保守 cell 化；无可处理绑定返回原 File（changed=false）。
  */
+const parentMapCache = new WeakMap<Node, WeakMap<Node, ParentInfo>>();
+const candidateCache = new WeakMap<Node, Map<string, CandidateMeta[]>>();
+
 export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): CellLoweringResult {
   // 任何直接 eval / with 都可能按源名访问绑定 ⇒ 整个文件保持原样；
   // 名称交集预筛不命中时无需绑定索引/克隆。
@@ -1401,15 +1425,30 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   }
 
   // 在**原 File** 上建轻量绑定索引（可命中 parseSource 同 File 的缓存）；
-  // 选择阶段纯读，若无候选连 clone 都不做。
+  // 选择阶段纯读，若无候选连 clone 都不做。父映射 / 候选选择同样按 File
+  // 缓存（两者只依赖 AST，候选依赖有效 target），热转译同源复用。
   const idx = buildBindingIndex(file, pre.interestingNames);
-  const parentMap = buildParentMap(file);
-  const candidates = collectCellCandidates(idx, parentMap, opts);
+  let parentMap = parentMapCache.get(file);
+  if (parentMap === undefined) {
+    parentMap = buildParentMap(file);
+    parentMapCache.set(file, parentMap);
+  }
+  const targetKey = opts.target ?? "";
+  let byTarget = candidateCache.get(file);
+  let candidates = byTarget?.get(targetKey);
+  if (candidates === undefined) {
+    candidates = collectCellCandidates(idx, parentMap, opts);
+    if (byTarget === undefined) {
+      byTarget = new Map();
+      candidateCache.set(file, byTarget);
+    }
+    byTarget.set(targetKey, candidates);
+  }
   if (candidates.length === 0) {
     return { file, generatedNames: new Set(), exportCells: new Map(), changed: false };
   }
 
-  const usedNames = new Set<string>(pre.allIdentNames);
+  const usedNames = new Set<string>(pre.allIdentNames ?? []);
   for (const n of opts.userIdents ?? []) usedNames.add(n);
   let loopTempSeq = 0;
   const allocLoopTempName = (): string => {
@@ -1446,9 +1485,8 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     exportCells.set(c.name, c.cellName);
   }
 
-  const cloned = cloneAstNode(file, true);
   const origToClone = new WeakMap<Node, Node>();
-  mapCloneNodes(file as unknown as Node, cloned as unknown as Node, origToClone);
+  const cloned = cloneAstWithMap(file as unknown as Node, origToClone) as unknown as File;
 
   const cellBySymbol = new Map<SymbolId, CandidateMeta & { cellName: string }>();
   for (const c of selected) cellBySymbol.set(c.id, c);

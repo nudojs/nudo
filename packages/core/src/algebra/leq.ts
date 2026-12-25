@@ -327,6 +327,8 @@ function leqShape(
         const ssvR = litValue(srcValue);
         const stvR = litValue(slot.value);
         if (
+          srcSlot.cell !== true &&
+          slot.cell !== true &&
           ssvR.ok &&
           stvR.ok &&
           primOf(srcValue) !== undefined &&

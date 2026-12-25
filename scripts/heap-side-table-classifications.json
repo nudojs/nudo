@@ -173,6 +173,11 @@
     "packages/core/src/algebra/state/match-iter.ts:genReplayTables": "codec",
     "packages/core/src/algebra/state/match-iter.ts:proxyTables": "codec",
     "packages/core/src/algebra/state/promise-side.ts:pendingStateByShape": "codec",
-    "packages/core/src/algebra/state/promise-side.ts:shapeOwners": "transaction-internal"
+    "packages/core/src/algebra/state/promise-side.ts:shapeOwners": "transaction-internal",
+    "packages/core/src/algebra/exec/transpile.ts:loweredCellCache": "cache",
+    "packages/core/src/algebra/exec/transpile/cell-prototype.ts:candidateCache": "cache",
+    "packages/core/src/algebra/exec/transpile/cell-prototype.ts:parentMapCache": "cache",
+    "packages/core/src/algebra/exec/transpile/cell-prototype.ts:prescanCache": "cache",
+    "packages/core/src/algebra/exec/transpile/helper/tmp-names.ts:EMPTY_EXTRA_USER_IDENTS": "cache"
   }
 }

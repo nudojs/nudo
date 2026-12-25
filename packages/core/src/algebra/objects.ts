@@ -49,6 +49,10 @@ export type Slot = {
    * 序列化——不得用 "@@" 前缀语法过滤（会误滤）。$get/$set/$in 直连
    * 键访问不受影响。 */
   symbolKey?: boolean;
+  /** Phase 4 词法绑定 cell 的内部值槽：值直接存 Abs；槽级结构 leq 不做
+   * 「同 prim 字面量可赋」拓宽（保持 1 ⊭ 2，循环不动点检测不提前收敛），
+   * join 走 `joinAbs` 而非普通槽的 `joinValues`。仅 runtime/cell.ts 创建。 */
+  cell?: boolean;
 };
 
 /** ES 规范数组下标（无前导零、< 2^32-1）；非规范键返回 undefined */
@@ -784,6 +788,7 @@ function joinSlotMetadata(sa: Slot, sb: Slot, value: Abs): Slot {
   if (sa.internal === true || sb.internal === true) slot.internal = true;
   if (sa.inherited === true || sb.inherited === true) slot.inherited = true;
   if (sa.symbolKey === true || sb.symbolKey === true) slot.symbolKey = true;
+  if (sa.cell === true || sb.cell === true) slot.cell = true;
   return slot;
 }
 
@@ -821,9 +826,10 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     const accA = lookupObjAccessor(a, k);
     const accB = lookupObjAccessor(b, k);
     let jv: Abs;
+    const cellSlot = sa.cell === true || sb.cell === true;
     if (accA && accB && accA.get === accB.get && accA.set === accB.set) {
       // 槽位保持占位口径（in/keys 只看键存在性；读域由侧表派发）
-      jv = joinValues(sa.value, sb.value);
+      jv = cellSlot ? joinAbs(sa.value, sb.value) : joinValues(sa.value, sb.value);
       (sameDefs ??= []).push([k, accA]);
     } else {
       // 混合臂（一侧访问器、另一侧数据槽；或两臂不同访问器）：单一访问器
@@ -832,7 +838,7 @@ export function joinObjects(a: Abs, b: Abs): Abs {
       // 占位槽即其读域。侧表不迁移：读写折数据槽 = 保守超近似。
       const va = accA?.get ? evalGetterDomain(accA.get, a) : sa.value;
       const vb = accB?.get ? evalGetterDomain(accB.get, b) : sb.value;
-      jv = joinValues(va, vb);
+      jv = cellSlot ? joinAbs(va, vb) : joinValues(va, vb);
     }
     conf = confJoin(conf, jv.conf);
     setSlot(slots, k, joinSlotMetadata(sa, sb, jv));

@@ -81,6 +81,48 @@ export function cellPrototypeEnabled(
   return opts.cellPrototype !== false && process.env.NUDO_CELL_PROTOTYPE !== "0";
 }
 
+/**
+ * Cell lowering 结果的小容量 LRU（按源 File 身份 + 影响降级选项的键）：
+ * 热转译同一 AST 时复用已克隆/改写的树，同时让发射器以同一克隆节点身份
+ * 命中其节点级 WeakMap 缓存（scope-collect 的 mutated/hoist/free-writes
+ * 等）。仅保留最近 8 份结果，冷分析遍历大量文件时不会放大对照 AST 的驻留。
+ *
+ * 键必须覆盖所有影响 `lowerCellPrototype` 产物的选项：有效 target
+ * （host 才允许导出绑定 cell 化）与 `userIdents` 集合内容（生成 cell 名
+ * 避让它们）。其余发射选项只读 AST。
+ */
+function lowerCellPrototypeCached(
+  file: File,
+  opts: TranspileOptions,
+): ReturnType<typeof lowerCellPrototype> {
+  const extra = opts.userIdents;
+  let key = opts.target === "host" ? "host" : "other";
+  if (extra !== undefined && extra.size > 0) {
+    key += `\u0000${[...extra].sort().join("\u0000")}`;
+  }
+  const hit = loweredCellCache.get(file);
+  if (hit !== undefined && hit.key === key) {
+    // 刷新 LRU 顺序（Map 插入序）。
+    loweredCellCache.delete(file);
+    loweredCellCache.set(file, hit);
+    return hit.result;
+  }
+  const result = lowerCellPrototype(file, opts);
+  if (hit !== undefined) loweredCellCache.delete(file);
+  loweredCellCache.set(file, { key, result });
+  if (loweredCellCache.size > MAX_LOWERED_CELL_CACHE) {
+    const oldest = loweredCellCache.keys().next().value;
+    if (oldest !== undefined) loweredCellCache.delete(oldest);
+  }
+  return result;
+}
+
+const MAX_LOWERED_CELL_CACHE = 8;
+const loweredCellCache = new Map<
+  File,
+  { key: string; result: ReturnType<typeof lowerCellPrototype> }
+>();
+
 export function transpileSource(source: string, opts: TranspileOptions = {}): string {
   const file = parseSource(source, opts.filename ? { filename: opts.filename } : undefined);
   return transpileFile(file, { ...opts, source: opts.source ?? source });
@@ -141,7 +183,7 @@ function transpileFileDetailed(
   let emitOpts = opts;
   let extraRuntimeImports: readonly string[] | undefined;
   if (cellPrototypeEnabled(opts)) {
-    const lowered = lowerCellPrototype(file, opts);
+    const lowered = lowerCellPrototypeCached(file, opts);
     if (lowered.changed) {
       targetFile = lowered.file;
       extraRuntimeImports = CELL_PROTO_RUNTIME_OPS;

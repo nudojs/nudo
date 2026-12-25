@@ -290,6 +290,7 @@ function cloneSlot(v: Slot, value: Abs): Slot {
   if (v.internal !== undefined) out.internal = v.internal;
   if (v.inherited !== undefined) out.inherited = v.inherited;
   if (v.symbolKey !== undefined) out.symbolKey = v.symbolKey;
+  if (v.cell !== undefined) out.cell = v.cell;
   return out;
 }
 

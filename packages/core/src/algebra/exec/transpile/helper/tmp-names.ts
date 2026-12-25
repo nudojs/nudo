@@ -93,19 +93,42 @@ export function tmpSeqMaxOf(names: ReadonlySet<string>): number {
   return max;
 }
 
+const EMPTY_EXTRA_USER_IDENTS = new WeakMap<UserIdentInfo, Map<string, UserIdentInfo>>();
+
 /**
  * 避让集 = 源文本词形 ∪ 调用方补给的词形（`opts.userIdents`）。
  *
  * 无补充词形时**原样返回**源文本信息（产物逐字不变）；有补充时并集重算
  * `_d{n}` / `_n{n}` 序号上限（解构临时名计数器同口径）。
+ *
+ * 缓存：发射期每个临时名分配都会走本函数（`internalTmpName` /
+ * `internalTmpNameSet` / `emitParamBinding` / 卫生检查），而 cell 降级会让
+ * `opts.userIdents` 非空。无缓存时每次调用都复制整份源词形集（大文件每次
+ * 数百次 O(源标识符数) 复制）。缓存按「源信息对象 + 补充集合内容签名」取
+ * 并集结果：同一转译单元 opts 对象持续派生但 userIdents 集合通常是同一个，
+ * 内容签名同时覆盖调用方原地改动集合的情形。
  */
 export function userIdentInfoOf(opts: TranspileOptions): UserIdentInfo {
   const info = userIdentInfo(opts.source);
   const extra = opts.userIdents;
   if (!extra || extra.size === 0) return info;
+  let sig = String(extra.size);
+  for (const n of extra) sig += `\u0000${n}`;
+  let bySig = EMPTY_EXTRA_USER_IDENTS.get(info);
+  if (bySig === undefined) {
+    bySig = new Map();
+    EMPTY_EXTRA_USER_IDENTS.set(info, bySig);
+  }
+  const hit = bySig.get(sig);
+  if (hit !== undefined) return hit;
   const names = new Set<string>(info.names);
   for (const n of extra) names.add(n);
-  return { names, tmpSeqMax: Math.max(info.tmpSeqMax, tmpSeqMaxOf(extra)) };
+  const merged: UserIdentInfo = {
+    names,
+    tmpSeqMax: Math.max(info.tmpSeqMax, tmpSeqMaxOf(extra)),
+  };
+  bySig.set(sig, merged);
+  return merged;
 }
 
 /**
