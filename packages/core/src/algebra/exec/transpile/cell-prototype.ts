@@ -464,11 +464,17 @@ function classifyReferenceUse(
     (parent.type === "ForInStatement" || parent.type === "ForOfStatement") &&
     direct.key === "left"
   ) {
-    return "unsupported";
+    // `for (x of xs)` / `for (x in obj)` with an existing binding: the head
+    // assignment is a write to that binding. The lowering rewrites the head to
+    // a fresh per-iteration temp plus a `$cellSet` at the body entry.
+    return "assign";
   }
   const patternUse = classifyPatternTargetUse(direct, parentMap);
   if (patternUse === "destructureAssign") return "destructureAssign";
-  if (patternUse === "forLeft") return "unsupported";
+  // `for ([x] of xs)` / `for ({a: x} of xs)` assignment targets: lowered to a
+  // destructuring assignment from the per-iteration temp (only when every
+  // target in the pattern is a selected cell; see filterForLeftPatternCandidates).
+  if (patternUse === "forLeft") return "destructureAssign";
   return "read";
 }
 
@@ -928,6 +934,186 @@ function isEligibleCandidate(
   };
 }
 
+/** 引用位是否处在 `for (… of/in …)` 的赋值左值（既有绑定/解构目标）。 */
+function forLeftStatementOf(
+  node: Node,
+  parentMap: WeakMap<Node, ParentInfo>,
+): Node | undefined {
+  let child: Node = node;
+  let info: ParentInfo | undefined = parentMap.get(child);
+  while (info !== undefined) {
+    const parent = info.parent;
+    const key = info.key;
+    if (parent.type === "ObjectProperty") {
+      if (key !== "value") return undefined;
+      child = parent;
+      info = parentMap.get(child);
+      continue;
+    }
+    if (parent.type === "AssignmentPattern") {
+      if (key !== "left") return undefined;
+      child = parent;
+      info = parentMap.get(child);
+      continue;
+    }
+    if (parent.type === "RestElement") {
+      if (key !== "argument") return undefined;
+      child = parent;
+      info = parentMap.get(child);
+      continue;
+    }
+    if (parent.type === "ObjectPattern" || parent.type === "ArrayPattern") {
+      if (key !== "properties" && key !== "elements") return undefined;
+      child = parent;
+      info = parentMap.get(child);
+      continue;
+    }
+    if (
+      (parent.type === "ForOfStatement" || parent.type === "ForInStatement") &&
+      key === "left"
+    ) {
+      const left = (parent as unknown as { left?: Node }).left;
+      if (left?.type === "VariableDeclaration") return undefined;
+      return parent;
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * 枚举解构赋值模式里**所有绑定目标标识符**；成员目标 / 其它 LVal 形态判不安全
+ * （不进入重写：它们不是 cell 绑定，移入循环体后 pack/unpack 名集会漏）。
+ */
+function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
+  const nodes: Node[] = [];
+  let safe = true;
+  const walk = (node: Node | null | undefined): void => {
+    if (!isAstNode(node)) {
+      safe = false;
+      return;
+    }
+    if (node.type === "Identifier") {
+      nodes.push(node);
+      return;
+    }
+    if (node.type === "AssignmentPattern") {
+      walk((node as unknown as { left?: Node }).left);
+      return;
+    }
+    if (node.type === "RestElement") {
+      walk((node as unknown as { argument?: Node }).argument);
+      return;
+    }
+    if (node.type === "ObjectPattern") {
+      const props = (node as unknown as { properties?: unknown[] }).properties;
+      if (!Array.isArray(props)) {
+        safe = false;
+        return;
+      }
+      for (const raw of props) {
+        if (!isAstNode(raw)) {
+          safe = false;
+          continue;
+        }
+        if (raw.type === "RestElement") {
+          walk((raw as unknown as { argument?: Node }).argument);
+        } else if (raw.type === "ObjectProperty") {
+          walk((raw as unknown as { value?: Node }).value);
+        } else {
+          safe = false;
+        }
+      }
+      return;
+    }
+    if (node.type === "ArrayPattern") {
+      const els = (node as unknown as { elements?: unknown[] }).elements;
+      if (!Array.isArray(els)) {
+        safe = false;
+        return;
+      }
+      for (const raw of els) {
+        if (raw === null || raw === undefined) continue;
+        if (!isAstNode(raw)) {
+          safe = false;
+          continue;
+        }
+        walk(raw);
+      }
+      return;
+    }
+    safe = false;
+  };
+  walk(pattern);
+  return { nodes, safe };
+}
+
+/**
+ * `for (PAT of/in …)` 赋值模式只有在**模式内每个绑定目标都是选中的 cell 绑定**
+ * 且无成员/未知目标时才可重写（整组 all-or-nothing）。混合非 cell 目标的模式
+ * 保持旧的非 cell 路径（保守 fail-closed），避免把未插桩的写入移进循环体。
+ */
+function filterForLeftPatternCandidates(
+  candidates: CandidateMeta[],
+  idx: BindingIndex,
+  parentMap: WeakMap<Node, ParentInfo>,
+): CandidateMeta[] {
+  if (candidates.length === 0) return candidates;
+  const active = new Set<SymbolId>(candidates.map((c) => c.id));
+  const nodeSymbol = new Map<Node, SymbolId>();
+  for (const occ of idx.occurrences) {
+    if (occ.symbolId !== undefined) nodeSymbol.set(occ.node, occ.symbolId);
+  }
+  const groups = new Map<Node, { candidateIds: Set<SymbolId>; safe: boolean }>();
+  for (const occ of idx.occurrences) {
+    if (occ.binding !== undefined) continue;
+    if (occ.symbolId === undefined || !active.has(occ.symbolId)) continue;
+    const loop = forLeftStatementOf(occ.node, parentMap);
+    if (loop === undefined) continue;
+    const left = (loop as unknown as { left?: Node }).left;
+    if (!isAstNode(left) || left.type === "Identifier" || left.type === "VariableDeclaration") {
+      continue;
+    }
+    if (groups.has(left)) continue;
+    const { nodes, safe } = forLeftTargetNodes(left);
+    const candidateIds = new Set<SymbolId>();
+    let groupSafe = safe && nodes.length > 0;
+    for (const target of nodes) {
+      const sym = nodeSymbol.get(target);
+      if (sym === undefined || !active.has(sym)) {
+        groupSafe = false;
+        continue;
+      }
+      candidateIds.add(sym);
+    }
+    groups.set(left, { candidateIds, safe: groupSafe });
+  }
+  if (groups.size === 0) return candidates;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const group of groups.values()) {
+      if (group.safe) {
+        for (const id of group.candidateIds) {
+          if (!active.has(id)) {
+            group.safe = false;
+            break;
+          }
+        }
+      }
+      if (!group.safe) {
+        for (const id of group.candidateIds) {
+          if (active.has(id)) {
+            active.delete(id);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  return candidates.filter((c) => active.has(c.id));
+}
+
 function collectCellCandidates(
   idx: BindingIndex,
   parentMap: WeakMap<Node, ParentInfo>,
@@ -979,7 +1165,7 @@ function collectCellCandidates(
     );
     if (candidate !== undefined) candidates.push(candidate);
   }
-  return candidates;
+  return filterForLeftPatternCandidates(candidates, idx, parentMap);
 }
 
 function makeIdentifier(name: string, loc?: unknown): Identifier {
@@ -1097,6 +1283,15 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
 
   const usedNames = new Set<string>(pre.allIdentNames);
   for (const n of opts.userIdents ?? []) usedNames.add(n);
+  let loopTempSeq = 0;
+  const allocLoopTempName = (): string => {
+    let name: string;
+    do {
+      name = `__nudoCellLoopVal${loopTempSeq++}`;
+    } while (usedNames.has(name));
+    usedNames.add(name);
+    return name;
+  };
   const selected: Array<CandidateMeta & { cellName: string }> = [];
   for (const candidate of candidates) {
     const cellName = allocCellName(candidate.name, usedNames);
@@ -1123,6 +1318,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
 
   const refCellByNode = new Map<Node, string>();
   const bindMarkerByNode = new Map<Node, { cell: string; mode: "decl" | "set" }>();
+  const forLoopRewrites = new Set<Node>();
   for (const occ of idx.occurrences) {
     if (occ.symbolId === undefined) continue;
     const cell = cellBySymbol.get(occ.symbolId);
@@ -1149,6 +1345,13 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       bindMarkerByNode.set(mapped, { cell: cell.cellName, mode: "set" });
     } else {
       refCellByNode.set(mapped, cell.cellName);
+    }
+    if (use === "assign" || use === "destructureAssign") {
+      const loop = forLeftStatementOf(occ.node, parentMap);
+      if (loop !== undefined) {
+        const loopClone = origToClone.get(loop);
+        if (loopClone !== undefined) forLoopRewrites.add(loopClone);
+      }
     }
   }
 
@@ -1480,6 +1683,74 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             [makeIdentifier(cellName)],
             update.loc,
           ) as unknown as Node;
+        }
+      }
+    }
+
+    if (
+      (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
+      forLoopRewrites.has(node)
+    ) {
+      // `for (x of xs)` / `for (x in obj)` / `for ({a: x} of xs)` where the
+      // left is an existing cell-backed binding: the head target is *not* a
+      // declaration. Keep a fresh per-iteration temp as the loop binding and
+      // perform the original target assignment at the start of the body so it
+      // writes through `$cellSet` (existing binding semantics: shared cell,
+      // assigned once per iteration before body; closures/break/continue match
+      // native). The cell-holder variable itself is never the loop target.
+      const loop = node as unknown as { left?: Node; body?: Node };
+      const left = loop.left;
+      const body = loop.body;
+      if (
+        isAstNode(left) &&
+        left.type !== "VariableDeclaration" &&
+        isAstNode(body)
+      ) {
+        const tempName = allocLoopTempName();
+        const assignNode = {
+          type: "AssignmentExpression",
+          operator: "=",
+          left,
+          right: makeIdentifier(tempName),
+        } as unknown as Node;
+        copyNodeMeta(assignNode, left);
+        const transformedAssign = transformNode(assignNode);
+        const assignStmt = makeExpressionStatement(
+          Array.isArray(transformedAssign) ? transformedAssign[0] : transformedAssign,
+          left,
+        );
+        const newLeft = {
+          type: "VariableDeclaration",
+          kind: "let",
+          declarations: [
+            {
+              type: "VariableDeclarator",
+              id: makeIdentifier(tempName),
+              init: null,
+            },
+          ],
+        } as unknown as Node;
+        copyNodeMeta(newLeft, left);
+        loop.left = newLeft;
+        if (body.type === "BlockStatement") {
+          const block = body as unknown as { body?: unknown[] };
+          if (Array.isArray(block.body)) {
+            block.body.unshift(assignStmt);
+          } else {
+            loop.body = {
+              type: "BlockStatement",
+              body: [assignStmt, body],
+              directives: [],
+            } as unknown as Node;
+          }
+        } else {
+          const wrapped = {
+            type: "BlockStatement",
+            body: [assignStmt, body],
+            directives: [],
+          } as unknown as Node;
+          copyNodeMeta(wrapped, body);
+          loop.body = wrapped;
         }
       }
     }

@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`/catch/host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 仍不改 `kernel-merge.md` 的单引擎纪律；详细残余见 §8。
+> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`、`for-of/in` 赋值左值与解构左值、catch、host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 仍不改 `kernel-merge.md` 的单引擎纪律；详细残余见 §8。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
 > [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)（fork 残余 B5/B7）。
@@ -872,16 +872,35 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   cell 用 `$cellGet` 捕获、`$cellSet` 回放/join（cell 变量是 const，不改写绑定名）。
 - 静态写集/analyze 剥离：cell 写被视为可观察效应，顶层 if 臂的 cell 写不再被
   analyze 模式剥除；legacy snapshot 协议测试显式 opt-out。
+- **`for-of/in` 赋值左值覆盖**（`cell-for-left.test.ts`）：既有捕获可变绑定
+  `for (x of xs)`/`for (x in obj)` 以及**全 cell 解构模式** `for ({a} of xs)`
+  改写为 per-iteration 临时量 + 体内 `$cellSet`/解构赋值；保留共享绑定、赋值先于
+  循环体、`break`/`continue`、单语句体和 receiver 单次求值；混合非 cell 目标、class/
+  function、`for(var ...)`、multi-declarator/解构 classic `for` 仍 fail-closed。
+- **残余值语义侧表治理**（`heap-residual-side-table-codecs.test.ts`）：新增 9 个
+  `HeapSideCodec`（`symbol-meta`、`domain-shared`、`fn-parent-name`、
+  `known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj`、`builtin-ctor-identity`、
+  `proto-brand-spec`、`gen-proto`）；保留并分类为稳定身份/缓存/会话表而不参与事务
+  的表（`protoBrandByIdentity`、`protoBrandByName`、`builtinCtorByName`、
+  `classMethodValues`、`liveContainers`、`liveCopyRoots`、单例缓存、scoped class
+  registry）见 `heap-residual-side-table-codecs.test.ts` 与本节诚实边界；值语义表在 fork/switch
+  回滚/合并中保持身份。
+- **大图调用实参惰性 COW**（`call-arg-lazy-snapshot.test.ts`）：`snapshotCallArgs`
+  小图（≤32 可变节点）保持 `$copy`，大图使用 `$snap` + `keepPending` 共享 memo；
+  跨作用域关闭后由写观察者在首个可达写前冻结（closed batch 上限 64，超出物化），
+  保留 `f(obj,obj)` 别名/入参态；`run.ts` 的 D1 导出边界和逃脱结果仍用 `$copy`。
 
 **验证（本机）**：
 
-- 全量 `vitest run --maxWorkers=4`：**14,732 passed / 1 expected fail / 4 todo**；
-  仅 `cli-e2e-golden.e2e.test.ts` 两条既有快照失败（来自提交 `8de1a9d1` 的 check
-  报告布局未同步，与本重写无关）。
-- 定向：`cell-prototype` / `eval-store-isolation` / generator/abrupt/switch/
-  heap/collection/iterator/export 等套件全部通过（详见落地提交说明与后续验证）。
-- `benchmark:oss`：L1 FP 0；cold 14451.04ms / check all 5611.81ms（与 B7 改前调查
-  同量级；`benchmark:oss:gate` 仍报 4 条既有信封超限，非本变更引入）。
+- 全量 `vitest run --maxWorkers=4`：**1119 files passed / 1 failed**；**14,763
+  tests passed / 2 failed / 1 expected fail / 4 todo**；仅 `cli-e2e-golden.e2e.test.ts`
+  两条既有快照失败（来自提交 `8de1a9d1` 的 check 报告布局未同步，与本重写无关）。
+- 变更门禁 `--changed --maxWorkers=4`：1012 files / 13,829 passed；新增/扩展回归：
+  `cell-for-left` 14、`cell-prototype` 46、`heap-residual-side-table-codecs` 12、
+  `call-arg-lazy-snapshot` 5。
+- `benchmark:oss`：L1 FP 0；cold 15569.81ms / check all 5566.26ms；`benchmark:oss:gate`
+  仍报 4 条既有信封超限（semver cold/hub-edit、@changesets/cli check all、kleur
+  check all，非本变更引入）。
 - `stats:unsupported:check`：61 files / 0 warnings / 0 events，baseline 已缩至 0；
   `validator:roundtrip`：12 families / 726 checks / 0 divergences。
 - `lint` / `lint:tests` / `lint:website` / `lint:hygiene` / `verify-readme-links` 通过。
@@ -889,9 +908,10 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 **诚实边界**：
 
 - 这是**事务堆 + cell-backed 词法位置**的 store-passing kernel；不是把 `Abs` 改成
-  不可变 IR 的经典模型 A。63 个身份侧表仍以 WeakMap 承载、由事务 codec 捕获/恢复；
-  `$copy`/static snapshot 仍保留给非 cell 化路径和逃逸值。
+  不可变 IR 的经典模型 A。63 个身份侧表仍以 WeakMap 承载、由事务 codec 捕获/恢复
+  （本轮新增 9 项值语义/身份 codec，其余缓存/身份/会话表已分类保留）；`$copy`/
+  static snapshot 仍保留给非 cell 化路径、小图实参和逃逸值。
 - 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、
-  `for(var ...)`、multi-declarator/解构 classic `for`、`for-of` 左值赋值；ESM
-  target 导出不 cell 化。生成器 fallback 全量 CPS 仍未做；本轮只补了 cell 感知的
-  快照/回放。
+  `for(var ...)`、multi-declarator/解构 classic `for`、混合非 cell 的 `for-of/in`
+  解构目标；ESM target 导出不 cell 化。生成器 fallback 全量 CPS 仍未做；本轮只补了
+  cell 感知的快照/回放。

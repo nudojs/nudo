@@ -13,6 +13,9 @@ import { isSymbolAbs } from "../builtins/symbol.ts";
 import { $call, routeApplyThrows, clearPureMemo, joinThrowsSince } from "./call.ts";
 import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
 import { $copy } from "./runtime/containers/obj.ts";
+import { $snap, materializeSnapshotValue } from "./runtime/heap-transaction.ts";
+import { currentEvalStore, type EvalStore } from "../state/eval-store.ts";
+import { addHeapWriteObserver, type HeapWriteTarget } from "../state/heap-barrier.ts";
 // 环参与方直接 import hooks 叶子（不经 state.ts 再导出）：本模块加载期
 // 顶层注册时，state.ts 在环上可能尚未执行到其 re-export 行（与 invoke.ts
 // 的 setProtoMethodDispatch 同一加载序事故形态）。hooks 零依赖，恒可用。
@@ -116,19 +119,317 @@ function isCuratedNamespaceProjection(fn: unknown): boolean {
   return impl?.body === noBody && impl.apply !== undefined;
 }
 
+/** 深拷贝上限（与 heap-transaction 的 small-group 阈值同值）：超过它的参数图
+ *  改用 `$snap` 惰性 COW 视图，未写子树不分配副本。 */
+const LAZY_SNAPSHOT_NODE_LIMIT = 32;
+/** 跨作用域仍需保持待处理状态的惰性批次上限（防止旧分析作用域的图长期滞留扫描面）。 */
+const MAX_CLOSED_LAZY_BATCHES = 64;
+
+function isLeafShapeKind(k: Abs["shape"]["k"]): boolean {
+  return k === "prim" || k === "never" || k === "any" || k === "unknown";
+}
+
+function forEachMutableChild(a: Abs, fn: (child: Abs) => void): void {
+  const s = a.shape;
+  switch (s.k) {
+    case "obj": {
+      for (const k in s.slots) {
+        if (Object.prototype.hasOwnProperty.call(s.slots, k)) fn(s.slots[k]!.value);
+      }
+      if (s.index) {
+        fn(s.index.key);
+        fn(s.index.value);
+      }
+      break;
+    }
+    case "arr":
+      fn(s.element);
+      break;
+    case "tuple":
+      for (const e of s.elements) fn(e);
+      if (s.rest) fn(s.rest);
+      break;
+    case "fn":
+      if (s.paramTypes) for (const p of s.paramTypes) fn(p);
+      if (s.returnType) fn(s.returnType);
+      if (s.slots) {
+        for (const k in s.slots) {
+          if (Object.prototype.hasOwnProperty.call(s.slots, k)) fn(s.slots[k]!.value);
+        }
+      }
+      break;
+    case "brand":
+      if (s.shape) fn(s.shape);
+      break;
+    case "eff":
+      if (s.inner) fn(s.inner);
+      if (s.rejected) fn(s.rejected);
+      break;
+    case "sum":
+      for (const m of s.members) fn(m);
+      break;
+    default:
+      break;
+  }
+}
+
+const lazySizeSeen = new Set<object>();
+const lazySizeStack: Abs[] = [];
+
+/** 图是否超过小图阈值（只数可变节点；到阈值即停，不为大图做全图遍历）。 */
+function graphExceedsSnapshotLimit(a: Abs): boolean {
+  lazySizeSeen.clear();
+  lazySizeStack.length = 0;
+  lazySizeStack.push(a);
+  let count = 0;
+  try {
+    while (lazySizeStack.length > 0) {
+      const cur = lazySizeStack.pop()!;
+      if (!isAbsLike(cur) || isLeafShapeKind(cur.shape.k)) continue;
+      const id = cur as object;
+      if (lazySizeSeen.has(id)) continue;
+      lazySizeSeen.add(id);
+      if (++count > LAZY_SNAPSHOT_NODE_LIMIT) return true;
+      forEachMutableChild(cur, (child) => {
+        if (isAbsLike(child) && !isLeafShapeKind(child.shape.k) && !lazySizeSeen.has(child as object)) {
+          lazySizeStack.push(child);
+        }
+      });
+    }
+    return false;
+  } finally {
+    lazySizeSeen.clear();
+    lazySizeStack.length = 0;
+  }
+}
+
+type LazySnapshotBatch = {
+  store: EvalStore;
+  views: WeakRef<Abs>[];
+  seen: WeakSet<object>;
+  reach?: WeakSet<object>;
+  done: boolean;
+  closed: boolean;
+};
+
+type LazySnapshotScope = {
+  store: EvalStore | null;
+  batches: Set<LazySnapshotBatch>;
+};
+
+const lazySnapshotScopeSlot = createScopedStateSlot<LazySnapshotScope>({
+  init: () => ({ store: null, batches: new Set() }),
+  initScope: () => ({ store: null, batches: new Set() }),
+  publish: (scope) => closeLazySnapshotScope(scope),
+});
+
+const lazyBatchesByStore = new Map<EvalStore, Set<LazySnapshotBatch>>();
+let closedLazyBatches: LazySnapshotBatch[] = [];
+let disposeLazyObserver: (() => void) | undefined;
+
+function removeLazyBatch(batch: LazySnapshotBatch): void {
+  batch.done = true;
+  const set = lazyBatchesByStore.get(batch.store);
+  if (set !== undefined) {
+    set.delete(batch);
+    if (set.size === 0) lazyBatchesByStore.delete(batch.store);
+  }
+  if (lazyBatchesByStore.size === 0 && disposeLazyObserver !== undefined) {
+    const dispose = disposeLazyObserver;
+    disposeLazyObserver = undefined;
+    dispose();
+  }
+}
+
+function batchHasPendingView(batch: LazySnapshotBatch): boolean {
+  for (const ref of batch.views) {
+    const view = ref.deref();
+    if (view !== undefined && batch.store.pendingBySnap.has(view as object)) return true;
+  }
+  return false;
+}
+
+function materializeLazyBatch(batch: LazySnapshotBatch): void {
+  if (batch.done) return;
+  for (const ref of batch.views) {
+    const view = ref.deref();
+    if (view !== undefined && batch.store.pendingBySnap.has(view as object)) {
+      materializeSnapshotValue(view, batch.store);
+      break;
+    }
+  }
+  removeLazyBatch(batch);
+}
+
+function batchReachesTarget(batch: LazySnapshotBatch, target: HeapWriteTarget): boolean {
+  const targetObj = target as object;
+  if (batch.reach !== undefined) return batch.reach.has(targetObj);
+  const targetAbs = target as unknown as Abs;
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [];
+  for (const ref of batch.views) {
+    const view = ref.deref();
+    if (view !== undefined) stack.push(view);
+  }
+  let found = false;
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur)) continue;
+    if (cur === targetAbs) {
+      found = true;
+      break;
+    }
+    if (isLeafShapeKind(cur.shape.k)) continue;
+    const id = cur as object;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    forEachMutableChild(cur, (child) => {
+      if (!isAbsLike(child)) return;
+      if (child === targetAbs) {
+        found = true;
+        return;
+      }
+      if (!isLeafShapeKind(child.shape.k) && !seen.has(child as object)) stack.push(child);
+    });
+    if (found) break;
+  }
+  if (!found) batch.reach = seen;
+  return found;
+}
+
+function onLazyHeapWrite(target: HeapWriteTarget): void {
+  if (lazyBatchesByStore.size === 0) return;
+  const current = currentEvalStore();
+  for (const [store, batches] of lazyBatchesByStore) {
+    if (store === current) continue;
+    for (const batch of batches) {
+      if (batch.done) {
+        batches.delete(batch);
+        continue;
+      }
+      if (!batchHasPendingView(batch)) {
+        removeLazyBatch(batch);
+        continue;
+      }
+      if (batchReachesTarget(batch, target)) materializeLazyBatch(batch);
+    }
+    if (batches.size === 0) lazyBatchesByStore.delete(store);
+  }
+}
+
+function enforceClosedLazyBatchCap(): void {
+  const keep: LazySnapshotBatch[] = [];
+  for (const batch of closedLazyBatches) {
+    if (batch.done) continue;
+    if (!batchHasPendingView(batch)) {
+      removeLazyBatch(batch);
+      continue;
+    }
+    keep.push(batch);
+  }
+  const overflow = keep.length - MAX_CLOSED_LAZY_BATCHES;
+  if (overflow > 0) {
+    for (let i = 0; i < overflow; i++) materializeLazyBatch(keep[i]!);
+    keep.splice(0, overflow);
+  }
+  closedLazyBatches = keep;
+}
+
+function closeLazySnapshotScope(scope: LazySnapshotScope): void {
+  if (scope.store === null || scope.batches.size === 0) return;
+  for (const batch of scope.batches) {
+    batch.closed = true;
+    if (batch.done) continue;
+    if (!batchHasPendingView(batch)) {
+      removeLazyBatch(batch);
+      continue;
+    }
+    closedLazyBatches.push(batch);
+  }
+  scope.batches.clear();
+  enforceClosedLazyBatchCap();
+}
+
+function createLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
+  const batch: LazySnapshotBatch = {
+    store,
+    views: [],
+    seen: new WeakSet(),
+    done: false,
+    closed: false,
+  };
+  let batches = lazyBatchesByStore.get(store);
+  if (batches === undefined) {
+    batches = new Set();
+    lazyBatchesByStore.set(store, batches);
+  }
+  batches.add(batch);
+  if (disposeLazyObserver === undefined) {
+    disposeLazyObserver = addHeapWriteObserver(onLazyHeapWrite);
+  }
+  const scope = lazySnapshotScopeSlot.get();
+  if (scope.store === null) scope.store = store;
+  scope.batches.add(batch);
+  return batch;
+}
+
+/** cloneImmediateShape 不搬 arr/tuple 的 readonly 标记；记录快照保持与 $copy 同形。 */
+function restoreSnapshotReadonly(src: Abs, view: Abs): void {
+  if (view === src) return;
+  if (
+    src.shape.k === "arr" &&
+    src.shape.readonly === true &&
+    view.shape.k === "arr" &&
+    view.shape.readonly !== true
+  ) {
+    view.shape.readonly = true;
+    return;
+  }
+  if (
+    src.shape.k === "tuple" &&
+    src.shape.readonly === true &&
+    view.shape.k === "tuple" &&
+    view.shape.readonly !== true
+  ) {
+    view.shape.readonly = true;
+  }
+}
+
 /**
- * 入参记录快照：叶子形状不可变、直接共享；只有遇到首个可变容器才分配
- * 身份图 memo 并深拷贝（`f(obj, obj)` 的别名保持靠同一 memo）。
- * 纯字面量调用（`String(i)` 等）因此不再每次分配 WeakMap。
+ * 入参记录快照：叶子形状不可变、直接共享；小图（≤32 可变节点）保持原样
+ * 深拷贝；大图用 `$snap` 惰性 COW 视图（heap transaction 在写入时物化/路径
+ * 复制），落出分析作用域后由本模块的堆写观察者在首次跨作用域可达写前冻结，
+ * 因此记录始终保留入参态且别名身份（`f(obj, obj)`）不变。
  */
 function snapshotCallArgs(args: Abs[]): Abs[] {
   if (args.length === 0) return [];
   let memo: WeakMap<object, Abs> | undefined;
+  let store: EvalStore | undefined;
+  let batch: LazySnapshotBatch | undefined;
   return args.map((a) => {
     if (!isAbsLike(a)) return a as Abs;
-    const k = a.shape.k;
-    if (k === "prim" || k === "never" || k === "any" || k === "unknown") return a;
-    return $copy(a, memo ??= new WeakMap<object, Abs>());
+    if (isLeafShapeKind(a.shape.k)) return a;
+    if (memo !== undefined) {
+      const hit = memo.get(a as object);
+      if (hit !== undefined) return hit;
+    }
+    if (!graphExceedsSnapshotLimit(a)) {
+      return $copy(a, memo ??= new WeakMap<object, Abs>());
+    }
+    const m = memo ??= new WeakMap<object, Abs>();
+    const s = store ??= currentEvalStore();
+    const view = $snap(a, m);
+    restoreSnapshotReadonly(a, view);
+    const group = s.pendingBySnap.get(view as object);
+    if (group !== undefined) {
+      group.keepPending = true;
+      const b = batch ??= createLazySnapshotBatch(s);
+      if (!b.seen.has(view as object)) {
+        b.seen.add(view as object);
+        b.views.push(new WeakRef(view));
+      }
+    }
+    return view;
   });
 }
 

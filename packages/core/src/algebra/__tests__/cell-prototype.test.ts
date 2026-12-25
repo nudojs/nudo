@@ -234,10 +234,14 @@ describe("cell prototype: captured mutable let", () => {
   });
 
   it("eligible siblings still cellize while an unsupported binding keeps fail-closed", () => {
+    // Function declaration bindings remain unsupported (mutable binding kind
+    // outside the cell prototype's let/var/param/loop/catch coverage): the
+    // dynamic callee write to `m` keeps the existing fork-dynamic-callee
+    // fail-closed path while sibling `n` is still eligible for cellization.
     const src = `export function f(c) {
       let n = 0;
-      let m = 0;
-      function setAll() { n = 1; m = 2; for (m of [3]) {} }
+      function m() { return 0; }
+      function setAll() { n = 1; m = 2; }
       const fns = [setAll];
       if (c) fns[0]();
       return n;
@@ -423,9 +427,9 @@ describe("cell prototype: captured mutable let", () => {
   it("an unsupported captured binding does not block eligible siblings", () => {
     const src = `export function f(c) {
       let n = 0;
-      let m = 0;
+      function m() { return 0; }
       function set() { n = 5; }
-      function setM() { for (m of [2]) {} }
+      function setM() { m = 2; }
       if (c) set();
       return n;
     }`;

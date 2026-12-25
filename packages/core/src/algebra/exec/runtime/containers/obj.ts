@@ -213,6 +213,14 @@ export function $copy(
 const liveContainers = new WeakSet<object>();
 const liveCopyRoots = new WeakMap<object, Abs>();
 
+// Heap transaction classification: live-iterator bridge bookkeeping (BUG-161),
+// not value state. Deliberately NOT a side codec: snapshot/path-copy views are
+// arm representations, and copying the `liveContainers` marker onto a view
+// would make `liveRootOf` treat the view as the live root, so `$syncLive` would
+// write the joined state into the temporary view instead of the iterator's
+// original Abs. Markings are monotonic (add/set only); the live root's value
+// contents are isolated normally through `noteHeapWrite` / `$syncLive`.
+
 /** 登记 live 接收者（数组/元组；HOF 与 for-of 共用） */
 export function markLiveContainer(a: Abs): void {
   if (!isAbsLike(a)) return;

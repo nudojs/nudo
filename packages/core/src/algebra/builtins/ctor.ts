@@ -13,6 +13,7 @@ import { absFunction } from "../abs-fn.ts";
 import { setPropFlags } from "./invariants.ts";
 import { protoBrandOwnStringKeys } from "../state/brand-tables.ts";
 import { markHeapShared } from "../state/heap-birth.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../state/heap-side-tables.ts";
 
 const builtinCtorByName = new Map<string, Abs>();
 const builtinCtorByAbs = new WeakMap<object, string>();
@@ -141,12 +142,57 @@ const protoBrandByIdentity = new WeakMap<object, Abs>();
  *  对象不是实例（classInstanceInnerOf / isDeclaredClassValue 等据此判形）。 */
 const protoBrandSpecs = new WeakMap<object, EvalClassSpec>();
 
+// Heap transaction classification for the brand identity tables:
+// - `builtinCtorByAbs` and `protoBrandSpecs` are immutable identity markers on
+//   Abs targets. Snapshot/COW views inherit them via the codecs below so
+//   `builtinCtorNameOf` / `protoBrandSpecOf` keep resolving the same binding;
+//   restore never deletes an established association.
+// - `builtinCtorByName`, `protoBrandByName` and `protoBrandByIdentity` are the
+//   canonical registries (string/spec identity → singleton Abs). They must stay
+//   outside transactions: rolling them back or restoring a snapshot view into
+//   them would rebind the canonical identity to a temporary view and split
+//   `A.prototype` / builtin constructor identity across arms. The mutable
+//   prototype contents are isolated by the normal transaction targets
+//   (`makeProtoBrand` / `builtinCtorAbs` mark the Abs heap-shared).
+registerHeapSideCodec({
+  name: "builtin-ctor-identity",
+  capture(target) {
+    return builtinCtorByAbs.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) builtinCtorByAbs.set(target as object, state as string);
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
+
+registerHeapSideCodec({
+  name: "proto-brand-spec",
+  capture(target) {
+    return protoBrandSpecs.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) protoBrandSpecs.set(target as object, state as EvalClassSpec);
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
+
 /** Bug 58/85/92 复盘：Function.prototype 原生是唯一 callable 的 prototype
  *  （typeof "function"；调用返 undefined）。**单一驻留 fn 面**——
  *  protoOfRecv(fn 形态/基类值) 与宿主 fn 的 .prototype 成员读
  *  （member.ts Bug 92 分支）必须同引用，`Object.getPrototypeOf(g) ===
  *  Function.prototype` 才能折 exact true；两套表示（fn 面 facade vs
  *  obj 面 protoBrandAbs("Function")）曾让恒等折 wrong-exact false。 */
+// Stable shared singleton cache: `Function.prototype` identity must persist
+// across arms; the Abs is marked heap-shared so writes to it are transacted as
+// a normal target. No heap side codec for the cache slot itself.
 let functionProtoCache: Abs | undefined;
 export function functionProtoAbs(): Abs {
   if (!functionProtoCache) {
@@ -478,6 +524,9 @@ export const OBJECT_PROTO_METHOD_NAMES = new Set(
   ),
 );
 
+// Stable shared singleton cache (same classification as functionProtoCache):
+// identity persists across arms; writes to the shared brand are transacted via
+// markHeapShared, so the cache slot is not a heap side codec.
 let objectProtoSingleton: Abs | undefined;
 
 /** Object.prototype 单例（$get(Object, "prototype") 与 host Object.prototype 共用）。

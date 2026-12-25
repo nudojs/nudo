@@ -404,6 +404,27 @@ function generatorProtoBrandOf(v: Function | Abs): Abs {
   return p;
 }
 
+// Heap transaction classification: the cache maps a function identity to its
+// single generator prototype Abs (marked heap-shared, so writes to the
+// prototype are transaction-isolated as normal targets). The mapping itself is
+// write-once identity: snapshot/COW views must inherit it so `$get(view,
+// "prototype")` returns the same prototype Abs, and rollback must never delete
+// it (that would mint a second prototype identity for the same function).
+registerHeapSideCodec({
+  name: "gen-proto",
+  capture(target) {
+    return genProtoByFn.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) genProtoByFn.set(target as object, state as Abs);
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
+
 /** Bug 92：Function.prototype 的 fn 面由 ctor.ts 的 functionProtoAbs()
  *  单一驻留（protoOfRecv 与本处 .prototype 成员读同引用——=== 恒等）。 */
 
@@ -789,6 +810,14 @@ import { getProtoMethodDispatch } from "../../../state/hooks.ts";
  *  （A.m vs A.n / 覆盖 B.m vs A.m）原生必不同引用 → strictEqAbs 折 false；
  *  同条目重复读返回同一 Abs 引用 → 同 ref 臂折 true。 */
 const classMethodValues = new WeakMap<EvalClassSpec, Map<string, Abs>>();
+
+// Heap transaction classification: identity cache keyed by the class spec
+// object, not value state. The spec identity is carried across snapshot views
+// by `class-spec` / `proto-brand-spec` codecs, so a view resolves the very same
+// cached method Abs; each cached method Abs is marked heap-shared below, so
+// expando writes to the method value are isolated/merged as normal transaction
+// targets. The map itself is never rolled back (doing so would mint a second
+// function identity for the same class method across arms).
 
 /**
  * Bug 325：类方法的函数种类戳（spec 下传）——实例方法取 methodKinds、

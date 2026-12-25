@@ -231,6 +231,11 @@ export type EvalClassCollision = {
  * 顶层分析作用域进入时克隆 fallback（跨 run 顺序注册的 last-wins 持久面
  * 仍可见），作用域内写互不串台；结束时把本地增量合并回 fallback（clear
  * 过的作用域整体替换），保持跨 run 名牌查找的既有语义。
+ *
+ * Heap transaction classification: scoped analysis state, not an Abs-keyed
+ * value side table; never transacted per fork arm. Class value/prototype
+ * identities travel with Abs values via `class-spec` / `proto-brand-spec`
+ * codecs, while the registry retains last-wins name lookup semantics.
  */
 type ClassRegistryState = {
   registry: Map<string, RegistrySlot>;
@@ -522,6 +527,72 @@ export function fnProtoOf(fnAbs: Abs): Abs {
   }
   return p;
 }
+
+// Heap transaction classification for the fn-identity tables:
+// - `fnParentNames` / `fnProtos` are write-once identity allocations keyed by
+//   fn Abs. They must persist across arms: deleting/rebinding the mapping on
+//   rollback would allocate a second pseudo-parent name / prototype identity
+//   for the same function value and break `F.prototype` / class-chain identity.
+// - `fnProtoObjs` and `knownEmptyInstanceCtors` are monotonic identity/decl
+//   markers. Snapshot views inherit them via these codecs; restore never
+//   deletes them (an arm that observed the marker may have published the Abs).
+// The mutable contents of the cached prototype Abs are isolated by the normal
+// heap transaction targets (fnProtoOf marks `p` heap-shared).
+registerHeapSideCodec({
+  name: "fn-parent-name",
+  capture(target) {
+    return fnParentNames.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) fnParentNames.set(target as object, state as string);
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
+
+registerHeapSideCodec({
+  name: "known-empty-instance-ctor",
+  capture(target) {
+    return knownEmptyInstanceCtors.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) knownEmptyInstanceCtors.add(target as object);
+  },
+  merge(states, baseline) {
+    return baseline === true || states.some((s) => s === true) ? true : HEAP_SIDE_ABSENT;
+  },
+});
+
+registerHeapSideCodec({
+  name: "fn-proto",
+  capture(target) {
+    return fnProtos.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) fnProtos.set(target as object, state as Abs);
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
+
+registerHeapSideCodec({
+  name: "fn-proto-obj",
+  capture(target) {
+    return fnProtoObjs.has(target as object) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) fnProtoObjs.add(target as object);
+  },
+  merge(states, baseline) {
+    return baseline === true || states.some((s) => s === true) ? true : HEAP_SIDE_ABSENT;
+  },
+});
 
 /** fn Abs 的显式 prototype 槽（宿主函数 facade / 条件写合并后的 optional 槽） */
 export function fnPrototypeSlotOf(
