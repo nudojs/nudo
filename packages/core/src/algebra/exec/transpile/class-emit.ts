@@ -494,6 +494,7 @@ export function classSpecOf(
     constNames: selfConstNames,
     // Bug 52：方法体是新生成器边界——外层 try 不覆盖体内 yield
     yieldTryCtx: 0,
+    yieldCatchWrites: undefined,
     inGenLive: false,
   };
 

@@ -88,6 +88,7 @@ export {
   mergeScopeFns,
   collectScopeShadowNames,
   leadingConstAliasGroups,
+  leadingSnapshotAliasGroups,
   filterAliasGroups,
   mergeAliasGroups,
   expandAliasNames,

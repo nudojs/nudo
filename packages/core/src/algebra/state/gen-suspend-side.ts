@@ -18,6 +18,11 @@ export interface GenSuspendHooks {
   capture: () => Abs[];
   /** Restore outer free-write bindings from a captured snapshot. */
   restore: (values: Abs[]) => void;
+  /**
+   * Widen the named outer free-write bindings to `unknown` (conservative
+   * over-approximation for catch bodies whose execution cannot be replayed).
+   */
+  widen?: (names: readonly string[]) => void;
 }
 
 export interface GenSuspendFrame {
@@ -25,6 +30,8 @@ export interface GenSuspendFrame {
   timeline: Abs[][];
   enabled: boolean;
   lastApplied: number;
+  /** Pre-body capture of outer bindings (fallback unstarted abrupt exactness). */
+  pre?: Abs[];
   /** Ephemeral: set when the iter transaction captured/restored this frame. */
   iterManaged?: boolean;
 }
@@ -34,6 +41,7 @@ type FrameSideState = {
   timeline: Abs[][];
   enabled: boolean;
   lastApplied: number;
+  pre?: Abs[];
   iterManaged?: boolean;
   /** Original frame object (identity preservation across snapshot views). */
   frame?: GenSuspendFrame;
@@ -78,6 +86,7 @@ function captureState(frame: GenSuspendFrame): FrameSideState {
     timeline: cloneTimeline(frame.timeline),
     enabled: frame.enabled,
     lastApplied: frame.lastApplied,
+    ...(frame.pre !== undefined ? { pre: frame.pre.slice() } : {}),
     ...(frame.iterManaged === true ? { iterManaged: true } : {}),
     frame,
   };
@@ -108,11 +117,19 @@ function sameTimeline(a: readonly Abs[][], b: readonly Abs[][]): boolean {
   return true;
 }
 
+function sameRow(a: readonly Abs[] | undefined, b: readonly Abs[] | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 function sameState(a: FrameSideState, b: FrameSideState): boolean {
   return (
     a.hooks === b.hooks &&
     a.enabled === b.enabled &&
     a.lastApplied === b.lastApplied &&
+    sameRow(a.pre, b.pre) &&
     sameTimeline(a.timeline, b.timeline)
   );
 }
@@ -151,6 +168,7 @@ function freshFrameFromState(state: FrameSideState): GenSuspendFrame {
     timeline: [],
     enabled: state.enabled,
     lastApplied: state.lastApplied,
+    ...(state.pre !== undefined ? { pre: state.pre.slice() } : {}),
   };
 }
 
@@ -178,6 +196,8 @@ function restoreFrame(target: Abs, state: FrameSideState): void {
   frame.timeline = cloneTimeline(state.timeline);
   frame.enabled = state.enabled;
   frame.lastApplied = state.lastApplied;
+  if (state.pre !== undefined) frame.pre = state.pre.slice();
+  else delete frame.pre;
   frame.iterManaged = state.iterManaged === true;
   genSuspendTables.set(obj, frame);
   frameOwners.set(frame, target);
@@ -204,6 +224,7 @@ registerHeapSideCodec({
                 timeline: cloneTimeline(raw.frame.timeline),
                 enabled: raw.frame.enabled,
                 lastApplied: raw.frame.lastApplied,
+                ...(raw.frame.pre !== undefined ? { pre: raw.frame.pre.slice() } : {}),
                 ...(raw.frame.iterManaged === true ? { iterManaged: true } : {}),
               };
         genSuspendTables.set(obj, frame);
@@ -273,11 +294,15 @@ registerHeapSideCodec({
     let lastApplied = 0;
     for (const s of present) if (s.lastApplied > lastApplied) lastApplied = s.lastApplied;
     const frame = present.find((s) => s.frame !== undefined)?.frame ?? base?.frame;
+    const preOut = present.every((s) => s.pre !== undefined && sameRow(s.pre, present[0]!.pre))
+      ? present[0]!.pre!.slice()
+      : undefined;
     return {
       hooks,
       timeline,
       enabled,
       lastApplied,
+      ...(preOut !== undefined ? { pre: preOut } : {}),
       ...(frame !== undefined ? { frame } : {}),
     } satisfies FrameSideState;
   },

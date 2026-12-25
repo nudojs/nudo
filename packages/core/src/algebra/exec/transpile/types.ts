@@ -311,6 +311,12 @@ export interface FlowCtx {
    * 只在生成器体内的 try/finally（finalizer 无控制流）里非空。
    */
   yieldFinalizers?: readonly string[];
+  /**
+   * 每个 yield 点所在活动 catch（含嵌套外层）可能写的自由绑定名——`.throw()`
+   * 注入并被 catch 吸收时，runtime 用 `hooks.widen` 把这些绑定保守放宽到
+   * unknown（catch 体未重放，避免保留 native 不可能的精确定值）。
+   */
+  yieldCatchWrites?: readonly string[];
   /** 分支/循环体内深度（赋值记录 conditional 标记；inLoop 也计入） */
   conditionalFlow?: number;
   /**
@@ -414,6 +420,12 @@ export interface FlowCtx {
    * 据此扩展 snapshot 集合。
    */
   aliasGroups?: ReadonlyArray<readonly string[]>;
+  /**
+   * 生成器快照用别名组（前导声明段，含 `let`/`var` 直接别名）：只用于
+   * `genOuterFreeWriteNames` 的 capture/restore 名字扩展，不用于 fork/pack
+   * 绑定假设（见 `leadingSnapshotAliasGroups`）。
+   */
+  snapshotAliasGroups?: ReadonlyArray<readonly string[]>;
   /**
    * 本作用域可解析的**命名函数**表（名 → FunctionDeclaration 节点）。
    *

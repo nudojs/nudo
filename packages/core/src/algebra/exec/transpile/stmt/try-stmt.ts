@@ -20,6 +20,7 @@ import {
   emitDestructure,
   matchOptionalRequire,
   catchMayRethrow,
+  genOuterFreeWriteNames,
 } from "../emit.ts";
 import { transpileFnBodyStmts, aliasesWithout } from "./fn-body.ts";
 import {
@@ -177,6 +178,23 @@ export function emitTryStatement(
   // 带 handler 时替换外层 catch 事实位（外层 catch 只有在内层重抛后才
   // 可达，此时结局不可分类 → 64 降级）。内层可能 rethrow 且外层还有
   // catch → 二次吸收路径外层事实未标注，同样置 64。
+  // Catch body may mutate outer bindings when a consumer `.throw()` is
+  // absorbed by this handler. Catch bodies are not replayed, so record the
+  // (alias-expanded) write names for the runtime to widen conservatively.
+  const catchWrites = stmt.handler
+    ? (() => {
+        const paramNames = new Set<string>();
+        if (stmt.handler!.param) collectPatternNames(stmt.handler!.param, paramNames);
+        return genOuterFreeWriteNames(stmt.handler!.body as { type?: string; body?: unknown }, paramNames, opts);
+      })()
+    : [];
+  const activeCatchWrites =
+    catchWrites.length === 0
+      ? opts.yieldCatchWrites
+      : [
+          ...(opts.yieldCatchWrites ?? []),
+          ...catchWrites.filter((n) => !(opts.yieldCatchWrites ?? []).includes(n)),
+        ];
   const catchFacts = stmt.handler
     ? (() => {
         const cb = finalizerBits(stmt.handler!.body as Node);
@@ -226,6 +244,9 @@ export function emitTryStatement(
     tryRethrowCatch: stmt.handler ? catchMayRethrow(stmt.handler) : false,
     yieldTryCtx: innerYieldCtx,
     ...(activeFinals !== undefined ? { yieldFinalizers: activeFinals } : {}),
+    ...(activeCatchWrites !== undefined && activeCatchWrites.length > 0
+      ? { yieldCatchWrites: activeCatchWrites }
+      : {}),
   };
   // Bug 148：try 体是**块作用域**——其内声明的 const 在本作用域内不可再赋
   // （此前名单缺失 ⇒ 赋值直写不抛 + throws 域折 never ⇒ L2 假绿）。

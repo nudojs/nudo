@@ -1373,8 +1373,10 @@ function makeExpressionStatement(expr: Node, source?: Node): Node {
   return stmt;
 }
 
+export const CELL_VAR_PREFIX = `__nudoCell_`;
+
 function allocCellName(bindingName: string, used: Set<string>): string {
-  const base = `__nudoCell_${bindingName}`;
+  const base = `${CELL_VAR_PREFIX}${bindingName}`;
   let candidate = base;
   let k = 1;
   while (used.has(candidate)) {

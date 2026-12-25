@@ -77,8 +77,8 @@ describe("A1 步骤 4 · 挂起点绑定回放（core 机制）", () => {
     nextOf(s.g);
     expect(s.read()).toBe("1  #exact");
     expect(s.runs()).toBe(1);
-    // 2 个挂起点 + 1 格终态（体跑完）＝ 3 次捕获，仍是一体一次求值
-    expect(s.captures()).toBe(3);
+    // 事前快照 + 2 个挂起点 + 1 格终态（体跑完）＝ 4 次捕获，仍是一体一次求值
+    expect(s.captures()).toBe(4);
     expect(s.g.facets?.genElements).toHaveLength(2);
   });
 
@@ -152,8 +152,8 @@ describe("A1 步骤 4 · 挂起点绑定回放（core 机制）", () => {
     expect(formatAbs(n)).toBe("1  #exact");
     nextOf(outer); // 耗尽 ⇒ 终态格 n = 77（而非停在 1 的 wrong-exact）
     expect(formatAbs(n)).toBe("77  #exact");
-    // 外层只捕获 2 次（1 个挂起点 + 1 格终态）；内层 $yield 未混入
-    expect(captures).toBe(2);
+    // 外层只捕获 3 次（事前 + 1 个挂起点 + 1 格终态）；内层 $yield 未混入
+    expect(captures).toBe(3);
   });
 
   it("无钩子时零开销：步骤 3 延迟体与元素面逐字不变", () => {

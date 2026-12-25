@@ -87,6 +87,14 @@ export interface GenYieldCollector {
    * 用挂起点快照的绑定重放 `finally` 的副作用。
    */
   finals: Array<readonly (() => void)[]>;
+  /**
+   * Per-yield catch-write name sets (outermost→innermost active catches):
+   * `.throw()` into catch widens these bindings to unknown when the catch
+   * body cannot be replayed.
+   */
+  catchWrites: Array<readonly string[]>;
+  /** True when collecting an async generator body (async `yield*` hint). */
+  asyncMode?: boolean;
 }
 
 /** 生成器 yield 收集：抽象分支时标记路径敏感，禁止 exact 元组出货。
@@ -137,7 +145,13 @@ export function withIsolatedYields<T>(fn: () => T): { v: T; ys: GenYieldCollecto
   const yieldStack = yieldStackSlot.get();
   const top = yieldStack[yieldStack.length - 1];
   if (!top) return { v: fn(), ys: null };
-  const armYs: GenYieldCollector = { els: [], ctxs: [], finals: [] };
+  const armYs: GenYieldCollector = {
+    els: [],
+    ctxs: [],
+    finals: [],
+    catchWrites: [],
+    asyncMode: top.asyncMode,
+  };
   yieldStack[yieldStack.length - 1] = armYs;
   try {
     return { v: fn(), ys: armYs };
@@ -155,6 +169,7 @@ export function mergeArmYields(armYsList: Array<GenYieldCollector | null>): void
   if (concrete.length === 1) {
     top.els.push(...concrete[0]!.els);
     top.ctxs.push(...concrete[0]!.ctxs);
+    top.catchWrites.push(...concrete[0]!.catchWrites);
     return;
   }
   // 多臂：join 各臂 yield 序列，并标记路径敏感
@@ -168,6 +183,7 @@ export function mergeArmYields(armYsList: Array<GenYieldCollector | null>): void
   for (const ys of concrete) {
     top.els.push(...ys.els);
     top.ctxs.push(...ys.ctxs);
+    top.catchWrites.push(...ys.catchWrites);
   }
 }
 

@@ -239,6 +239,22 @@ export function registerCollectorScopeParticipant(
   scopeEntries.push({ kind: "participant", enter });
 }
 
+/**
+ * 顶层作用域收口钩子（例如排空尚未触发的延迟生成器壳）：只在最外层
+ * `runWithCollectorScope*` 正常收口时执行（嵌套幂等路径不重复触发）。
+ * 钩子运行在该作用域的 store / ALS 生效期间，故其分派可用 currentEvalStore。
+ */
+type CollectorScopeCloseHook = () => void;
+const scopeCloseHooks: CollectorScopeCloseHook[] = [];
+
+export function registerCollectorScopeCloseHook(fn: CollectorScopeCloseHook): void {
+  scopeCloseHooks.push(fn);
+}
+
+function runScopeCloseHooks(): void {
+  for (const fn of scopeCloseHooks) fn();
+}
+
 function publishStateSlot(record: StateSlotRecord, cell: SlotCell): void {
   const { spec, fallback } = record;
   if (spec.publish === false) return;
@@ -335,7 +351,37 @@ export function runWithCollectorScope<R>(body: () => R): R {
   };
   // 新的一轮分析 ⇒ 涨轮（按轮缓存据此作废，见 currentEvalRoundEpoch）
   evalRoundEpoch++;
-  return scope.run(frame, () => composeScoped(frame, body));
+  return scope.run(frame, () => {
+    let out: R;
+    try {
+      out = composeScoped(frame, body);
+    } catch (e) {
+      try {
+        runScopeCloseHooks();
+      } catch {
+        /* preserve the body failure */
+      }
+      throw e;
+    }
+    if (out instanceof Promise) {
+      return out.then(
+        (v) => {
+          runScopeCloseHooks();
+          return v;
+        },
+        (e) => {
+          try {
+            runScopeCloseHooks();
+          } catch {
+            /* preserve the body rejection */
+          }
+          throw e;
+        },
+      ) as R;
+    }
+    runScopeCloseHooks();
+    return out;
+  });
 }
 
 /**
@@ -363,8 +409,20 @@ export function runWithCollectorScopeSync<R>(body: () => R): R {
   evalRoundEpoch++;
   const prev = activeSyncFrame;
   activeSyncFrame = frame;
+  let out: R;
   try {
-    return composeScoped(frame, body);
+    try {
+      out = composeScoped(frame, body);
+    } catch (e) {
+      try {
+        runScopeCloseHooks();
+      } catch {
+        /* preserve the body failure */
+      }
+      throw e;
+    }
+    runScopeCloseHooks();
+    return out;
   } finally {
     activeSyncFrame = prev;
   }

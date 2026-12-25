@@ -65,6 +65,7 @@ import {
   copyConstScope,
   internalTmpName,
   leadingConstAliasGroups,
+  leadingSnapshotAliasGroups,
   mergeAliasGroups,
   newStmtEmitState,
   shadowedIntrinsicsOf,
@@ -699,6 +700,7 @@ function transpileFnBodyStmtsInner(
   // 下发，本入口按上面的「继承组」口径并入：嵌套函数体未遮蔽时保持外层
   // 别名身份，遮蔽时丢组。
   const ownAliasGroups = leadingConstAliasGroups(stmts);
+  const ownSnapshotAliasGroups = leadingSnapshotAliasGroups(stmts);
   const shadowNames = collectScopeShadowNames(stmts);
   if (varScope) for (const n of varScope.skip) shadowNames.add(n);
   // 声明边界链名义：本层词法声明 + 函数级提升 var（仅函数体边界；块内 var
@@ -730,6 +732,11 @@ function transpileFnBodyStmtsInner(
     ? new Set<string>([...shadowNames, ...(varOpts.hoistedVarNames ?? [])])
     : shadowNames;
   const aliasGroups = mergeAliasGroups(opts.aliasGroups, ownAliasGroups, shadowNames);
+  const snapshotAliasGroups = mergeAliasGroups(
+    opts.snapshotAliasGroups,
+    ownSnapshotAliasGroups,
+    shadowNames,
+  );
   const declaredOuterNext = unionNameSets(varOpts.declaredOuter, shadowNames);
   const scopedOpts: TranspileOptions = {
     ...varOpts,
@@ -764,6 +771,7 @@ function transpileFnBodyStmtsInner(
     // 本层遮蔽的成员仍被当成同一绑定 ⇒ 复制/重绑了不同绑定 ⇒ 别名身份
     // 断开（自信错值）。恒覆写保证「本层看到的组」= 本层算出的组。
     aliasGroups,
+    snapshotAliasGroups,
   };
   // **嵌套函数体边界的访问器**（计划 §2.6）：函数体自己声明（含形参）的名字里，
   // 「外层确有同名绑定」且「函数体里的 fork 臂经被调展开写到」的那些 ⇒ 在该

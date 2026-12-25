@@ -406,10 +406,16 @@ export function transpileOperatorExpr(
       // ABS-13 A：活动 finalizer thunk（外→内）——`$yield`/`$yieldStar` 第三实参；
       // 第二实参缺省用 0 占位（abrupt completion 时按内→外重放）。
       const finals = opts.yieldFinalizers;
+      const catchWrites = opts.yieldCatchWrites;
+      const hasFinals = finals !== undefined && finals.length > 0;
+      const hasCatchWrites = catchWrites !== undefined && catchWrites.length > 0;
       let extra = "";
-      if (yctx !== 0 || (finals !== undefined && finals.length > 0)) extra = `, ${yctx}`;
-      if (finals !== undefined && finals.length > 0) {
-        extra += `, [${finals.join(", ")}]`;
+      if (yctx !== 0 || hasFinals || hasCatchWrites) extra = `, ${yctx}`;
+      if (hasFinals || hasCatchWrites) {
+        extra += `, ${hasFinals ? `[${finals.join(", ")}]` : "[]"}`;
+      }
+      if (hasCatchWrites) {
+        extra += `, [${catchWrites.map((n) => JSON.stringify(n)).join(", ")}]`;
       }
       if (expr.delegate) {
         return `$yieldStar(${transpileExpression(expr.argument as Expression, opts)}${extra})`;

@@ -2,10 +2,22 @@
 import type { Abs } from "../../../abs.ts";
 import { NudoThrow } from "../../../state/runtime-state.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
-import { iterabilityKind } from "./iterability.ts";
+import { asyncIterabilityKind, iterabilityKind } from "./iterability.ts";
 
 export function guardIterable(a: Abs, ctx: string): void {
   const kind = iterabilityKind(a);
+  if (kind === "definite") throw new NudoThrow(errorTypeAbs("TypeError"));
+  if (kind === "may") {
+    recordMayThrow({
+      kind: "TypeError",
+      cause: `${ctx} over possibly non-iterable value`,
+    });
+  }
+}
+
+/** Async-iterator variant for `yield*` inside async generators. */
+export function guardAsyncIterable(a: Abs, ctx: string): void {
+  const kind = asyncIterabilityKind(a);
   if (kind === "definite") throw new NudoThrow(errorTypeAbs("TypeError"));
   if (kind === "may") {
     recordMayThrow({

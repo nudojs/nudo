@@ -19,6 +19,7 @@ import { foldRequireSpecArg, staticKeyOf, isConstAssignTarget, symbolKeyOf, user
 import { memberPathOf, setPathSrc, memberSideEffectWriteStmt } from "./member-path.ts";
 import { STRING_REGEX_ARG_STATE_NAMES } from "./ops.ts";
 import { NudoUnsupportedError } from "../unsupported.ts";
+import { CELL_VAR_PREFIX } from "./cell-prototype.ts";
 
 /**
  * 解构目标是成员表达式（`[o.x] = src` / `({ p: o.x } = src)`）：逐项写回成员。
@@ -1092,7 +1093,11 @@ export function genOuterFreeWriteNames(
   const skip = new Set<string>(paramNames);
   for (const n of collectVarHoistNames(body.body as unknown[])) skip.add(n);
   const free = collectFreeAssignedNames(...(body.body as unknown[])).filter((n) => !skip.has(n));
-  const names = expandAliasNames(free, opts);
+  const snapshotGroups: Array<readonly string[]> = [
+    ...(opts.aliasGroups ?? []),
+    ...(opts.snapshotAliasGroups ?? []),
+  ];
+  const names = expandAliasNames(free, opts, snapshotGroups);
   const seen = new Set(names);
   // Cell-backed outer bindings are written via `$cellSet(...)` on the generated
   // cell variable, not by a JS assignment to the source name. Include those
@@ -1105,6 +1110,23 @@ export function genOuterFreeWriteNames(
     if (!isGeneratorCellName(cell, opts)) continue;
     names.push(cell);
     seen.add(cell);
+  }
+  if (snapshotGroups.length > 0) {
+    // Expand cell-backed alias partners too (`__nudoCell_<name>`); only add
+    // names that are actually known cell variables in this lowering.
+    const cellList = [...seen].filter((n) => isGeneratorCellName(n, opts));
+    for (const cell of cellList) {
+      if (!cell.startsWith(CELL_VAR_PREFIX)) continue;
+      const sourceName = cell.slice(CELL_VAR_PREFIX.length);
+      const expanded = expandAliasNames([sourceName], opts, snapshotGroups);
+      for (const alias of expanded) {
+        if (alias === sourceName) continue;
+        const cellAlias = `${CELL_VAR_PREFIX}${alias}`;
+        if (seen.has(cellAlias) || !isGeneratorCellName(cellAlias, opts)) continue;
+        names.push(cellAlias);
+        seen.add(cellAlias);
+      }
+    }
   }
   return names;
 }
@@ -1203,6 +1225,7 @@ export function genSuspendTail(
   const memo = internalTmpName("__gSnapMemo", opts);
   const vals = internalTmpName("__gSnapVals", opts);
   const restoreMemo = internalTmpName("__gRestoreMemo", opts);
+  const widenNames = internalTmpName("__gWidenNames", opts);
   const cellFlags = names.map((n) => isGeneratorCellName(n, opts));
   const captures = names
     .map((n, i) =>
@@ -1216,10 +1239,20 @@ export function genSuspendTail(
         : `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $copy(${vals}[${i}], ${restoreMemo}) : ${n};`,
     )
     .join(" ");
+  // Catch bodies that are not replayed widen the bindings they may have
+  // written to `unknown` (sound over-approximation; avoids stale exact values).
+  const widens = names
+    .map((n, i) =>
+      cellFlags[i]
+        ? `if (${widenNames}.includes(${JSON.stringify(n)})) $cellSet(${n}, $unknown());`
+        : `if (${widenNames}.includes(${JSON.stringify(n)})) ${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $unknown() : ${n};`,
+    )
+    .join(" ");
   return (
     `, ${asyncMode ? "true" : "false"}, ` +
     `{ capture: () => { const ${memo} = new WeakMap(); return [${captures}]; }, ` +
-    `restore: (${vals}) => { const ${restoreMemo} = new WeakMap(); ${restores} } }`
+    `restore: (${vals}) => { const ${restoreMemo} = new WeakMap(); ${restores} }, ` +
+    `widen: (${widenNames}) => { ${widens} } }`
   );
 }
 

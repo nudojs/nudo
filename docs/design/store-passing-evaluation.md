@@ -101,7 +101,7 @@
 | `state/match-iter.ts` | `match-iter` | 自定义 `equal`/`merge`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，deferred 浅结构深拷贝并保守合并，闭包视图按引用 |
 | `state/iter-transaction.ts` | `iter-fork-state` | 迭代器/生成器 fork 记录映射（消费基线的注册侧） |
 | `state/promise-side.ts` | `promise-pending-waiters` | pending 态 + waiter 列表；同臂一致精确，分歧按回调身份并集（不丢 waiter，不误判 settled） |
-| `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline、按挂起点 join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
+| `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline 与 `pre` 事前快照、按挂起点 join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
 | `state/iter-meta.ts` | `iter-meta` | 迭代器元数据：exactLen/rest/abstractSeqElem；分歧 fail-closed 到 unknown-length 保守域 |
 
 `heap-transaction.ts` 在模块加载时 import 上述 owner（含 `state/match-iter.ts`、
@@ -887,6 +887,10 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 - 生成器快照：`genOuterFreeWriteNames` 扫描 `$cellSet/$cellPostUpdate*`/解构 set
   标记，把外层 cell 变量纳入自由写集；`genFreeWriteWrap` / `genSuspendTail` 对
   cell 用 `$cellGet` 捕获、`$cellSet` 回放/join（cell 变量是 const，不改写绑定名）。
+  `snapshotAliasGroups`（前导声明段含 let/var 直接别名）只用于生成器 capture/restore
+  的别名扩展（含 `__nudoCell_<name>` 映射），与 fork/pack 的 `aliasGroups` 分开；
+  `GenSuspendFrame.pre` 为 fallback 未启动 abrupt 恢复事前值，随 `gen-suspend-tables`
+  codec 克隆/比较/合并。
 - 静态写集/analyze 剥离：cell 写被视为可观察效应，顶层 if 臂的 cell 写不再被
   analyze 模式剥除；legacy snapshot 协议测试显式 opt-out。
 - **`for-of/in` 赋值左值覆盖**（`cell-for-left.test.ts`）：既有捕获可变绑定

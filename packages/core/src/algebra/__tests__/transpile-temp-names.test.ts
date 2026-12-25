@@ -2722,6 +2722,8 @@ const ALLOCATOR_GATED = new Set([
   "__gCopyMemo",
   "__gSnapMemo",
   "__gSnapVals",
+  // 生成器钩子 catch 宽化参数：位于 hooks 对象方法形参，不引入外层词法声明。
+  "__gWidenNames",
   "__margs",
   "__mutRet",
   "__nudoArgs",

@@ -3709,18 +3709,22 @@ type AliasRunStep =
  * - 其余（`let`/`var` 声明、函数/类声明、表达式语句、`export default …`）
  *   → `break`。
  */
-function aliasRunStepOf(stmt: Statement): AliasRunStep {
+function aliasRunStepOf(stmt: Statement, anyDeclKind = false): AliasRunStep {
   if (stmt.type === "ImportDeclaration") return { kind: "skip" };
   if (stmt.type === "ExportNamedDeclaration") {
     const decl = stmt.declaration;
     if (!decl) return { kind: "skip" };
     if (decl.type === "VariableDeclaration") {
-      return decl.kind === "const" ? { kind: "const", decl } : { kind: "break" };
+      return decl.kind === "const" || anyDeclKind
+        ? { kind: "const", decl }
+        : { kind: "break" };
     }
     return { kind: "break" };
   }
   if (stmt.type === "VariableDeclaration") {
-    return stmt.kind === "const" ? { kind: "const", decl: stmt } : { kind: "break" };
+    return stmt.kind === "const" || anyDeclKind
+      ? { kind: "const", decl: stmt }
+      : { kind: "break" };
   }
   return { kind: "break" };
 }
@@ -3740,6 +3744,21 @@ function aliasRunStepOf(stmt: Statement): AliasRunStep {
  * 由 transpile.ts 单独计算并下发（见 TranspileOptions.aliasGroups）。
  */
 export function leadingConstAliasGroups(stmts: readonly Statement[]): string[][] {
+  return leadingAliasGroupsImpl(stmts, false);
+}
+
+/**
+ * 生成器快照用的**前导变量别名组**（允许 let/var 声明参与）：同一前导
+ * 声明段的直接别名在任意调用前均已初始化；生成器 capture/restore 对每个
+ * 名字独立快照并共享 memo（非同一对象时各自恢复，不会像 fork 绑定那样
+ * 假设同一绑定），因此纳入 let/var 别名伙伴只会修复共享对象身份，不会
+ * 引入重绑语义错误。不得用于 fork/pack 的 `aliasGroups`。
+ */
+export function leadingSnapshotAliasGroups(stmts: readonly Statement[]): string[][] {
+  return leadingAliasGroupsImpl(stmts, true);
+}
+
+function leadingAliasGroupsImpl(stmts: readonly Statement[], anyDeclKind: boolean): string[][] {
   const parent = new Map<string, string>();
   const declared = new Set<string>();
   const find = (x: string): string => {
@@ -3759,7 +3778,7 @@ export function leadingConstAliasGroups(stmts: readonly Statement[]): string[][]
     if (ra !== rb) parent.set(ra, rb);
   };
   for (const stmt of stmts) {
-    const step = aliasRunStepOf(stmt);
+    const step = aliasRunStepOf(stmt, anyDeclKind);
     if (step.kind === "skip") continue;
     if (step.kind === "break") break;
     for (const d of step.decl.declarations) {
@@ -3866,9 +3885,10 @@ export function mergeAliasGroups(
 export function expandAliasNames(
   names: Iterable<string>,
   opts: TranspileOptions,
+  groupsIn?: ReadonlyArray<readonly string[]>,
 ): string[] {
   const out = new Set<string>(names);
-  const groups = opts.aliasGroups;
+  const groups = groupsIn ?? opts.aliasGroups;
   if (!groups || groups.length === 0) return [...out];
   let changed = true;
   while (changed) {

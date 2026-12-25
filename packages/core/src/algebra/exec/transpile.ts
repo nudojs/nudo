@@ -53,6 +53,7 @@ import {
   registerConstFnScope,
   internalTmpName,
   leadingConstAliasGroups,
+  leadingSnapshotAliasGroups,
   shadowedIntrinsicsOf,
   mergeScopeFns,
   collectScopeShadowNames,
@@ -344,6 +345,7 @@ function emitModuleUnit(
   // 本层自有组 = 前导连续 const 声明里的直接别名（同函数体边界口径）；
   // 嵌套函数体按 fn-body.ts 的口径**继承**本组并按自身遮蔽名过滤。
   const moduleAliasGroups = leadingConstAliasGroups(emitBody);
+  const moduleSnapshotAliasGroups = leadingSnapshotAliasGroups(emitBody);
   // BUG-149：模块顶层**值绑定**名（function / class / var-let-const）。同名
   // `namespace` 与之是 TS **声明合并**（源里只有一个值绑定）⇒ namespace 分支
   // 不得再发 `const <名> = $unknown()`（重复词法声明 ⇒ 整模块 fail-closed +
@@ -380,6 +382,7 @@ function emitModuleUnit(
     // **总是覆写**（含空数组）：模块是最外层作用域边界——外层组不得漏进
     // 模块作用域（同 fn-body.ts 的作用域边界口径）。
     aliasGroups: moduleAliasGroups,
+    snapshotAliasGroups: moduleSnapshotAliasGroups,
     ...(shadowedIntrinsics ? { shadowedIntrinsics } : {}),
     // 顶层函数 `export ` 前缀判据（空集也传——缺省语义是「不发 export」）
     exportedDeclNames,
