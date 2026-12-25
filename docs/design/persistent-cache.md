@@ -1,6 +1,6 @@
 # 持久化分析缓存（`.nudo/cache`）
 
-> **状态**：**已落地**——L1 磁盘基建 + L2 harvest HarvestJson 磁盘层（`harvest-json.ts` / `harvest-disk.ts`，`~/.cache/nudo/deps` / `NUDO_DEPS_CACHE_DIR`）。CheckJson 默认关（投毒面）。
+> **状态**：**已落地**——L1 磁盘基建 + L2 harvest 有界 DAG 磁盘层（`harvest-json.ts` / `harvest-disk.ts`，`~/.cache/nudo/deps` / `NUDO_DEPS_CACHE_DIR`）。CheckJson 默认关（投毒面）。
 > **真源**：架构 → kernel-merge.md；命令面/any/unknown/check → cli-semantics.md
 >
 > 产品动词：`check` / `test` / `contract` / `export` / `health`。
@@ -81,7 +81,7 @@ L2 依赖磁盘      ~/.cache/nudo/deps/   node_modules 投影  ← 跨项目（
 | L1 health | `HealthReport`（不含 `file`；`configShape` 命中时实时重算） | 随 `nudo.cache` 开启；`--from` 不读不写 |
 | L1 export | 投影结果（guard/schema/standard 的 `code`/`declaration`/`diagnostics`/`entries`；dts 的 `chunks`/`unevidencedParams`/`unpublishedExports`；包契约输入 dts 投影 `code`；无 Abs/AST/AnalysisResult） | 随 `nudo.cache` 开启；投影面全格式（dts 含 TS/JS 输入与 `*.nudo.js` 投影）；`--out`/`--json` 只是渲染形态，命中时按当前调用形态重放（`--out` 重放写盘）；包契约条目的缓存项目按 `node_modules` 外沿消费者项目解析 |
 | L1 contract-emit | `emitContract` 结果（`written`/`skipped`/`issues`/`finalContent`/`diff` 等，无 Abs/AnalysisResult） | 随 `nudo.cache` 开启；仅默认磁盘 loader + 无 `--from`/缓冲源/自定义 loader；非 dryRun 命中补执行原子写盘 |
-| L2 harvest | **HarvestJson**（纯 JSON 签名投影；读回 materialize 为 mock Abs 导出表） | **已落地**（harvest 路径默认走盘） |
+| L2 harvest | **HarvestDag**（有界 DAG 节点表；每不同 Abs 只存一次、引用按 id；读回 materialize 为 mock Abs 导出表） | **已落地**（harvest 路径默认走盘） |
 
 L2 harvest 落地形态（与实现对齐）：
 
@@ -91,11 +91,12 @@ L2 harvest 落地形态（与实现对齐）：
 | 默认 | **开**——harvest 路径自动读写盘（区别于 L1 CheckJson 默认关） |
 | 位置 | `~/.cache/nudo/deps`；`NUDO_DEPS_CACHE_DIR` 覆盖；`off`/`0` 关闭 |
 | 体积上限 | `NUDO_DEPS_CACHE_MAX_MB`（默认 256 MiB）；写盘后按 FIFO（mtime 最旧优先）淘汰到上限内，刚写的条目不淘汰 |
+| 单条落盘预算 | DAG 不同节点数 ≤ `MAX_HARVEST_DISK_DAG_NODES`（2^22，按对象身份）且输出字节 ≤ `MAX_HARVEST_DISK_DAG_BYTES`（64 MiB）；流式写临时文件成功才原子 rename，超限 / 半途失败删临时文件、整包不落盘（不写半截缓存）；oversized 包不写负缓存标记，下次冷路径仍 fresh harvest |
 | 键 | `HARVEST_DISK_ABI` + pkg + pkgVersion + knobs(`maxFiles`) + `dtsClosureHash`（每个实际读到的 `.d.ts`：相对包根的路径标签 + 内容 sha256，按标签排序）→ `sha256Hex`；与检出目录无关，同版本包跨项目 / worktree 命中 |
-| 值 | `HarvestJson` 签名投影（modules/globals → `HarvestSig`）；读回 `materializeHarvestJson` → mock Abs 导出表（丢 pred/conf） |
+| 值 | `HarvestDag`（v17，`format:"dag"`）：`nodes[]` 紧凑节点表 + modules/globals 根 id + promoted + stats；读回 `materializeHarvestDag` → mock Abs 导出表（保留共享/别名/环/身份 brand qid·args/重载/可选/readonly/callable；丢 pred/conf，字面量 conf 仍 exact） |
 | 降级链（B2） | 磁盘 miss / harvest 失败 / `@types/node` 缺失 → 手写 `@nudojs/env` node 面，结果标 **`degraded: true`**；重叠处手写 wins（`mergeHarvestUnderEnv`） |
 | 进程内缓存 | 成功 + 终态失败（`not-found`/`no-dts`/`failed`）都进 L0 Map，防重试风暴；`disabled`（`NUDO_HARVEST_NODE=off`）**从不缓存** |
-| 仍不进盘 | 降级/失败结果只在进程内（不写 HarvestJson）；Abs 本体 / AST / evaluator / AnalysisResult |
+| 仍不进盘 | 降级/失败结果只在进程内（不写 harvest 缓存）；Abs 本体 / AST / evaluator / AnalysisResult；旧按值 `HarvestJson` 读写 API 仅保留兼容/测试面，不用于 env 落盘 |
 
 前提（L2 不变式，仍有效）：harvest 出口稳定为可 JSON 化签名表；磁盘层只缓存签名投影，不缓存 Abs 本体。
 
@@ -161,7 +162,7 @@ L1 derive : sha256(ANALYSIS_ABI + "derive" + L1 contract base + sidecarContentSh
 
 ## 未决 / 未实施
 
-- ~~L2 harvest 磁盘层~~ **已落地**：HarvestJson 签名投影 + materialize mock Abs；键 = pkg+version+knobs+dtsClosureHash；`harvestPackageCached` 自动走 L2。
+- ~~L2 harvest 磁盘层~~ **已落地**（v17 有界 DAG）：`writeHarvestDag` / `materializeHarvestDag` + 流式原子写盘；键 = pkg+version+knobs+dtsClosureHash；`harvestPackageCached` 自动走 L2。`typescript` 冷收割实测 1,808,864 env 节点 / 48.5 MB 可落盘并二次命中（1024 MB 堆：8.9s → 3.5s）；`@types/lodash` 由 harvestDts 双预算（`MAX_HARVEST_TYPE_WORK = 2^16` + `MAX_HARVEST_ABS_NODES = 3M`，`stats.budgetHit`）避免 OOM，7 文件子集 768 MB ~5.6s 通过、13 文件落盘 24.4 MB 并二次命中 ~1.37s，剩余未建模类型为 `unknown`。
 - L1 package-contract 图缓存已落地（P4.2 首片）：仅存成功加载的导出图（`PackageContractGraph` 数据编解码，不存 Abs/源码），键绑定入口/包根身份、`trusted` 模式、执行预算与入口内容哈希；命中前对闭包文件逐一重哈希校验，未命中/校验失败 fail-open 回原运行时（受限解释器或可信 worker/bwrap）；由 `nudo.cache` 显式开启并继承 `nudo.cache.sign`。
 - L1 test / health 报告缓存已落地（P4.2 第二片）：`nudo test` 缓存 `CaseJson` + 断言报告 + env 加载失败记录（`test` 命名空间；`--both-paths` 选择进键；`--from` / `--freeze` / `--abs` 不读写）；`nudo health` 缓存 `HealthReport`（`health` 命名空间；不含 `file`，`configShape` 命中时实时重算；`--from` 不读写）；两者继承 `nudo.cache.sign`，配置错误时 CLI 预检 fail-closed。
 - L1 contract-emit 缓存已落地（P4.2 第三片）：`emitContract` 缓存直写分支结果（`contract-emit` 命名空间；键绑定源码/侧车/依赖/env/analysis 配置/能力档 + `mode`/`all`/有序 `fnNames`/cwd；`--from`/缓冲源/自定义 loader 不读写）；命中非 dryRun 时补执行原子写盘；继承 `nudo.cache.sign`。

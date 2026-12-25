@@ -5,23 +5,28 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { abs, num, str, relationFn, formatShape, strLit, numLit, boolLit, litValue, absShapeKey, makeSum, $set, type Abs } from "@nudojs/core";
+import { abs, num, str, relationFn, formatShape, strLit, numLit, boolLit, litValue, absShapeKey, makeSum, $set, getFnImpl, instantiateReturn, type Abs } from "@nudojs/core";
 import { harvestDts } from "../harvest-dts.ts";
 import {
   absToHarvestSig,
   harvestSigToAbs,
   harvestEnvWithinDiskBudget,
-  serializeHarvestJson,
+  measureHarvestDag,
   materializeHarvestJson,
+  materializeHarvestDag,
+  serializeHarvestJson,
   harvestCacheKey,
 } from "../harvest-json.ts";
 import {
   writeHarvestDisk,
   readHarvestDisk,
+  writeHarvestEnvDisk,
+  readHarvestEnvDisk,
   dtsClosureHash,
   dtsClosureHashDetailed,
   harvestPackageWithDisk,
 } from "../harvest-disk.ts";
+import { markPromotedNames, promotedNamesOf } from "../harvest-dts.ts";
 
 // 异常上抛回归的可控注入 seam：默认透传原实现；calls 记 fresh harvest 次数（磁盘命中 = 不增）
 const harvestThrowRef = vi.hoisted(() => ({ current: null as Error | null, calls: 0 }));
@@ -424,14 +429,14 @@ describe("brand 身份随磁盘往返 + 落盘预算", () => {
     expect(makeSum(bn, viaHolder).shape.k).toBe("sum");
   });
 
-  it("落盘预算：菱形共享的路径数超限 ⇒ 整包不落盘、判定即刻返回；小包照常写盘", () => {
+  it("DAG 落盘预算：菱形共享的路径数指数级但不同节点很少 ⇒ 照常写盘并命中；小包照常写盘", () => {
     const proj = mkdtempSync(join(tmpdir(), "nudo-proj-"));
     dirs.push(proj);
     const cache = join(proj, "cache");
     process.env.NUDO_DEPS_CACHE_DIR = cache;
     const diskFiles = (): number => (existsSync(cache) ? readdirSync(cache).length : 0);
 
-    // N=24：按值路径数 = 5 × 2^24 ≈ 8400 万（> 2^22 预算），内存里只有 50 个对象
+    // N=24：按值路径数 = 5 × 2^24 ≈ 8400 万（旧口径会拒写），不同 Abs 只有几十个
     const big = join(proj, "node_modules", "pkg-big");
     mkdirSync(big, { recursive: true });
     writeFileSync(
@@ -443,13 +448,22 @@ describe("brand 身份随磁盘往返 + 落盘预算", () => {
     lines.push("export interface L24 { v: string; }", "export declare const root: L0;");
     writeFileSync(join(big, "index.d.ts"), lines.join("\n"));
     const bigEnv = harvestDts([join(big, "index.d.ts")], { pkgName: "pkg-big" });
+    const measured = measureHarvestDag(bigEnv);
+    expect(measured.ok).toBe(true);
+    if (measured.ok) expect(measured.nodes).toBeLessThan(500);
     const started = performance.now();
-    expect(harvestEnvWithinDiskBudget(bigEnv)).toBe(false);
+    expect(harvestEnvWithinDiskBudget(bigEnv)).toBe(true);
     expect(performance.now() - started).toBeLessThan(1_000);
     const h = harvestPackageWithDisk("pkg-big", proj);
     expect(h).not.toBeNull();
     expect(h!.env.globals.root).toBeDefined();
-    expect(diskFiles()).toBe(0);
+    expect(diskFiles()).toBe(1);
+    // 第二次冷路径命中磁盘（不再 fresh harvest）
+    const before = harvestThrowRef.calls;
+    const h2 = harvestPackageWithDisk("pkg-big", proj);
+    expect(h2).not.toBeNull();
+    expect(harvestThrowRef.calls).toBe(before);
+    expect(absShapeKey(h2!.env.globals.root!)).toBe(absShapeKey(h!.env.globals.root!));
 
     // 正向对照：小包在预算内，照常写盘
     const okPkg = join(proj, "node_modules", "pkg-ok");
@@ -465,10 +479,9 @@ describe("brand 身份随磁盘往返 + 落盘预算", () => {
     const okEnv = harvestDts([join(okPkg, "index.d.ts")], { pkgName: "pkg-ok" });
     expect(harvestEnvWithinDiskBudget(okEnv)).toBe(true);
     expect(harvestPackageWithDisk("pkg-ok", proj)).not.toBeNull();
-    expect(diskFiles()).toBe(1);
   });
 
-  it("落盘预算跨 root 累加：单根未超但多根相加超限 ⇒ 不落盘（vitest 多导出形态）", () => {
+  it("DAG 落盘预算跨 root：多根共享同一 DAG ⇒ 按不同节点计，不按路径数相加", () => {
     const dir = mkdtempSync(join(tmpdir(), "nudo-budget-roots-"));
     dirs.push(dir);
     const lines: string[] = [];
@@ -481,6 +494,223 @@ describe("brand 身份随磁盘往返 + 落盘预算", () => {
     writeFileSync(file, lines.join("\n"));
     const env = harvestDts([file], { pkgName: "pkg-roots" });
     expect(Object.keys(env.globals).length).toBe(4);
-    expect(harvestEnvWithinDiskBudget(env)).toBe(false);
+    const measured = measureHarvestDag(env);
+    expect(measured.ok).toBe(true);
+    if (measured.ok) expect(measured.nodes).toBeLessThan(500);
+    expect(harvestEnvWithinDiskBudget(env)).toBe(true);
+  });
+});
+
+describe("HarvestDag 有界磁盘格式（v17）", () => {
+  const meta = { dtsHash: "h", maxFiles: 1 };
+  const jsonFilesUnder = (root: string): string[] => {
+    const out: string[] = [];
+    const walk = (dir: string): void => {
+      if (!existsSync(dir)) return;
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, ent.name);
+        if (ent.isDirectory()) walk(p);
+        else if (ent.name.endsWith(".json")) out.push(p);
+      }
+    };
+    walk(root);
+    return out;
+  };
+
+  it("共享 DAG / 别名 / 环 / brand 身份 / 重载 / 可选 / readonly / callable / promoted 冷热等价", () => {
+    // 自引用对象（环）
+    const cyc = abs({ k: "obj", slots: {} }, undefined, undefined, "exact");
+    const cycObj = cyc.shape as Extract<Abs["shape"], { k: "obj" }>;
+    cycObj.slots.self = { value: cyc, optional: true, readonly: true };
+    // 带身份 brand（qid + args）与共享内层
+    const inner = abs(
+      {
+        k: "obj",
+        slots: { v: { value: num() } },
+        index: { key: str(), value: num() },
+        open: true,
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const brand = abs(
+      { k: "brand", name: "Box", shape: inner, qid: "demo::Box", args: [num()] },
+      undefined,
+      undefined,
+      "exact",
+    );
+    // 关系 fn 的全部可观察 facet
+    const fn = relationFn([num()], str(), {
+      params: ["x"],
+      conf: "mock",
+      inferFrom: { fromVar: "T", via: "arr", inferVar: "U" },
+      condFallback: num(),
+    });
+    const fsh = fn.shape as Extract<Abs["shape"], { k: "fn" }>;
+    fsh.optionalParams = [true];
+    fsh.ctor = true;
+    fsh.slots = { stat: { value: num(), readonly: true } };
+    fsh.overloads = [{ paramTypes: [num()], returnType: str() }];
+    fn.facets = { callable: false };
+
+    const tuple = abs(
+      { k: "tuple", elements: [str()], rest: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const litNull = abs({ k: "unknown" }, { op: "lit", value: null }, undefined, "exact");
+    const litUndef = abs(
+      { k: "unknown" },
+      { op: "lit", value: undefined },
+      undefined,
+      "exact",
+    );
+    const tvar = abs({ k: "any" }, { op: "var", id: "T" }, undefined, "path");
+    const sum = abs({ k: "sum", members: [num(), str()] }, undefined, undefined, "exact");
+    const eff = abs({ k: "eff", eff: "promise", inner: num() }, undefined, undefined, "exact");
+
+    const globals: Record<string, Abs> = {
+      alias: cyc,
+      orig: cyc,
+      cyc,
+      brand,
+      fn,
+      tuple,
+      litNull,
+      litUndef,
+      tvar,
+      sum,
+      eff,
+      promoted: num(),
+    };
+    markPromotedNames(globals, ["promoted"]);
+    const env = {
+      globals,
+      modules: { m: { alias: cyc, fn, brand } },
+      stats: { files: 1, symbols: 12, skipped: 0, degraded: 2, budgetHit: true as const },
+    };
+    const expected = new Map<string, string>();
+    for (const [k, v] of Object.entries(globals)) expected.set(`g:${k}`, absShapeKey(v));
+    for (const [m, rec] of Object.entries(env.modules)) {
+      for (const [k, v] of Object.entries(rec)) expected.set(`m:${m}:${k}`, absShapeKey(v));
+    }
+
+    const root = mkdtempSync(join(tmpdir(), "nudo-dag-rt-"));
+    dirs.push(root);
+    const key = harvestCacheKey("dag-demo", meta);
+    expect(writeHarvestEnvDisk(root, key, "dag-demo", env, meta)).toBe(true);
+    const back = readHarvestEnvDisk(root, key);
+    expect(back).not.toBeNull();
+
+    for (const [k, v] of Object.entries(back!.globals)) {
+      expect(absShapeKey(v), `global ${k}`).toBe(expected.get(`g:${k}`));
+    }
+    for (const [m, rec] of Object.entries(back!.modules)) {
+      for (const [k, v] of Object.entries(rec)) {
+        expect(absShapeKey(v), `module ${m}.${k}`).toBe(expected.get(`m:${m}:${k}`));
+      }
+    }
+    // 别名 / 共享 / 环保持对象身份
+    expect(back!.globals.alias).toBe(back!.globals.orig);
+    expect(back!.modules.m!.alias).toBe(back!.globals.alias);
+    const bcyc = back!.globals.cyc!;
+    const bcycShape = bcyc.shape as Extract<Abs["shape"], { k: "obj" }>;
+    expect(bcycShape.slots.self!.value).toBe(bcyc);
+    expect(bcycShape.slots.self!.optional).toBe(true);
+    expect(bcycShape.slots.self!.readonly).toBe(true);
+    // brand 身份
+    const bshape = back!.globals.brand!.shape;
+    expect(bshape.k).toBe("brand");
+    if (bshape.k === "brand") {
+      expect(bshape.qid).toBe("demo::Box");
+      expect(bshape.args).toHaveLength(1);
+    }
+    // fn facets + relation impl（调用点 α 替换仍可用）
+    const bf = back!.globals.fn!;
+    expect(bf.facets?.callable).toBe(false);
+    expect(getFnImpl(bf)?.relation?.returnType.shape).toEqual({ k: "prim", type: "string" });
+    expect(formatShape(instantiateReturn(bf, [num()]))).toBe(
+      formatShape(instantiateReturn(fn, [num()])),
+    );
+    const bfShape = bf.shape;
+    expect(bfShape.k).toBe("fn");
+    if (bfShape.k === "fn") {
+      expect(bfShape.optionalParams).toEqual([true]);
+      expect(bfShape.ctor).toBe(true);
+      expect(bfShape.overloads).toHaveLength(1);
+      expect(bfShape.slots?.stat?.readonly).toBe(true);
+    }
+    expect(promotedNamesOf(back!.globals)).toEqual(promotedNamesOf(env.globals));
+    expect(back!.stats).toEqual(env.stats);
+    // null / undefined 字面量仍可分
+    expect(litValue(back!.globals.litNull!)).toEqual({ ok: true, value: null });
+    expect(litValue(back!.globals.litUndef!)).toEqual({ ok: true, value: undefined });
+  });
+
+  it("ABI 不符（旧 v16）的 DAG 缓存条目 miss，不误物化", () => {
+    const stale = {
+      v: 1,
+      format: "dag",
+      abi: "nudo-harvest-disk-v16",
+      pkg: "p",
+      knobs: { maxFiles: 1, abi: "nudo-harvest-disk-v16" },
+      dtsHash: "h",
+      modules: {},
+      globals: {},
+      nodes: [],
+      stats: { files: 0, symbols: 0, skipped: 0 },
+    };
+    expect(materializeHarvestDag(stale)).toBeNull();
+    const root = mkdtempSync(join(tmpdir(), "nudo-dag-abi-"));
+    dirs.push(root);
+    const key = harvestCacheKey("p", meta);
+    mkdirSync(join(root, key.slice(0, 2)), { recursive: true });
+    writeFileSync(join(root, key.slice(0, 2), `${key}.json`), JSON.stringify(stale));
+    expect(readHarvestEnvDisk(root, key)).toBeUndefined();
+  });
+
+  it("超预算（节点 / 字节）快速 fail-open：不落盘、不留半截 JSON 文件", () => {
+    // 2000 个不同对象（非共享）；用小 limits 模拟超大包，避免测试本身造巨型图
+    let cur: Abs = num();
+    for (let i = 0; i < 2000; i++) {
+      cur = abs({ k: "obj", slots: { next: { value: cur } } }, undefined, undefined, "exact");
+    }
+    const env = {
+      globals: { root: cur },
+      modules: {},
+      stats: { files: 0, symbols: 1, skipped: 0 },
+    };
+    const t0 = performance.now();
+    const m = measureHarvestDag(env, { maxNodes: 100 });
+    expect(m.ok).toBe(false);
+    if (!m.ok) expect(m.reason).toBe("nodes");
+    expect(performance.now() - t0).toBeLessThan(1_000);
+
+    const root = mkdtempSync(join(tmpdir(), "nudo-dag-over-"));
+    dirs.push(root);
+    const key = harvestCacheKey("big", meta);
+    expect(writeHarvestEnvDisk(root, key, "big", env, meta, { maxNodes: 100 })).toBe(false);
+    expect(readHarvestEnvDisk(root, key)).toBeUndefined();
+    expect(jsonFilesUnder(root)).toEqual([]);
+
+    // 字节预算：单个长字符串节点的输出即超限
+    const longLit = abs(
+      { k: "prim", type: "string" },
+      { op: "lit", value: "x".repeat(500) },
+      undefined,
+      "exact",
+    );
+    const env2 = {
+      globals: { s: longLit },
+      modules: {},
+      stats: { files: 0, symbols: 1, skipped: 0 },
+    };
+    const mb = measureHarvestDag(env2, { maxBytes: 200 });
+    expect(mb.ok).toBe(false);
+    if (!mb.ok) expect(mb.reason).toBe("bytes");
+    expect(writeHarvestEnvDisk(root, key, "big", env2, meta, { maxBytes: 200 })).toBe(false);
+    expect(jsonFilesUnder(root)).toEqual([]);
   });
 });

@@ -90,8 +90,10 @@ parser ──▶ core
   α 实例化的别名副本不带身份。任何派生/改写后的 brand 不再携带 `qid`（退回结构键）。健全性靠
   就地写屏障：副本生成点登记身份子树（`tagIdentitySubtreePair`），容器就地写统一入口摘掉
   相关身份（`noteInPlaceWrite`），env 离开收割器时全量登记（内存收割 + 磁盘读回）；
-  从未被复制的单例无需登记。磁盘序列化透传 `qid`/`args`（`HARVEST_DISK_ABI = nudo-harvest-disk-v16`），
-  超过节点预算（`MAX_HARVEST_DISK_SIG_NODES = 2^22`）整包不落盘、冷收割。
+  从未被复制的单例无需登记。磁盘序列化透传 `qid`/`args` 与全部槽位 flag
+  （`HARVEST_DISK_ABI = nudo-harvest-disk-v17`，有界 DAG 节点表格式：每个不同 Abs 只存一次、
+  引用按 id；`MAX_HARVEST_DISK_DAG_NODES = 2^22` 不同节点 / `MAX_HARVEST_DISK_DAG_BYTES = 64 MiB`
+  输出预算，流式写临时文件成功才原子落盘；超限整包不落盘、冷收割）。
 
 ## 模块边界
 

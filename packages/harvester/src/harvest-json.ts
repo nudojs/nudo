@@ -7,7 +7,11 @@
 import { createHash } from "node:crypto";
 import {
   type Abs,
+  type AbsFnImpl,
+  type Shape,
+  type Slot,
   abs,
+  attachFnImpl,
   confJoin,
   relationFn,
   getFnImpl,
@@ -60,7 +64,18 @@ export type HarvestSig =
   | { k: "tuple"; elements: HarvestSig[]; rest?: HarvestSig }
   | {
       k: "obj";
-      slots: Record<string, { v: HarvestSig; opt?: boolean }>;
+      slots: Record<
+        string,
+        {
+          v: HarvestSig;
+          opt?: boolean;
+          readonly?: boolean;
+          internal?: boolean;
+          inherited?: boolean;
+          symbolKey?: boolean;
+          cell?: boolean;
+        }
+      >;
       /** 族 27 Bug 803：索引签名（`Record<K,V>` / `obj[k]: V`）——不投影则
        *  缓存往返会把「开放对象 + 值域」抹成闭合空对象 ⇒ 成员读 undefined ⇒ 定抛。 */
       index?: { key: HarvestSig; value: HarvestSig };
@@ -75,7 +90,7 @@ export type HarvestSig =
       /** 逐位「可省略」标记（可选 / rest 形参，Bug 126）——不投影则回读后元数偏大 */
       opt?: boolean[];
       ctor?: boolean;
-      slots?: Record<string, HarvestSig>;
+      slots?: Record<string, { v: HarvestSig; opt?: boolean; readonly?: boolean }>;
       /** 族 27 Bug 821 残留：条件类型的 `infer` 绑定线索。不投影 ⇒ 磁盘缓存
        *  命中后条件元数据丢失 ⇒ 同一份 .d.ts 冷/热缓存给出**不同**类型。 */
       inferFrom?: { fromVar: string; via: "arr" | "promise"; inferVar: string };
@@ -143,8 +158,13 @@ export type HarvestSig =
  * **v15 → v16**：brand 节点新增声明面身份（`qid` / `args`，与 core brand 的身份
  * 字段同口径）。旧缓存不带 ⇒ 热缓存命中的 brand 退回**按值**结构键 ⇒ 递归簇上
  * 键长 = 路径数（`typescript.d.ts` 收割后 `nudo check` OOM）。必须让旧缓存 miss。
+ *
+ * **v16 → v17**：磁盘落盘形态从「按值展开的 HarvestSig」改为**有界 DAG 节点表**
+ * （每个不同 Abs 对象只序列化一次、引用按 id；节点数 / 输出字节双预算，流式写盘；
+ * 超限整包不落盘）。旧的按值缓存既无法表示共享 DAG，也携带旧 ABI ⇒ 必须 miss。
+ * 同时补齐槽位 flag（optional / readonly / …）往返。
  */
-export const HARVEST_DISK_ABI = "nudo-harvest-disk-v16";
+export const HARVEST_DISK_ABI = "nudo-harvest-disk-v17";
 
 export type HarvestJson = {
   v: 1;
@@ -169,7 +189,7 @@ export type HarvestJson = {
    * - `degraded`：**降级**（符号在，但类型有未建模的部分）——**可选**字段，
    *   没有降级时**不出现**（旧磁盘缓存没有它 ⇒ 读回是 `undefined` ⇒ 视作 0）。
    */
-  stats: { files: number; symbols: number; skipped: number; degraded?: number };
+  stats: { files: number; symbols: number; skipped: number; degraded?: number; budgetHit?: true };
 };
 
 export function sha256Hex(data: string): string {
@@ -177,99 +197,368 @@ export function sha256Hex(data: string): string {
 }
 
 /**
- * 落盘预算：env 按值序列化的节点数上限。`absToHarvestSig` 按值、不保共享 ⇒ JSON
- * 体积 ∝ **引用路径数**；递归簇里的共享 DAG（`typescript.d.ts`）路径数指数级。
- * 取 2^22：高于本机缓存里出现过的最大条目（`@types/node` 2.41M 节点 / 79 MB），
- * 只拦病态包。磁盘层只是冷启动优化 ⇒ 超限整包不落盘，不截断、不降级。
+ * 落盘预算（DAG 表形态，v17）：
+ *
+ * - **节点数** = 不同 Abs 对象的数量（按对象身份去重）。共享 DAG 只算一次；
+ *   菱形共享的路径数不再进入预算（`absToHarvestSig` 按值展开才是旧 OOM 根因）。
+ * - **字节数** = 实际流式 JSON 输出字节数上限。
+ *
+ * 磁盘层只是冷启动优化 ⇒ 任一超限整包**不落盘**（不截断、不写半截缓存），
+ * 冷路径照常 fresh harvest。默认节点数 2^22（高于 typescript.d.ts 实测 1,808,864
+ * 个不同节点）；默认字节 64 MiB（typescript.d.ts 实测 ~47 MB）。
  */
-export const MAX_HARVEST_DISK_SIG_NODES = 1 << 22;
+export const MAX_HARVEST_DISK_DAG_NODES = 1 << 22;
+export const MAX_HARVEST_DISK_DAG_BYTES = 64 * 1024 * 1024;
+/** 旧常量名兼容别名：语义已从「路径数」改为「不同节点数」 */
+export const MAX_HARVEST_DISK_SIG_NODES = MAX_HARVEST_DISK_DAG_NODES;
 
-/** `absToHarvestSig` 会下钻的子 Abs（与序列化遍历同口径） */
-function sigChildren(a: Abs): Abs[] {
+export type HarvestDagLimits = { maxNodes?: number; maxBytes?: number };
+
+export type HarvestDagJson = {
+  v: 1;
+  format: "dag";
+  abi: string;
+  pkg: string;
+  pkgVersion?: string;
+  knobs: { maxFiles: number; abi: string };
+  dtsHash: string;
+  /** 不同 Abs 对象的表；引用按数组下标。 */
+  nodes: unknown[];
+  modules: Record<string, Record<string, number>>;
+  globals: Record<string, number>;
+  promoted?: { globals?: string[]; modules?: Record<string, string[]> };
+  stats: { files: number; symbols: number; skipped: number; degraded?: number; budgetHit?: true };
+};
+
+export type HarvestDagWriteResult =
+  | { ok: true; nodes: number; bytes: number }
+  | { ok: false; reason: "nodes" | "bytes"; nodes: number; bytes: number };
+
+type SlotLike = {
+  value: Abs;
+  optional?: boolean;
+  readonly?: boolean;
+  internal?: boolean;
+  inherited?: boolean;
+  symbolKey?: boolean;
+  cell?: boolean;
+};
+
+const SLOT_OPT = 1;
+const SLOT_RO = 2;
+const SLOT_INT = 4;
+const SLOT_INH = 8;
+const SLOT_SYM = 16;
+const SLOT_CELL = 32;
+
+function slotBits(slot: SlotLike): number {
+  let bits = 0;
+  if (slot.optional === true) bits |= SLOT_OPT;
+  if (slot.readonly === true) bits |= SLOT_RO;
+  if (slot.internal === true) bits |= SLOT_INT;
+  if (slot.inherited === true) bits |= SLOT_INH;
+  if (slot.symbolKey === true) bits |= SLOT_SYM;
+  if (slot.cell === true) bits |= SLOT_CELL;
+  return bits;
+}
+
+/** `absToHarvestSig` / DAG 编码会下钻的子 Abs（精确同口径，不含未投影的 args） */
+function forEachSigChild(a: Abs, visit: (child: Abs) => void): void {
   const s = a.shape;
-  const out: Abs[] = [];
   switch (s.k) {
     case "arr":
-      out.push(s.element);
+      visit(s.element);
       break;
     case "tuple":
-      out.push(...s.elements);
-      if (s.rest) out.push(s.rest);
+      for (const e of s.elements) visit(e);
+      if (s.rest) visit(s.rest);
       break;
     case "obj":
-      for (const slot of Object.values(s.slots)) out.push(slot.value);
+      for (const slot of Object.values(s.slots)) visit(slot.value);
       if (s.index) {
-        out.push(s.index.key);
-        out.push(s.index.value);
+        visit(s.index.key);
+        visit(s.index.value);
       }
       break;
     case "fn": {
       const rel = getFnImpl(a)?.relation;
-      out.push(...(rel?.paramTypes ?? s.paramTypes ?? []));
+      for (const p of rel?.paramTypes ?? s.paramTypes ?? []) visit(p);
       const ret = rel?.returnType ?? s.returnType;
-      if (ret) out.push(ret);
-      if (rel?.condFallback) out.push(rel.condFallback);
-      for (const slot of Object.values(s.slots ?? {})) out.push(slot.value);
+      if (ret) visit(ret);
+      if (rel?.condFallback) visit(rel.condFallback);
+      for (const slot of Object.values(s.slots ?? {})) visit(slot.value);
       for (const o of s.overloads ?? []) {
-        out.push(...o.paramTypes);
-        out.push(o.returnType);
+        for (const p of o.paramTypes) visit(p);
+        visit(o.returnType);
       }
       break;
     }
     case "sum":
-      out.push(...s.members);
+      for (const m of s.members) visit(m);
       break;
     case "eff":
-      out.push(s.inner);
+      visit(s.inner);
       break;
     case "brand":
-      out.push(s.shape);
-      if (s.args) out.push(...s.args);
+      visit(s.shape);
+      if (s.qid !== undefined) {
+        for (const arg of s.args ?? []) visit(arg);
+      }
       break;
     default:
       break;
   }
+}
+
+/** 合成 unknown（缺省 paramTypes / returnType 的投影保底）：用 -1 引用，解码时逐个新建。 */
+const DAG_UNKNOWN_REF = -1;
+
+function encodeDagSlots(
+  slots: Record<string, SlotLike>,
+  ref: (a: Abs) => number,
+): unknown[] {
+  const out: unknown[] = [];
+  for (const [key, slot] of Object.entries(slots)) {
+    const bits = slotBits(slot);
+    out.push(bits === 0 ? [key, ref(slot.value)] : [key, ref(slot.value), bits]);
+  }
   return out;
 }
 
-/**
- * env 的序列化节点数是否有界（落盘前的门）。路径数按**对象身份** memo、饱和计数：
- * 健康包每个不同节点只走一次；病态包在第一个超限的子树处即返回——菱形共享的
- * 计数沿递归自底向上翻倍，触顶发生在底部，只需几十个节点。
- */
-export function harvestEnvWithinDiskBudget(env: HarvestedEnv): boolean {
-  const memo = new Map<Abs, number>();
-  const visiting = new Set<Abs>();
-  // 路径预算按 **env 总序列化树** 计：每个 root（globals / modules 各导出）
-  // 各自 ≤ 上限但根间相加超限时，`serializeHarvestJson` 仍会展开成超大树
-  // （vitest.d.ts：单根 ~2.5M、多根合计 ~38M ⇒ 逐根判会放行，写盘 OOM）。
-  let total = 0;
-  let over = false;
-  const count = (a: Abs): number => {
-    if (over) return 0;
-    const hit = memo.get(a);
-    if (hit !== undefined) return hit;
-    if (visiting.has(a)) return 1; // 环：算一条路径（不记忆）
-    visiting.add(a);
-    let sum = 1;
-    for (const k of sigChildren(a)) {
-      sum += count(k);
-      if (sum > MAX_HARVEST_DISK_SIG_NODES) {
-        over = true;
-        break;
-      }
-    }
-    visiting.delete(a);
-    if (!over) memo.set(a, sum);
-    return sum;
+/** Abs → 紧凑 DAG 节点数组（引用按 id；投影语义与 absToHarvestSig 逐项对齐） */
+function encodeDagNode(a: Abs, ids: Map<Abs, number>): unknown[] {
+  const ref = (x: Abs): number => {
+    const id = ids.get(x);
+    if (id === undefined) throw new Error("dag-closed");
+    return id;
   };
-  const roots: Abs[] = [...Object.values(env.globals)];
-  for (const rec of Object.values(env.modules)) roots.push(...Object.values(rec));
-  for (const r of roots) {
-    total += count(r);
-    if (over || total > MAX_HARVEST_DISK_SIG_NODES) return false;
+  if (a.term?.op === "var") return ["v", a.term.id];
+  if (a.term?.op === "lit") {
+    const v = a.term.value;
+    if (v === undefined) return ["l"];
+    if (v === null) return ["l", null];
+    if (typeof v === "number" || typeof v === "string" || typeof v === "boolean") {
+      return ["l", v];
+    }
   }
-  return true;
+  const s = a.shape;
+  switch (s.k) {
+    case "prim":
+      return ["p", s.type];
+    case "unknown":
+      return ["u"];
+    case "any":
+      return ["a"];
+    case "never":
+      return ["n"];
+    case "arr":
+      return ["A", ref(s.element)];
+    case "tuple":
+      return ["T", s.elements.map(ref), s.rest ? ref(s.rest) : null];
+    case "obj": {
+      const index = s.index
+        ? [ref(s.index.key), ref(s.index.value), s.index.fromWrite ? 1 : 0]
+        : null;
+      return ["O", encodeDagSlots(s.slots, ref), index, s.open ? 1 : 0];
+    }
+    case "fn": {
+      const rel = getFnImpl(a)?.relation;
+      const pts = rel?.paramTypes ?? s.paramTypes;
+      const ret = rel?.returnType ?? s.returnType;
+      const out: unknown[] = [
+        "F",
+        s.params,
+        pts ? pts.map(ref) : s.params.map(() => DAG_UNKNOWN_REF),
+        ret ? ref(ret) : DAG_UNKNOWN_REF,
+      ];
+      const extras: unknown[] = [];
+      // 固定尾槽顺序：[opt, ctor, slots, inferFrom, condFallback, overloads, callable]
+      const setExtra = (i: number, v: unknown): void => {
+        while (extras.length <= i) extras.push(null);
+        extras[i] = v;
+      };
+      if (s.optionalParams) setExtra(0, s.optionalParams.map((b) => (b ? 1 : 0)));
+      if (s.ctor !== undefined) setExtra(1, s.ctor ? 1 : 0);
+      if (s.slots && Object.keys(s.slots).length > 0) {
+        setExtra(2, encodeDagSlots(s.slots, ref));
+      }
+      if (rel?.inferFrom) {
+        setExtra(3, [rel.inferFrom.fromVar, rel.inferFrom.via, rel.inferFrom.inferVar]);
+      }
+      if (rel?.condFallback) setExtra(4, ref(rel.condFallback));
+      if (s.overloads) {
+        setExtra(
+          5,
+          s.overloads.map((o) => [o.paramTypes.map(ref), ref(o.returnType)]),
+        );
+      }
+      if (a.facets?.callable !== undefined) setExtra(6, a.facets.callable ? 1 : 0);
+      if (extras.length > 0) out.push(...extras);
+      return out;
+    }
+    case "sum":
+      return ["S", s.members.map(ref)];
+    case "eff":
+      return ["E", s.eff === "generator" ? "g" : "p", ref(s.inner)];
+    case "brand": {
+      const out: unknown[] = ["B", s.name, ref(s.shape)];
+      if (s.qid !== undefined) {
+        out.push(s.qid);
+        out.push((s.args ?? []).map(ref));
+      }
+      return out;
+    }
+    default:
+      return ["u"];
+  }
+}
+
+function encodeDagNodeSafe(a: Abs, ids: Map<Abs, number>): unknown[] {
+  try {
+    return encodeDagNode(a, ids);
+  } catch {
+    return ["u"];
+  }
+}
+
+/**
+ * 流式写出 HarvestDag JSON。`emit` 可能已收到前缀/若干节点后函数返回
+ * `{ok:false}`（超预算）——调用方必须写临时文件并在失败时删除，永远不落半截
+ * 正式缓存。节点表按对象身份去重，**不构造**整棵 by-value 对象树，也不
+ * `JSON.stringify` 整个大对象。
+ */
+export function writeHarvestDag(
+  pkg: string,
+  env: HarvestedEnv,
+  meta: { dtsHash: string; maxFiles: number; pkgVersion?: string },
+  emit: (chunk: string) => void,
+  limits?: HarvestDagLimits,
+): HarvestDagWriteResult {
+  const maxNodes = limits?.maxNodes ?? MAX_HARVEST_DISK_DAG_NODES;
+  const maxBytes = limits?.maxBytes ?? MAX_HARVEST_DISK_DAG_BYTES;
+  const ids = new Map<Abs, number>();
+  const list: Abs[] = [];
+  let overflow = false;
+  const assign = (a: Abs): void => {
+    if (overflow) return;
+    if (ids.has(a)) return;
+    if (list.length >= maxNodes) {
+      overflow = true;
+      return;
+    }
+    ids.set(a, list.length);
+    list.push(a);
+  };
+  for (const v of Object.values(env.globals)) assign(v);
+  for (const rec of Object.values(env.modules)) {
+    for (const v of Object.values(rec)) assign(v);
+  }
+  // 广度优先：先只按对象身份收集不同节点（O(不同节点数)，无路径展开）
+  for (let i = 0; i < list.length && !overflow; i++) {
+    forEachSigChild(list[i]!, assign);
+  }
+  if (overflow) {
+    return { ok: false, reason: "nodes", nodes: list.length, bytes: 0 };
+  }
+
+  const idsOf = (v: Abs): number => {
+    const id = ids.get(v);
+    if (id === undefined) throw new Error("dag-closed");
+    return id;
+  };
+  const globals: Record<string, number> = nullDict();
+  for (const [k, v] of Object.entries(env.globals)) globals[k] = idsOf(v);
+  const modules: Record<string, Record<string, number>> = nullDict();
+  for (const [mod, rec] of Object.entries(env.modules)) {
+    const named: Record<string, number> = nullDict();
+    for (const [k, v] of Object.entries(rec)) named[k] = idsOf(v);
+    modules[mod] = named;
+  }
+  const promotedGlobals = [...promotedNamesOf(env.globals)];
+  const promotedModules: Record<string, string[]> = nullDict();
+  for (const [mod, rec] of Object.entries(env.modules)) {
+    const names = [...promotedNamesOf(rec)];
+    if (names.length > 0) promotedModules[mod] = names;
+  }
+  const header = {
+    v: 1,
+    format: "dag",
+    abi: HARVEST_DISK_ABI,
+    pkg,
+    ...(meta.pkgVersion ? { pkgVersion: meta.pkgVersion } : {}),
+    knobs: { maxFiles: meta.maxFiles, abi: HARVEST_DISK_ABI },
+    dtsHash: meta.dtsHash,
+    modules,
+    globals,
+    ...(promotedGlobals.length > 0 || Object.keys(promotedModules).length > 0
+      ? {
+          promoted: {
+            ...(promotedGlobals.length > 0 ? { globals: promotedGlobals } : {}),
+            ...(Object.keys(promotedModules).length > 0 ? { modules: promotedModules } : {}),
+          },
+        }
+      : {}),
+    stats: env.stats,
+  };
+
+  let bytes = 0;
+  const emitChunk = (chunk: string): boolean => {
+    if (chunk.length === 0) return true;
+    const b = Buffer.byteLength(chunk, "utf8");
+    if (bytes + b > maxBytes) return false;
+    emit(chunk);
+    bytes += b;
+    return true;
+  };
+
+  const head = JSON.stringify(header);
+  const prefix = `${head.slice(0, -1)},"nodes":[`;
+  if (!emitChunk(prefix)) {
+    return { ok: false, reason: "bytes", nodes: list.length, bytes: 0 };
+  }
+  let pending: string[] = [];
+  let pendingChars = 0;
+  const flush = (): boolean => {
+    if (pending.length === 0) return true;
+    const chunk = pending.join("");
+    pending = [];
+    pendingChars = 0;
+    return emitChunk(chunk);
+  };
+  for (let i = 0; i < list.length; i++) {
+    const node = encodeDagNodeSafe(list[i]!, ids);
+    const piece = `${i === 0 ? "" : ","}${JSON.stringify(node)}`;
+    pending.push(piece);
+    pendingChars += piece.length;
+    if (pendingChars >= 65_536) {
+      if (!flush()) return { ok: false, reason: "bytes", nodes: list.length, bytes };
+    }
+    if (pendingChars > maxBytes - bytes) {
+      return { ok: false, reason: "bytes", nodes: list.length, bytes: bytes + pendingChars };
+    }
+  }
+  if (!flush()) return { ok: false, reason: "bytes", nodes: list.length, bytes };
+  if (!emitChunk("]}")) return { ok: false, reason: "bytes", nodes: list.length, bytes };
+  return { ok: true, nodes: list.length, bytes };
+}
+
+/** 测量 env 的 DAG 落盘预算（不写盘；与 writeHarvestDag 同一编码/计数口径） */
+export function measureHarvestDag(
+  env: HarvestedEnv,
+  limits?: HarvestDagLimits,
+): HarvestDagWriteResult {
+  return writeHarvestDag("", env, { dtsHash: "", maxFiles: 0 }, () => {}, limits);
+}
+
+/**
+ * env 是否在 DAG 落盘预算内（落盘前的门）。按对象身份 memo 的不同节点数 +
+ * 输出字节数判定；共享 DAG 不按路径数展开。超限 ⇒ false（整包不落盘）。
+ */
+export function harvestEnvWithinDiskBudget(
+  env: HarvestedEnv,
+  limits?: HarvestDagLimits,
+): boolean {
+  return measureHarvestDag(env, limits).ok;
 }
 
 /** Abs → 签名投影（丢 pred/conf；fn 只留参数名+类型面；保留泛型 α 与 lit term） */
@@ -304,11 +593,27 @@ export function absToHarvestSig(a: Abs): HarvestSig {
         ...(s.rest ? { rest: absToHarvestSig(s.rest) } : {}),
       };
     case "obj": {
-      const slots: Record<string, { v: HarvestSig; opt?: boolean }> = nullDict();
+      const slots: Record<
+        string,
+        {
+          v: HarvestSig;
+          opt?: boolean;
+          readonly?: boolean;
+          internal?: boolean;
+          inherited?: boolean;
+          symbolKey?: boolean;
+          cell?: boolean;
+        }
+      > = nullDict();
       for (const [key, slot] of Object.entries(s.slots)) {
         slots[key] = {
           v: absToHarvestSig(slot.value),
           ...(slot.optional ? { opt: true } : {}),
+          ...(slot.readonly ? { readonly: true } : {}),
+          ...(slot.internal ? { internal: true } : {}),
+          ...(slot.inherited ? { inherited: true } : {}),
+          ...(slot.symbolKey ? { symbolKey: true } : {}),
+          ...(slot.cell ? { cell: true } : {}),
         };
       }
       return {
@@ -327,9 +632,13 @@ export function absToHarvestSig(a: Abs): HarvestSig {
       // 族 27 Bug 829 / 830：ctor facet 与静态槽不投影 ⇒ 缓存往返会把
       // 「构造器」抹成普通 fn（new 落「可构造性未知」⇒ 假红），
       // 把「类型字面量的调用签名带的具名成员」抹掉。
-      const fnSlots: Record<string, HarvestSig> = nullDict();
+      const fnSlots: Record<string, { v: HarvestSig; opt?: boolean; readonly?: boolean }> = nullDict();
       for (const [key, slot] of Object.entries(s.slots ?? {})) {
-        fnSlots[key] = absToHarvestSig(slot.value);
+        fnSlots[key] = {
+          v: absToHarvestSig(slot.value),
+          ...(slot.optional ? { opt: true } : {}),
+          ...(slot.readonly ? { readonly: true } : {}),
+        };
       }
       return {
         k: "fn",
@@ -443,11 +752,27 @@ export function harvestSigToAbs(sig: HarvestSig): Abs {
         ),
       );
     case "obj": {
-      const slots: Record<string, { value: Abs; optional?: boolean }> = nullDict();
+      const slots: Record<
+        string,
+        {
+          value: Abs;
+          optional?: boolean;
+          readonly?: boolean;
+          internal?: boolean;
+          inherited?: boolean;
+          symbolKey?: boolean;
+          cell?: boolean;
+        }
+      > = nullDict();
       for (const [key, slot] of Object.entries(sig.slots)) {
         slots[key] = {
           value: harvestSigToAbs(slot.v),
           ...(slot.opt ? { optional: true } : {}),
+          ...(slot.readonly ? { readonly: true } : {}),
+          ...(slot.internal ? { internal: true } : {}),
+          ...(slot.inherited ? { inherited: true } : {}),
+          ...(slot.symbolKey ? { symbolKey: true } : {}),
+          ...(slot.cell ? { cell: true } : {}),
         };
       }
       // 族 27 Bug 803：索引签名 + 开放对象标志必须还原 ⇒ 否则缓存往返把
@@ -490,8 +815,12 @@ export function harvestSigToAbs(sig: HarvestSig): Abs {
       const fnShape = fn.shape;
       if (fnShape.k === "fn") {
         const fnSlots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> = nullDict();
-        for (const [key, v] of Object.entries(sig.slots ?? {})) {
-          fnSlots[key] = { value: harvestSigToAbs(v) };
+        for (const [key, slot] of Object.entries(sig.slots ?? {})) {
+          fnSlots[key] = {
+            value: harvestSigToAbs(slot.v),
+            ...(slot.opt ? { optional: true } : {}),
+            ...(slot.readonly ? { readonly: true } : {}),
+          };
         }
         fn.shape = {
           ...fnShape,
@@ -648,6 +977,344 @@ export function materializeHarvestJson(j: unknown): HarvestedEnv | null {
     return null;
   } finally {
     materializedIdentityBrands = undefined;
+  }
+}
+
+function decodeDagSlots(
+  raw: unknown,
+  ref: (id: unknown) => Abs,
+  fnOnly: boolean,
+): Record<string, Slot> {
+  if (!Array.isArray(raw)) throw new Error("dag-bad-slots");
+  const slots: Record<string, Slot> = nullDict();
+  for (const ent of raw) {
+    if (!Array.isArray(ent) || ent.length < 2 || typeof ent[0] !== "string") {
+      throw new Error("dag-bad-slot");
+    }
+    const bits = ent.length > 2 ? ent[2] : 0;
+    if (typeof bits !== "number" || !Number.isInteger(bits) || bits < 0) {
+      throw new Error("dag-bad-slot-flags");
+    }
+    const slot: Slot = { value: ref(ent[1]) };
+    if (bits & SLOT_OPT) slot.optional = true;
+    if (bits & SLOT_RO) slot.readonly = true;
+    if (!fnOnly) {
+      if (bits & SLOT_INT) slot.internal = true;
+      if (bits & SLOT_INH) slot.inherited = true;
+      if (bits & SLOT_SYM) slot.symbolKey = true;
+      if (bits & SLOT_CELL) slot.cell = true;
+    }
+    slots[ent[0]] = slot;
+  }
+  return slots;
+}
+
+function decodeDagFn(
+  shell: Abs,
+  raw: unknown[],
+  ref: (id: unknown) => Abs,
+  refOrUnknown: (id: unknown) => Abs,
+): void {
+  const params = raw[1];
+  const ptRaw = raw[2];
+  const retRaw = raw[3];
+  if (
+    !Array.isArray(params) ||
+    !params.every((p) => typeof p === "string") ||
+    !Array.isArray(ptRaw) ||
+    typeof retRaw !== "number"
+  ) {
+    throw new Error("dag-bad-fn");
+  }
+  const paramTypes = ptRaw.map((id) => refOrUnknown(id));
+  const returnType = refOrUnknown(retRaw);
+  const shape: Extract<Shape, { k: "fn" }> = {
+    k: "fn",
+    params: params as string[],
+    paramTypes,
+    returnType,
+  };
+  const relation: NonNullable<AbsFnImpl["relation"]> = { paramTypes, returnType };
+  const impl: AbsFnImpl = {
+    params: shape.params,
+    relation,
+    fingerprint: boundedAbsKeyFingerprint(paramTypes, returnType),
+  };
+  const optRaw = raw[4];
+  let optionalParams: boolean[] | undefined;
+  if (optRaw !== undefined && optRaw !== null) {
+    if (!Array.isArray(optRaw)) throw new Error("dag-bad-opt");
+    optionalParams = optRaw.map((b) => b === 1 || b === true);
+    shape.optionalParams = optionalParams;
+    impl.optionalParams = optionalParams;
+  }
+  const ctorRaw = raw[5];
+  if (ctorRaw !== undefined && ctorRaw !== null) {
+    if (ctorRaw !== 0 && ctorRaw !== 1) throw new Error("dag-bad-ctor");
+    shape.ctor = ctorRaw === 1;
+  }
+  const slotsRaw = raw[6];
+  if (slotsRaw !== undefined && slotsRaw !== null) {
+    const slots = decodeDagSlots(slotsRaw, ref, true);
+    const fnSlots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean }> =
+      nullDict();
+    for (const [k, slot] of Object.entries(slots)) {
+      fnSlots[k] = {
+        value: slot.value,
+        ...(slot.optional ? { optional: true } : {}),
+        ...(slot.readonly ? { readonly: true } : {}),
+      };
+    }
+    shape.slots = fnSlots;
+  }
+  const inferRaw = raw[7];
+  if (inferRaw !== undefined && inferRaw !== null) {
+    if (
+      !Array.isArray(inferRaw) ||
+      inferRaw.length < 3 ||
+      typeof inferRaw[0] !== "string" ||
+      (inferRaw[1] !== "arr" && inferRaw[1] !== "promise") ||
+      typeof inferRaw[2] !== "string"
+    ) {
+      throw new Error("dag-bad-infer");
+    }
+    relation.inferFrom = { fromVar: inferRaw[0], via: inferRaw[1], inferVar: inferRaw[2] };
+  }
+  const fallbackRaw = raw[8];
+  if (fallbackRaw !== undefined && fallbackRaw !== null) {
+    relation.condFallback = ref(fallbackRaw);
+  }
+  const overloadsRaw = raw[9];
+  if (overloadsRaw !== undefined && overloadsRaw !== null) {
+    if (!Array.isArray(overloadsRaw)) throw new Error("dag-bad-overloads");
+    shape.overloads = overloadsRaw.map((o) => {
+      if (!Array.isArray(o) || !Array.isArray(o[0]) || typeof o[1] !== "number") {
+        throw new Error("dag-bad-overload");
+      }
+      return {
+        paramTypes: o[0].map((id) => ref(id)),
+        returnType: ref(o[1]),
+      };
+    });
+  }
+  const callableRaw = raw[10];
+  if (callableRaw !== undefined && callableRaw !== null) {
+    if (callableRaw !== 0 && callableRaw !== 1) throw new Error("dag-bad-callable");
+  }
+  shell.shape = shape;
+  shell.conf = "mock";
+  attachFnImpl(shell, impl);
+  if (callableRaw !== undefined && callableRaw !== null) {
+    shell.facets = { ...(shell.facets ?? {}), callable: callableRaw === 1 };
+  }
+}
+
+function fillDagNode(
+  shell: Abs,
+  raw: unknown,
+  ref: (id: unknown) => Abs,
+  refOrUnknown: (id: unknown) => Abs,
+  brands: Abs[],
+): void {
+  if (!Array.isArray(raw) || typeof raw[0] !== "string") {
+    throw new Error("dag-bad-node");
+  }
+  const tag = raw[0];
+  switch (tag) {
+    case "v": {
+      if (typeof raw[1] !== "string") throw new Error("dag-bad-tvar");
+      shell.shape = { k: "any" };
+      shell.term = { op: "var", id: raw[1] };
+      shell.conf = "mock";
+      return;
+    }
+    case "l": {
+      const v = raw.length === 1 ? undefined : raw[1];
+      if (v === null || v === undefined) {
+        shell.shape = { k: "unknown" };
+        shell.term = { op: "lit", value: v };
+        shell.conf = "exact";
+        return;
+      }
+      if (typeof v === "number") shell.shape = { k: "prim", type: "number" };
+      else if (typeof v === "string") shell.shape = { k: "prim", type: "string" };
+      else if (typeof v === "boolean") shell.shape = { k: "prim", type: "boolean" };
+      else throw new Error("dag-bad-lit");
+      shell.term = { op: "lit", value: v };
+      shell.conf = "exact";
+      return;
+    }
+    case "p": {
+      const t = raw[1];
+      if (
+        t !== "number" &&
+        t !== "string" &&
+        t !== "boolean" &&
+        t !== "bigint" &&
+        t !== "symbol"
+      ) {
+        shell.shape = { k: "unknown" };
+      } else {
+        shell.shape = { k: "prim", type: t };
+      }
+      shell.conf = "mock";
+      return;
+    }
+    case "u":
+      shell.shape = { k: "unknown" };
+      shell.conf = "mock";
+      return;
+    case "a":
+      shell.shape = { k: "any" };
+      shell.conf = "mock";
+      return;
+    case "n":
+      shell.shape = { k: "never" };
+      shell.conf = "mock";
+      return;
+    case "A":
+      shell.shape = { k: "arr", element: ref(raw[1]) };
+      shell.conf = "mock";
+      return;
+    case "T": {
+      if (!Array.isArray(raw[1])) throw new Error("dag-bad-tuple");
+      shell.shape = {
+        k: "tuple",
+        elements: raw[1].map((id) => ref(id)),
+        ...(raw[2] !== null && raw[2] !== undefined ? { rest: ref(raw[2]) } : {}),
+      };
+      shell.conf = "mock";
+      return;
+    }
+    case "O": {
+      const slots = decodeDagSlots(raw[1], ref, false);
+      const shape: Extract<Shape, { k: "obj" }> = { k: "obj", slots };
+      const idx = raw[2];
+      if (idx !== null && idx !== undefined) {
+        if (!Array.isArray(idx) || idx.length < 2) throw new Error("dag-bad-index");
+        shape.index = {
+          key: ref(idx[0]),
+          value: ref(idx[1]),
+          ...(idx[2] === 1 ? { fromWrite: true } : {}),
+        };
+      }
+      if (raw[3] === 1) shape.open = true;
+      shell.shape = shape;
+      shell.conf = "mock";
+      return;
+    }
+    case "F":
+      decodeDagFn(shell, raw, ref, refOrUnknown);
+      return;
+    case "S": {
+      if (!Array.isArray(raw[1])) throw new Error("dag-bad-sum");
+      shell.shape = { k: "sum", members: raw[1].map((id) => ref(id)) };
+      shell.conf = "mock";
+      return;
+    }
+    case "E": {
+      if (raw[1] !== "g" && raw[1] !== "p") throw new Error("dag-bad-eff");
+      shell.shape = {
+        k: "eff",
+        eff: raw[1] === "g" ? "generator" : "promise",
+        inner: ref(raw[2]),
+      };
+      shell.conf = "mock";
+      return;
+    }
+    case "B": {
+      if (typeof raw[1] !== "string") throw new Error("dag-bad-brand");
+      const shape: Extract<Shape, { k: "brand" }> = {
+        k: "brand",
+        name: raw[1],
+        shape: ref(raw[2]),
+      };
+      if (raw.length > 3) {
+        if (typeof raw[3] !== "string" || !Array.isArray(raw[4])) {
+          throw new Error("dag-bad-brand-qid");
+        }
+        shape.qid = raw[3];
+        shape.args = raw[4].map((id) => ref(id));
+        brands.push(shell);
+      }
+      shell.shape = shape;
+      shell.conf = "mock";
+      return;
+    }
+    default: {
+      shell.shape = { k: "unknown" };
+      shell.conf = "mock";
+    }
+  }
+}
+
+/** HarvestDag JSON → mock Abs 导出表（materialize）；损坏/ABI 不符 → null */
+export function materializeHarvestDag(j: unknown): HarvestedEnv | null {
+  if (!j || typeof j !== "object") return null;
+  const d = j as Partial<HarvestDagJson>;
+  if (
+    d.v !== 1 ||
+    d.format !== "dag" ||
+    d.abi !== HARVEST_DISK_ABI ||
+    d.knobs?.abi !== HARVEST_DISK_ABI
+  ) {
+    return null;
+  }
+  if (!Array.isArray(d.nodes) || d.nodes.length > MAX_HARVEST_DISK_DAG_NODES) return null;
+  if (!d.modules || typeof d.modules !== "object" || !d.globals || typeof d.globals !== "object") {
+    return null;
+  }
+  try {
+    const nodes = d.nodes;
+    const n = nodes.length;
+    const cells: Abs[] = new Array(n);
+    for (let i = 0; i < n; i++) {
+      cells[i] = abs({ k: "unknown" }, undefined, undefined, "mock");
+    }
+    const ref = (id: unknown): Abs => {
+      if (typeof id !== "number" || !Number.isInteger(id) || id < 0 || id >= n) {
+        throw new Error("dag-bad-ref");
+      }
+      return cells[id]!;
+    };
+    const refOrUnknown = (id: unknown): Abs => {
+      if (id === DAG_UNKNOWN_REF) {
+        return abs({ k: "unknown" }, undefined, undefined, "mock");
+      }
+      return ref(id);
+    };
+    const brands: Abs[] = [];
+    for (let i = 0; i < n; i++) {
+      fillDagNode(cells[i]!, nodes[i], ref, refOrUnknown, brands);
+    }
+    const modules: Record<string, Record<string, Abs>> = nullDict();
+    for (const [mod, rec] of Object.entries(d.modules)) {
+      if (!rec || typeof rec !== "object") throw new Error("dag-bad-modules");
+      const named: Record<string, Abs> = nullDict();
+      for (const [k, id] of Object.entries(rec)) named[k] = ref(id);
+      modules[mod] = named;
+    }
+    const globals: Record<string, Abs> = nullDict();
+    for (const [k, id] of Object.entries(d.globals)) globals[k] = ref(id);
+    if (d.promoted?.globals) markPromotedNames(globals, d.promoted.globals);
+    for (const [mod, names] of Object.entries(d.promoted?.modules ?? {})) {
+      const rec = Object.hasOwn(modules, mod) ? modules[mod] : undefined;
+      if (rec) markPromotedNames(rec, names);
+    }
+    const rawStats = d.stats as Record<string, unknown> | undefined;
+    const files = typeof rawStats?.files === "number" ? rawStats.files : 0;
+    const symbols = typeof rawStats?.symbols === "number" ? rawStats.symbols : 0;
+    const skipped = typeof rawStats?.skipped === "number" ? rawStats.skipped : 0;
+    const stats: HarvestedEnv["stats"] = { files, symbols, skipped };
+    if (typeof rawStats?.degraded === "number") stats.degraded = rawStats.degraded;
+    if (rawStats?.budgetHit === true) stats.budgetHit = true;
+    const env: HarvestedEnv = { globals, modules, stats };
+    // 身份 brand 登记与内存收割 / 按值 materialize 同口径：共享 DAG 只登记一次
+    registerHarvestedEnvBrands(env, tagIdentitySubtrees(brands));
+    return env;
+  } catch {
+    /* optional: malformed DAG harvest JSON — treat as missing */
+    return null;
   }
 }
 

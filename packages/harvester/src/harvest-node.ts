@@ -25,15 +25,10 @@ import { collectDtsFiles, resolvePackageRoot } from "./harvest-package.ts";
 import {
   depsCacheRoot,
   dtsClosureHash,
-  readHarvestDisk,
-  writeHarvestDisk,
+  readHarvestEnvDisk,
+  writeHarvestEnvDisk,
 } from "./harvest-disk.ts";
-import {
-  harvestCacheKey,
-  harvestEnvWithinDiskBudget,
-  materializeHarvestJson,
-  serializeHarvestJson,
-} from "./harvest-json.ts";
+import { harvestCacheKey } from "./harvest-json.ts";
 import { BoundedLruMap } from "@nudojs/core/internal";
 
 /** IDE-startup budgets for @types/node harvest. Do not raise casually. */
@@ -49,6 +44,7 @@ export type HarvestNodeStats = {
    * （旧磁盘缓存 / 手写 env 没有它 ⇒ `undefined` ⇒ 视作 0）。
    */
   degraded?: number;
+  budgetHit?: true;
 };
 
 export type NodeEnvResult =
@@ -254,14 +250,14 @@ export function harvestNodeTypes(
     ...(pkgVersion !== undefined ? { pkgVersion } : {}),
   });
   if (diskRoot) {
-    const diskHit = readHarvestDisk(diskRoot, diskKey);
-    const env = diskHit ? materializeHarvestJson(diskHit) : null;
+    const env = readHarvestEnvDisk(diskRoot, diskKey);
     if (env) {
       const stats: HarvestNodeStats = {
         files: env.stats.files,
         symbols: env.stats.symbols,
         skipped: env.stats.skipped,
         ...(env.stats.degraded !== undefined ? { degraded: env.stats.degraded } : {}),
+        ...(env.stats.budgetHit ? { budgetHit: true as const } : {}),
       };
       const result: NodeEnvResult = {
         ok: true,
@@ -284,18 +280,15 @@ export function harvestNodeTypes(
       symbols: env.stats.symbols,
       skipped: env.stats.skipped,
       ...(env.stats.degraded !== undefined ? { degraded: env.stats.degraded } : {}),
+      ...(env.stats.budgetHit ? { budgetHit: true as const } : {}),
     };
-    // 落盘预算同 harvestPackageWithDisk：超限整包不落盘（冷 / 热同口径）
-    if (diskRoot && harvestEnvWithinDiskBudget(env)) {
-      writeHarvestDisk(
-        diskRoot,
-        diskKey,
-        serializeHarvestJson("@types/node", env, {
-          dtsHash,
-          maxFiles,
-          ...(pkgVersion !== undefined ? { pkgVersion } : {}),
-        }),
-      );
+    // 落盘预算同 harvestPackageWithDisk：有界 DAG 表流式写盘，超限整包不落盘
+    if (diskRoot) {
+      writeHarvestEnvDisk(diskRoot, diskKey, "@types/node", env, {
+        dtsHash,
+        maxFiles,
+        ...(pkgVersion !== undefined ? { pkgVersion } : {}),
+      });
     }
     const result: NodeEnvResult = {
       ok: true,
