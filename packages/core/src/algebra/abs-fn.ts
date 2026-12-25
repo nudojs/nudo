@@ -485,6 +485,27 @@ export function fnTypePredicateOf(a: Abs | undefined): FnTypePredicate | undefin
   return a === undefined ? undefined : fnTypePredicates.get(a as object);
 }
 
+// Type-predicate declarations are immutable creation-time metadata. Snapshot /
+// path-copy views must inherit them (otherwise a HOF callback copied across a
+// fork loses its declared predicate domain); rollback/merge never deletes an
+// established marker (monotonic identity, same posture as fn-parent-name).
+registerHeapSideCodec({
+  name: "fn-type-predicate",
+  capture(target) {
+    return fnTypePredicates.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) {
+      fnTypePredicates.set(target as object, state as FnTypePredicate);
+    }
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
+
 /** 仅写 shape 槽（E 路径 / §5.2 提升产物）；禁止 attachFnImpl */
 export function shapeOnlyFn(
   paramTypes: Abs[],

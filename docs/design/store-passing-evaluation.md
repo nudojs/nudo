@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`、`for-of/in` 赋值左值与解构左值、catch、host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 仍不改 `kernel-merge.md` 的单引擎纪律；详细残余见 §8。
+> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`/`for (var …)`、`for-of/in` 头与赋值左值、`for(var …)` 头、catch、host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 模块级可变侧表由 `scripts/heap-side-table-classifications.json` + `heap-side-table-audit.test.ts` 机审分类。仍不改 `kernel-merge.md` 的单引擎纪律；详细残余见 §8。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
 > [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)（fork 残余 B5/B7）。
@@ -80,20 +80,23 @@
    在 `$fork`/`$switch` 中与 heap fork 同步 begin/arm/end；二者是并列分区，不是
    同一套 codec。
 
-### 已注册侧表 codec（22 项 / 16 个 owner 模块）
+### 已注册侧表 codec（32 项 / 19 个 owner 模块）
 
 | 模块 | codec | 合并口径 |
 |---|---|---|
-| `abs-fn.ts` | `fn-impl` | 各臂一致取之，否则回落 baseline（`merged` 非 fn 时为缺席） |
+| `abs-fn.ts` | `fn-impl`、`fn-type-predicate` | `fn-impl` 各臂一致取之，否则回落 baseline（`merged` 非 fn 时为缺席）；`fn-type-predicate` 单调身份元数据随快照视图迁移 |
 | `accessors.ts` | `accessors` | `fromMergedAlways`：由 `joinAbs` 后的访问器表决定 |
+| `builtins/ctor.ts` | `builtin-ctor-identity`、`proto-brand-spec` | 单调身份元数据（原型 brand→绑定规格）随快照视图迁移 |
 | `builtins/invariants.ts` | `invariants` | 自定义 merge（ext 状态取最严；flags 同/arm 否则保守回落） |
 | `class-mark.ts` | `class-mark` | 默认相等合并 |
-| `exec/runtime/containers/member.ts` | `array-expando` | 默认相等合并（深拷贝 Map） |
+| `exec/runtime/containers/member.ts` | `gen-proto`、`array-expando` | `gen-proto` 单调身份映射；`array-expando` 默认相等合并（深拷贝 Map） |
 | `exec/runtime/members.ts` | `replaced-proto` | 默认相等合并 |
 | `exec/runtime/url-live.ts` | `url-parent` | 默认相等合并（`URLSearchParams` → 父 `URL` 绑定） |
-| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | 本轮新增；`noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（构造期路径敏感限制见 [`heap-write-inventory.md`](./heap-write-inventory.md) §6.2） |
+| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | `noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（构造期路径敏感限制见 [`heap-write-inventory.md`](./heap-write-inventory.md) §6.2） |
 | `key/instance-id.ts` | `fresh-instance-id`、`external-source` | 默认相等合并 |
-| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged` | 默认相等合并；本轮新增 `array-subclass-bridged`（随原型槽回滚） |
+| `key/symbol-id.ts` | `symbol-meta` | symbol id/description/abstract-key 元数据随快照视图迁移 |
+| `len-sharing.ts` | `domain-shared` | 域共享标记单调身份元数据 |
+| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged`、`fn-parent-name`、`known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj` | 类规格/回调身份与原型驻留；`array-subclass-bridged` 随原型槽回滚 |
 | `objects.ts` | `null-proto`、`proto-table`、`instance-proto-table`、`user-fn-slot-owners` | 默认相等合并 |
 | `state/match-iter.ts` | `match-iter` | 自定义 `equal`/`merge`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，deferred 浅结构深拷贝并保守合并，闭包视图按引用 |
 | `state/iter-transaction.ts` | `iter-fork-state` | 迭代器/生成器 fork 记录映射（消费基线的注册侧） |
@@ -140,20 +143,22 @@
 
 ### 诚实边界 / 未完成（Phase 0–1 之后）
 
-- **侧表覆盖为 22 项 codec / 16 个 owner 模块（2026-12-18 复核后）**：
+- **侧表覆盖为 32 项 codec / 19 个 owner 模块（2026-12-25 复核后）**：
   - 已迁移：`builtins/promise.ts` 的 `pendingPromiseWaiters`（`state/promise-side.ts`）、
     `exec/runtime/async.ts` 的 `genSuspendTables`（`state/gen-suspend-side.ts`）、
     `builtins/error/iterator.ts` 的 `exactLenTables` / `restTables` /
-    `abstractSeqElemTables`（`state/iter-meta.ts`）；`match-iter` 现在对
-    closure-backed `GenIterView`/`genReplay`/`genTrigger` 与用户 iterable 走保守
-    guard/合并，`genDeferred` 深拷贝副作用时间轴；`iter-fork-state` 记录映射也注册 codec。
-  - 仍未注册的次级/缓存型表：`state/class-registry.ts` 的 `fnParentNames` /
-    `knownEmptyInstanceCtors` / `fnProtos` / `fnProtoObjs`、`builtins/ctor.ts` 的
-    `builtinCtorByAbs` / `protoBrandByIdentity` / `protoBrandSpecs`、`key/symbol-id.ts`
-    的 `symbolMeta`、`exec/runtime/containers/member.ts` 的 `genProtoByFn` /
-    `classMethodValues`、`len-sharing.ts` 的 `domainShared`、`exec/runtime/containers/obj.ts`
-    的 live-root 表（`liveContainers` / `liveCopyRoots`）。这些是身份/会话/缓存或
-    已由 birth/shared 标记覆盖的次级表；如未来成为值语义 mutable 状态再升级 codec。
+    `abstractSeqElemTables`（`state/iter-meta.ts`）、`abs-fn.ts` 的 `fnTypePredicates`
+    （`fn-type-predicate`）；`match-iter` 现在对 closure-backed
+    `GenIterView`/`genReplay`/`genTrigger` 与用户 iterable 走保守 guard/合并，
+    `genDeferred` 深拷贝副作用时间轴；`iter-fork-state` 记录映射也注册 codec。
+  - 未注册且保留在事务外的表已逐项分类到
+    `scripts/heap-side-table-classifications.json`（`heap-side-table-audit.test.ts`
+    强制新模块级 WeakMap/WeakSet/可变 Map/Set 必须先分类）：身份/元数据表
+    （`state/class-registry` 及 `builtins/ctor` 的已登记项、`key/symbol-id`、
+    `len-sharing`、`exec/runtime/containers/member` 的 `classMethodValues`、
+    `exec/class/facets` 的 bind 构造 facet）、事务内部表
+    （`exec/runtime/containers/obj` 的 live-root、collection overlay、EvalStore
+    簿记）与纯缓存/会话表；`genProtoByFn` 已由 `gen-proto` codec 覆盖。
   - **残余 OPAQUE/宿主边界**：用户 iterator 的直接 `.next()` / 任意宿主闭包状态
     仍是一般 host-closure 隔离边界（经 `userIteratorFn`/spread/for-of/`yield*`
     路径已对 fork arm fail-closed）；Promise 微任务队列本身仍是进程全局，arm 中
@@ -875,15 +880,25 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 - **`for-of/in` 赋值左值覆盖**（`cell-for-left.test.ts`）：既有捕获可变绑定
   `for (x of xs)`/`for (x in obj)` 以及**全 cell 解构模式** `for ({a} of xs)`
   改写为 per-iteration 临时量 + 体内 `$cellSet`/解构赋值；保留共享绑定、赋值先于
-  循环体、`break`/`continue`、单语句体和 receiver 单次求值；混合非 cell 目标、class/
-  function、`for(var ...)`、multi-declarator/解构 classic `for` 仍 fail-closed。
-- **残余值语义侧表治理**（`heap-residual-side-table-codecs.test.ts`）：新增 9 个
+  循环体、`break`/`continue`、单语句体和 receiver 单次求值；混合非 cell 目标、
+  class/function、multi-declarator/解构 classic `for (let …)`、解构 classic
+  `for (var …)` 仍保持非 cell / fail-closed。`loop-stmt.ts` 同步补赋值模式头
+  `for ([a, o.x] of …)` 的通用写回（此前非 cell 模式头整条赋值缺失）。
+- **`for (var …)` 函数级共享 cell**：classic `for (var i = init, …; …)` 与
+  `for (var x of/in …)`（含简单与全 cell 解构头）把 var 声明提升为函数体入口
+  cell，循环头在体内入口赋值（保留混合声明符初始化顺序与循环后可见性）；var 无
+  逐轮 clone，闭包共享同一 cell。解构 classic `for (var …)` 保持 fail-closed。
+- **残余值语义侧表治理**（`heap-residual-side-table-codecs.test.ts`）：新增 10 个
   `HeapSideCodec`（`symbol-meta`、`domain-shared`、`fn-parent-name`、
   `known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj`、`builtin-ctor-identity`、
-  `proto-brand-spec`、`gen-proto`）；保留并分类为稳定身份/缓存/会话表而不参与事务
-  的表（`protoBrandByIdentity`、`protoBrandByName`、`builtinCtorByName`、
-  `classMethodValues`、`liveContainers`、`liveCopyRoots`、单例缓存、scoped class
-  registry）见 `heap-residual-side-table-codecs.test.ts` 与本节诚实边界；值语义表在 fork/switch
+  `proto-brand-spec`、`gen-proto`、`fn-type-predicate`）；全部模块级 WeakMap/
+  WeakSet/可变 Map/Set 在 `scripts/heap-side-table-classifications.json` 逐项分类
+  （`codec`/`identity`/`cache`/`transaction-internal`/`host-session`），由
+  `heap-side-table-audit.test.ts` 断言新增未分类表失败、codec 类 owner 必注册
+  codec；保留并分类为稳定身份/缓存/会话表而不参与事务的表（`protoBrandByIdentity`、
+  `protoBrandByName`、`builtinCtorByName`、`classMethodValues`、`liveContainers`、
+  `liveCopyRoots`、单例缓存、scoped class registry）见
+  `heap-residual-side-table-codecs.test.ts` 与本节诚实边界；值语义表在 fork/switch
   回滚/合并中保持身份。
 - **大图调用实参惰性 COW**（`call-arg-lazy-snapshot.test.ts`）：`snapshotCallArgs`
   小图（≤32 可变节点）保持 `$copy`，大图使用 `$snap` + `keepPending` 共享 memo；
@@ -898,6 +913,12 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 - 变更门禁 `--changed --maxWorkers=4`：1012 files / 13,829 passed；新增/扩展回归：
   `cell-for-left` 14、`cell-prototype` 46、`heap-residual-side-table-codecs` 12、
   `call-arg-lazy-snapshot` 5。
+- 2026-12-25 收尾切片（`for (var …)` 共享 cell + 侧表分类审计）：
+  `--changed --maxWorkers=4`：**1013 files passed / 13,834 tests passed / 1 expected
+  fail / 4 todo**；定向 8 文件 123 passed（`cell-prototype` 47、
+  `cell-for-left` 15、`heap-residual-side-table-codecs` 13、
+  `heap-side-table-audit` 2、`analyze-strip-emit` 等）；`lint` / `lint:tests` /
+  `verify-readme-links` 通过。
 - `benchmark:oss`：L1 FP 0；cold 15569.81ms / check all 5566.26ms；`benchmark:oss:gate`
   仍报 4 条既有信封超限（semver cold/hub-edit、@changesets/cli check all、kleur
   check all，非本变更引入）。
@@ -908,10 +929,13 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 **诚实边界**：
 
 - 这是**事务堆 + cell-backed 词法位置**的 store-passing kernel；不是把 `Abs` 改成
-  不可变 IR 的经典模型 A。63 个身份侧表仍以 WeakMap 承载、由事务 codec 捕获/恢复
-  （本轮新增 9 项值语义/身份 codec，其余缓存/身份/会话表已分类保留）；`$copy`/
-  static snapshot 仍保留给非 cell 化路径、小图实参和逃逸值。
+  不可变 IR 的经典模型 A。模块级侧表仍以 WeakMap/Map/Set 承载，值语义表由事务
+  codec 捕获/恢复（32 项 codec / 19 个 owner 模块，含本轮新增 `fn-type-predicate`），
+  其余身份/缓存/事务内部/宿主会话表由 `scripts/heap-side-table-classifications.json`
+  分类并由 `heap-side-table-audit.test.ts` 机审；`$copy`/static snapshot 仍保留给
+  非 cell 化路径、小图实参和逃逸值。
 - 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、
-  `for(var ...)`、multi-declarator/解构 classic `for`、混合非 cell 的 `for-of/in`
-  解构目标；ESM target 导出不 cell 化。生成器 fallback 全量 CPS 仍未做；本轮只补了
-  cell 感知的快照/回放。
+  multi-declarator/解构 classic `for (let …)`、解构 classic `for (var …)`、混合
+  cell/non-cell `for-of/in` 解构（整体不 cell 化；循环头发射器仍正确写回）、ESM
+  target 导出不 cell 化。生成器 fallback 全量 CPS 仍未做；本轮只补了 cell 感知的
+  快照/回放。

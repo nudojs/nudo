@@ -272,8 +272,8 @@ describe("cell prototype: target and unsupported header boundaries", () => {
     expect(esm).toContain("export let x = ");
   });
 
-  it("for (var …) header bindings remain non-cell and native-exact", () => {
-    const src = `export function f(c) {
+  it("for (var …) header bindings are function-scoped cells shared by closures", () => {
+    const simpleSrc = `export function f(c) {
       let out = 0;
       function set() { x = 5; }
       for (var x of [1, 2]) {
@@ -282,11 +282,92 @@ describe("cell prototype: target and unsupported header boundaries", () => {
       }
       return out * 10 + x;
     }`;
-    expectNativeExact(src, "f", [true], [boolAbs(true)]);
-    expectNativeExact(src, "f", [false], [boolAbs(false)]);
-    const code = transpileSource(src, { filename: "/t/cell-forvar.js", cellPrototype: true });
-    expect(code).not.toContain("__nudoCell_x");
-    expect(code).not.toContain("__nudoCellLoopVal");
+    expectNativeExact(simpleSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(simpleSrc, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(simpleSrc, { filename: "/t/cell-forvar.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_x");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).toContain("$cellSet(__nudoCell_x,");
+    expect(code).not.toContain("for (var x of");
+
+    const forInSrc = `export function f(c) {
+      let out = 0;
+      function set(v) { k = v; }
+      for (var k in { a: 1, b: 2 }) {
+        if (c) set(k + "!");
+        out += k.length;
+      }
+      return out * 100 + k.length;
+    }`;
+    expectNativeExact(forInSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(forInSrc, "f", [false], [boolAbs(false)]);
+    const inCode = transpileSource(forInSrc, { filename: "/t/cell-forvar-in.js", cellPrototype: true });
+    expect(inCode).toContain("__nudoCell_k");
+    expect(inCode).toContain("__nudoCellLoopVal");
+
+    const patternSrc = `export function f(c) {
+      let out = 0;
+      function set() { a = 5; b = 6; }
+      for (var { a, b } of [{ a: 1, b: 2 }, { a: 3, b: 4 }]) {
+        if (c) set();
+        out += a * 10 + b;
+      }
+      return out * 100 + a * 10 + b;
+    }`;
+    expectNativeExact(patternSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(patternSrc, "f", [false], [boolAbs(false)]);
+    const patCode = transpileSource(patternSrc, { filename: "/t/cell-forvar-pat.js", cellPrototype: true });
+    expect(patCode).toContain("__nudoCell_a");
+    expect(patCode).toContain("__nudoCell_b");
+    expect(patCode).toContain("__nudoCellLoopVal");
+
+    // Mixed selected/non-selected var destructuring stays all-or-nothing fail-closed.
+    const mixedSrc = `export function f(c) {
+      let out = 0;
+      function set() { a = 5; }
+      for (var { a, b } of [{ a: 1, b: 2 }]) {
+        if (c) set();
+        out += a + b;
+      }
+      return out;
+    }`;
+    expectNativeExact(mixedSrc, "f", [true], [boolAbs(true)]);
+    const mixedCode = transpileSource(mixedSrc, { filename: "/t/cell-forvar-mixed.js", cellPrototype: true });
+    expect(mixedCode).not.toContain("__nudoCell_a");
+    expect(mixedCode).not.toContain("__nudoCellLoopVal");
+  });
+
+  it("member-expression for-of/in left targets stay non-cell and preserve concrete semantics", () => {
+    const memberRootSrc = `export function f(c) {
+      let o = { x: 0 };
+      function set() { o = { x: 5 }; }
+      let out = 0;
+      for (o.x of [1, 2]) {
+        if (c) set();
+        out += o.x;
+      }
+      return out * 10 + o.x;
+    }`;
+    expectNativeExact(memberRootSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(memberRootSrc, "f", [false], [boolAbs(false)]);
+    const rootCode = transpileSource(memberRootSrc, { filename: "/t/cell-forof-member.js", cellPrototype: true });
+    expect(rootCode).not.toContain("__nudoCellLoopVal");
+
+    const memberPatternSrc = `export function f() {
+      let a = 0;
+      const o = { x: 0 };
+      function touch() { a += 0; }
+      touch();
+      let out = 0;
+      for ([o.x, a] of [[1, 2], [3, 4]]) {
+        out = out * 100 + a + o.x;
+      }
+      return out;
+    }`;
+    expectNativeExact(memberPatternSrc, "f", [], []);
+    const patCode = transpileSource(memberPatternSrc, { filename: "/t/cell-forof-member-pat.js", cellPrototype: true });
+    expect(patCode).not.toContain("__nudoCell_a");
+    expect(patCode).not.toContain("__nudoCellLoopVal");
   });
 
   it("multi-declarator/destructured classic for headers and class bindings stay unsupported", () => {
@@ -302,6 +383,14 @@ describe("cell prototype: target and unsupported header boundaries", () => {
       `export function f(c) {
         let out = 0;
         for (let { x } = { x: 0 }; x < 2; x++) {
+          const get = () => x;
+          if (x === 1) out = get();
+        }
+        return out;
+      }`,
+      `export function f(c) {
+        let out = 0;
+        for (var { x } = { x: 0 }; x < 2; x++) {
           const get = () => x;
           if (x === 1) out = get();
         }

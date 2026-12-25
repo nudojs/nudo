@@ -98,6 +98,52 @@ function memberHeadRootName(m: Node): string | null {
 }
 
 /**
+ * Collect outer bindings written by a for-of/in assignment-pattern head:
+ * identifier targets plus root bindings of member-expression targets.
+ */
+function collectHeadPatternRoots(node: unknown, out: string[]): void {
+  if (!node || typeof node !== "object") return;
+  const n = node as {
+    type?: string;
+    name?: string;
+    argument?: unknown;
+    left?: unknown;
+    properties?: unknown[];
+    elements?: unknown[];
+  };
+  switch (n.type) {
+    case "Identifier":
+      if (typeof n.name === "string" && n.name.length > 0) out.push(n.name);
+      return;
+    case "MemberExpression":
+      {
+        const root = memberHeadRootName(node as Node);
+        if (root !== null) out.push(root);
+      }
+      return;
+    case "RestElement":
+      collectHeadPatternRoots(n.argument, out);
+      return;
+    case "AssignmentPattern":
+      collectHeadPatternRoots(n.left, out);
+      return;
+    case "ObjectPattern":
+      for (const raw of n.properties ?? []) {
+        if (!raw || typeof raw !== "object") continue;
+        const p = raw as { type?: string; argument?: unknown; value?: unknown };
+        if (p.type === "RestElement") collectHeadPatternRoots(p.argument, out);
+        else collectHeadPatternRoots(p.value, out);
+      }
+      return;
+    case "ArrayPattern":
+      for (const el of n.elements ?? []) collectHeadPatternRoots(el, out);
+      return;
+    default:
+      return;
+  }
+}
+
+/**
  * 循环 pack 源：同一次 pack 的绑定集合共享一个身份图 memo。
  *
  * memo 必须是**每次 pack 调用**新建的：循环/测试里的就地写会让同一个原始
@@ -740,6 +786,13 @@ function emitForInStatementInner(
     bindName = "_item";
     const root = memberHeadRootName(stmt.left);
     if (root) headAssignedNames.push(root);
+  } else if (stmt.left.type === "ObjectPattern" || stmt.left.type === "ArrayPattern") {
+    // 赋值模式头 `for ([a, o.x] of …)`：迭代项按解构赋值写回目标（此前整条
+    // 头赋值缺失 ⇒ 目标保持旧值/循环出口为 0）。目标标识符与成员根进 pack/unpack。
+    bindName = "_item";
+    const roots: string[] = [];
+    collectHeadPatternRoots(stmt.left as unknown, roots);
+    for (const root of roots) headAssignedNames.push(root);
   }
   const bodyLines: string[] = [];
   // for (const x of …) 头绑定在循环体内不可再赋
@@ -825,17 +878,24 @@ function emitForInStatementInner(
   // Bug 163 / 178：头赋值发射（写回既有绑定 / 成员槽）——复用通用赋值
   // 通道（const 守卫 / $set·$idxSet 写回 / 根重绑），不另起一套。
   // 目标节点：var 头 / 标识符头 = 头标识符；成员头 = 头成员表达式。
-  if (headAssignedNames.length > 0 || stmt.left.type === "MemberExpression") {
+  if (
+    headAssignedNames.length > 0 ||
+    stmt.left.type === "MemberExpression" ||
+    stmt.left.type === "ObjectPattern" ||
+    stmt.left.type === "ArrayPattern"
+  ) {
     const headTarget: Node | null =
       stmt.left.type === "MemberExpression"
         ? (stmt.left as unknown as Node)
         : stmt.left.type === "Identifier"
           ? ({ type: "Identifier", name: stmt.left.name } as unknown as Node)
-          : stmt.left.type === "VariableDeclaration" &&
-              headKind === "var" &&
-              headPat?.type === "Identifier"
-            ? ({ type: "Identifier", name: headPat.name } as unknown as Node)
-            : null;
+          : stmt.left.type === "ObjectPattern" || stmt.left.type === "ArrayPattern"
+            ? (stmt.left as unknown as Node)
+            : stmt.left.type === "VariableDeclaration" &&
+                headKind === "var" &&
+                headPat?.type === "Identifier"
+              ? ({ type: "Identifier", name: headPat.name } as unknown as Node)
+              : null;
     if (headTarget) {
       const synth = {
         type: "AssignmentExpression",

@@ -17,7 +17,7 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { abs, anyAbs, numLit, strLit, type Abs } from "../abs.ts";
-import { absFunction } from "../abs-fn.ts";
+import { absFunction, fnTypePredicateOf, setFnTypePredicate } from "../abs-fn.ts";
 import { formatAbs } from "../format/format.ts";
 import { objOf, type ObjShape } from "../objects.ts";
 import { $get } from "../exec/runtime/containers/member.ts";
@@ -171,6 +171,28 @@ describe("migrated monotonic identity markers", () => {
     const emptyView = $snap(emptyFn);
     const emptyName = ensureFnParentName(emptyView);
     expect(getEvalClass(emptyName)?.knownEmptyInstance).toBe(true);
+  });
+
+  it("fnTypePredicates ride snapshot views and survive rollback/merge", () => {
+    const fn = absFunction([], { apply: () => numLit(0) });
+    const predicate = { paramIndex: 0, typeOf: "number" };
+    setFnTypePredicate(fn, predicate);
+    expect(fnTypePredicateOf(fn)).toEqual(predicate);
+
+    const view = $snap(fn);
+    expect(fnTypePredicateOf(view)).toEqual(predicate);
+
+    beginHeapFork();
+    pushHeapArm();
+    noteHeapWrite(fn);
+    popHeapArm();
+    expect(fnTypePredicateOf(fn)).toEqual(predicate);
+
+    pushHeapArm();
+    popHeapArm();
+    endHeapFork();
+    expect(fnTypePredicateOf(fn)).toEqual(predicate);
+    expect(fnTypePredicateOf(view)).toEqual(predicate);
   });
 
   it("fnProtos mapping first materialized in an arm survives rollback with stable identity", () => {

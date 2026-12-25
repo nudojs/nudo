@@ -806,6 +806,70 @@ describe("cell prototype: classic for, catch and loop-pattern hardening", () => 
     }
   });
 
+  it("classic for (var …) headers use function-scoped shared cells with preserved init order", () => {
+    const singleSrc = `export function f(c) {
+      let out = 0;
+      function set() { x = 5; }
+      for (var x = 0; x < 2; x++) {
+        if (c) set();
+        out += x;
+      }
+      return out * 10 + x;
+    }`;
+    expectNativeExact(singleSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(singleSrc, "f", [false], [boolAbs(false)]);
+    const singleCode = transpileSource(singleSrc, {
+      filename: "/t/cell-for-var-classic.js",
+      cellPrototype: true,
+    });
+    expect(singleCode).toContain("__nudoCell_x");
+    expect(singleCode).not.toContain("__nudoCellInitVal");
+    expect(singleCode).toContain("$cellSet(__nudoCell_x,");
+    expect(singleCode).not.toContain("for (var x =");
+
+    const multiSrc = `export function f(c) {
+      let out = 0;
+      function set() { i = 5; j = 7; }
+      for (var i = 0, j = 1; i < 2; i++, j++) {
+        if (c) set();
+        out += i * 10 + j;
+      }
+      return out * 100 + i * 10 + j;
+    }`;
+    expectNativeExact(multiSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(multiSrc, "f", [false], [boolAbs(false)]);
+    const multiCode = transpileSource(multiSrc, {
+      filename: "/t/cell-for-var-multi.js",
+      cellPrototype: true,
+    });
+    expect(multiCode).toContain("__nudoCell_i");
+    expect(multiCode).toContain("__nudoCell_j");
+    expect(multiCode).not.toContain("__nudoCellInitVal");
+    expect(multiCode).toContain("$cellSet(__nudoCell_i,");
+    expect(multiCode).toContain("$cellSet(__nudoCell_j,");
+
+    // Mixed cell / non-cell var declarators keep their original order and
+    // side-effect timing.
+    const mixedSrc = `export function f(c) {
+      let out = 0;
+      function bump() { i = 5; }
+      for (var k = 1, i = 0; i < 2; i++) {
+        if (c) bump();
+        out += i + k;
+      }
+      return out * 10 + i;
+    }`;
+    expectNativeExact(mixedSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(mixedSrc, "f", [false], [boolAbs(false)]);
+    const mixedCode = transpileSource(mixedSrc, {
+      filename: "/t/cell-for-var-mixed.js",
+      cellPrototype: true,
+    });
+    expect(mixedCode).toContain("__nudoCell_i");
+    expect(mixedCode).toContain("k = $lit(1)");
+    expect(mixedCode).not.toContain("__nudoCell_k");
+  });
+
   it("catch parameter bindings (simple and destructured) are cells and match native", () => {
     const simpleSrc = `export function f(c) {
       try { throw 1; } catch (e) {
