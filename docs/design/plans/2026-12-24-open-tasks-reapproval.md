@@ -54,7 +54,6 @@
 | ID | 事项 | 现状 / 证据 | 触发条件 / 建议 |
 |---|---|---|---|
 | **B1** | 项目级按需分析图后续阶段：Phase 2 `ModuleExportSummary`、Phase 3 类/实例摘要、Phase 4 磁盘/跨进程摘要 | Phase 1（只存文件事实的 `depGraphFiles`/`depGraphSpecs`、默认启用、未注册 custom loader fail-closed）已落地；CPU profile 显示冷/hub 主导在入口 case/trial 求值、转译（class/scope-collect）与 core 运行时，图事实共享省的是 1–2% 叶子上限；`absModuleCache` 已覆盖跨入口依赖导出 | 暂缓。触发：跨入口 `absModuleCache` 命中/复核成为明确瓶颈，或定义了用户仓库 >3s 语义编辑轮 |
-| **B2** | ABS-16③ worker 并行分析 | spike 结论：语义编辑脏集串行 1.9–2.0s，CPU/wall 1.10–1.28，LPT 上限 W=4≈487ms（warm）；2026-11-14 复测 hub total 2.2s | 暂缓。触发：真实用户仓库语义编辑轮 >3s，或出现第二个并行分析消费者 |
 | **B3** | ABS-17 大对象图写时复制 + `$callNamed` 采集器逐调用深拷贝实参（`argsSnapshot`）+ 真正 COW 写屏障 | 已交付 obj 叶子槽共享/免分配遍历/`setSlot` 去 `defineProperty` 等（N=800 夹具 −8.7% 时间 / −17% RSS）；单文件 `typescript.js` analyze 20.8s 热点是 strip-types 24% + GC 11%，`$copy` <0.5%；`absKey` 身份缓存因就地可变会漏失效已否决 | 暂缓。触发：单文件 analyze >5s **且** profile 中 `$copy` 占比 >30%（或新报告复现）；需独立堆/事务层设计 |
 | **B4** | 根因计划性能候选：索引域旁表化（不进对象身份键，可再省约 8s @changesets/cli cold）；`sumDedupeKey` DAG 感知结构键 memo（注意 `termKey` WeakMap 缓存已实测更慢而否决）；throws/promise 拒绝理由的结构增长界；harvest 磁盘层有界序列化（brand-ref + 名字表） | 当前均 sound/有界；harvest 超节点预算（`MAX_HARVEST_DISK_SIG_NODES = 2^22`）整包不落盘，`typescript` 每次冷收割约 3s；索引域写入对象身份键造成 @changesets/cli 冷分析 12→21s（信封已重播种） | 暂缓。触发：磁盘层＝第二个超预算包 / 收割 >5s / 用户冷启动慢；索引域旁表＝benchmark:oss 超信封或用户报告；结构增长界＝复发 OOM |
 | **B5** | Phase 4 词法绑定全量 cell 化 + fork 臂动态词法写残余（动态被调写外层词法绑定、`.bind`、经参数回调、对象别名、`this.set()`、多级成员链、类实例方法、部分遮蔽边界） | `cellPrototype` flag 默认关；扩展原型在 140 文件语料 flag 开 0 warning / 0 event，但正式全量 Phase 4 暂缓；flag 开热转译成本 1.2–1.7×；动态词法写形态目前全部 fail-closed + `nudo:unsupported-syntax`（非错值）；纯堆变异已由 heap transaction 覆盖 | 暂缓。触发：真实用户触发新的 soundness/假红案例，或 `cellPrototype` 成本问题解决；当前证据不支持开工 |
@@ -65,6 +64,24 @@
 | **B10** | 沙箱与不可信 PR：非 Linux / 无 bwrap 原生沙箱与自定义 seccomp；不可信 PR 默认流水线集成；更强 OS 级隔离/容器配方 | 可信 JS 已有 worker + Node 权限模型 + Linux bwrap OS 沙箱（P2.9/P2.10/P2.12）；文档明确非跨平台、非默认不可信执行；`--isolated` 已提供无密钥一次性 runner 防线 | 暂缓。触发：安全评审或 runner 平台支持要求；不宣称 default sandbox |
 | **B11** | 契约 `klass` 多继承/mixin；类值在 guard/schema/standard 的运行时校验投影；`view`/`internal`/`symbolKey` 契约形状 | 单继承 `{ extends }` 已支持；多继承/mixin、类值 validator 面、`view/internal/symbolKey` 当前 fail-closed / 未支持；无采用证据 | 暂缓（按采用证据）。当前 fail-closed 行为已写入 `refine-derivation.md` / `projection-support-matrix.md` |
 | **B12** | DX backlog：S4 `analysis.mode=all` 大仓 IDE 体验；S3 公开成功样板 | 默认 `mode=exports`；`mode=all` 仍可用但大仓体验未专门优化；S3 依赖外部公开包 | 暂缓。S4 触发：明确用户需要脚本级全量分析；S3 触发：覆盖报告达标且有外部包愿意公开 |
+
+### 2.1 各项可能收益与实现代价
+
+> 下表用于审批对比：收益是“做这项可能带来什么”，代价是“实现这项本身会引入什么风险/复杂度”。B2 已按审批删除。
+
+| ID | 可能收益 | 实现负面影响 |
+|---|---|---|
+| **B1** | 跨入口复用模块导出、类/实例摘要及磁盘跨进程摘要，降低重复求值与转译，缩短冷启动和语义编辑轮；对多入口大仓有效。当前共享只涉及约 1–2% 叶子上限，收益取决于规模。 | 新增摘要与磁盘层需跨源码、依赖、Babel/TS 配置、env、sidecar、custom loader 做失效和 ABI 管理；漏失效会复用陈旧 Abs 导致误报/漏报；序列化/存储和双缓存层增加复杂度和开销，主要热点仍在求值/转译。 |
+| **B3** | 降低大对象图复制、分配、GC/RSS 和 OOM 风险；共享 `argsSnapshot` 可避免调用密集路径逐次深拷贝，改善大图/调用密集负载。当前 `$copy` <0.5%，仅当再次成为热点时收益明显。 | 每次对象写都加 COW/写屏障检查可能拖慢常规求值；别名、原型、accessor、frozen/sealed 与共享槽位处理遗漏会造成漏写或跨作用域污染；`argsSnapshot` COW 不完整会让后续修改回写调用观测，带来 unsound 风险；改动面大且当前直接收益低。 |
+| **B4** | ① 有界序列化/结构边界可修复 `@types/lodash` harvest OOM，并让 `typescript` 这类超预算 `.d.ts` 包避免每次冷启动重复约 5s+ harvest；② 索引域旁表化可能降低大对象身份键开销（历史称约 8s @changesets/cli cold，当前未复现）；③ sum DAG memo 可减少重复结构键计算；④ throws/promise 结构增长界可防御极端 OOM。 | 索引旁表改变字段身份键、哈希、序列化和缓存 ABI，双结构不同步会造成陈旧命中或缓存损坏；memo 增加内存、生命周期和循环处理复杂度；throw/promise 触界截断会损失精度或造成行为突变；harvest 缓存格式变更需要版本淘汰，序列化不完整可能污染后续类型。应按候选拆分，优先 harvest 内存边界。 |
+| **B5** | 精确建模闭包可变词法绑定以及 `.bind`、回调、对象别名、`this.set()`、多级成员链、类实例方法等动态写，减少 `nudo:unsupported-syntax` 拒析和假红，提高真实 JS 覆盖。 | 全量 cell 化使热转译成本约 1.2–1.7×，转译产物和 cell 结构增加内存与缓存成本；动态写需别名/闭包分析，建模不完整会漏掉写入或错误传播；flag 开关形成双路径维护，转译后代码调试更困难。无真实采用案例时收益不足。 |
+| **B6** | 修复 `debug@3.2.7` 一类顶层依赖 `debug` 自引用放大在默认堆/256–768 MB 下 OOM，让此类仓库完成分析；沉淀可复用的堆/工作预算机制，防止同类崩溃。 | 预算计数/事务层进入求值热路径可能拖慢常规代码，阈值过严会中止合法分析、将结果泛化或制造误报；只对单包特判会漏掉同类模式，降级为不透明会损失精度/掩盖问题；还会牵动现有 loop/fork/union 预算并扩大回归矩阵。 |
+| **B7** | 统一 store-passing/CPS 的工作/堆预算，使大图分析可中止、资源可预测，并为 B3/B5/B6 等求值器改造提供共用基座，减少逐个特判和维护成本；长期看是解决求值器资源边界与一致性的架构投资。 | core 求值语义全面重写，影响 try/catch、throw、循环、递归、生成器、异步和控制流顺序；continuation 分配可能增加开销和内存，常见负载不排除变慢；迁移期需双求值器或锁步测试，难以回滚；当前缺少直接基准证明该改造收益。 |
+| **B8** | 持久增量项目图减少重启后的重复分析；workspace 契约 hover/completion/重构与更深的契约形参补全提升多包 IDE 生产率，降低手工查找和修改契约的成本。 | 持久图需跨编辑、配置、包、loader、env 做失效，陈旧状态会给出错误补全/诊断；磁盘和内存增长、源码保留与淘汰机制需设计；workspace 全量操作易长耗时、竞态和批量错误重构；契约与 LSP/投影矩阵耦合及测试面扩大。 |
+| **B9** | 1.0 为 guard/schema/standard/migrate 提供 semver 稳定承诺，提升外部采用信心；更多 Vite/编辑器集成、适配包和公开案例扩展生态、反馈和可验证的成功路径。 | 1.0 冻结 API/协议，后续演进需要兼容层或大版本；适配和深度集成扩大版本矩阵、CI 和支持成本；公开案例依赖外部仓库并承担持续维护、版本漂移和公开承诺；1.0 本身需 D4 owner 决策。 |
+| **B10** | 让不可信代码在 macOS、Windows、无 `bwrap` Linux 或自定义 seccomp 环境也可安全分析；保护文件、网络和凭据；支持不可信 PR 默认流水线，扩大安全场景。 | OS 专属沙箱实现复杂，逃逸或配置错误会产生错误的安全感；严格隔离可能破坏合法文件系统/网络/子进程代码并增加开销；seccomp 配置与 Node/平台版本耦合；默认流水线接入增加误拒、运维和安全评审负担。 |
+| **B11** | 支持 `klass` 多继承/mixin、类值在 guard/schema/standard 的运行时校验和 `view`/`internal`/`symbolKey` 契约形状，减少 fail-closed 拒析，提高契约表达力和迁移覆盖。 | 多继承/mixin 需定义线性化、冲突、override、构造器和静态成员规则，语法和校验复杂度上升；类值跨 realm/prototype/转译验证易误判；internal/view/symbolKey 与 dts/运行时语义不完全对称，可能不可投影或泄漏内部信息；扩展 API hash、缓存、生成代码和投影支持矩阵维护面。 |
+| **B12** | S4 优化大仓 `mode=all` 下脚本/无 export 文件的 IDE/Vite 延迟、内存和 OOM 风险，减少通过 `include/exclude` 绕过和模式切换；S3 提供真实外部案例、采用信心、反馈和可复现样板。 | S4 采用延迟、节流、后台扫描、取消或淘汰时可能造成诊断延迟/不完整、编辑器竞态、后台 CPU/RSS 增长及重算；用过滤限制文件会改变 `mode=all` 完整语义；需同步维护 LSP/Vite/CLI 行为。S3 依赖外部包，版本漂移、维护、支持与公开承诺成本高。 |
 
 ---
 
