@@ -1025,6 +1025,73 @@ export namespace NS { export const q = 1; }`);
     expect(nsBodies.some((nodes) => nodes.length === 1)).toBe(true);
   });
 
+  it("classConstructorNodes：显式构造器按类节点 start 可查；默认 / 继承不伪造构造器", () => {
+    const src = `class Base {
+  constructor(a) { this.a = a; }
+}
+class DefaultCtor extends Base {
+  m() { return 1; }
+}
+const Expr = class {
+  m() {}
+  constructor(b) { this.b = b; }
+};
+export class Exported { static create() {} }`;
+    const idx = indexOf(src);
+    const ctorOf = (name: string) => {
+      const cls = idx.moduleClasses.get(name);
+      expect(cls, `缺少类 ${name}`).toBeDefined();
+      return idx.classConstructorNodes.get(cls!.start!);
+    };
+    const baseCtor = ctorOf("Base");
+    expect(baseCtor?.type).toBe("ClassMethod");
+    expect(src.slice(baseCtor!.start!, baseCtor!.end!)).toContain("constructor(a)");
+    // 默认构造器（无显式构造器）/ 继承构造器都不是类体里的节点 ⇒ undefined
+    expect(ctorOf("DefaultCtor")).toBeUndefined();
+    expect(ctorOf("Expr")?.type).toBe("ClassMethod");
+    expect(src.slice(ctorOf("Expr")!.start!, ctorOf("Expr")!.end!)).toContain("constructor(b)");
+    expect(ctorOf("Exported")).toBeUndefined();
+  });
+
+  it("singleCjsFunctionExport：唯一顶层 module.exports 函数 / 箭头 / 赋值链；多条或非函数为 null", () => {
+    const fnNodeOf = (src: string) => {
+      const idx = indexOf(src);
+      return idx.singleCjsFunctionExport;
+    };
+    const src = `function helper() { return 0; }
+module.exports = function (x) { return x; };
+exports.extra = () => 1;`;
+    const fn = fnNodeOf(src);
+    expect(fn?.type).toBe("FunctionExpression");
+    expect(fn?.start).toBe(src.indexOf("function (x)"));
+
+    expect(fnNodeOf(`module.exports = (x) => x + 1;`)?.type).toBe("ArrowFunctionExpression");
+
+    const chainedSrc = `module.exports = exports.foo = function (x) { return x; };`;
+    const chained = fnNodeOf(chainedSrc);
+    expect(chained?.type).toBe("FunctionExpression");
+    expect(chainedSrc.slice(chained!.start!, chained!.end!)).toContain("function (x)");
+
+    const reversedChain = `exports.foo = module.exports = () => 1;`;
+    expect(fnNodeOf(reversedChain)?.type).toBe("ArrowFunctionExpression");
+
+    // 零条 / 非 module.exports / 非函数 / 多条匹配
+    expect(fnNodeOf(`export function f(x) { return x; }`)).toBeNull();
+    expect(fnNodeOf(`exports.foo = function () {};`)).toBeNull();
+    expect(fnNodeOf(`module.exports = {};`)).toBeNull();
+    expect(fnNodeOf(`module.exports = class {};`)).toBeNull();
+    expect(fnNodeOf(`module.exports = 42;`)).toBeNull();
+    expect(fnNodeOf(`function f() {}
+module.exports = f;`)).toBeNull();
+    expect(fnNodeOf(`module.exports = function () {};
+module.exports = () => 1;`)).toBeNull();
+    // 多条中的非函数不制造歧义
+    expect(fnNodeOf(`module.exports = function () {};
+module.exports = {};`)?.type).toBe("FunctionExpression");
+    // 只在 Program.body 顶层扫描
+    expect(fnNodeOf(`if (cond) { module.exports = function () {}; }`)).toBeNull();
+  });
+
   it("稳定键：跨 parse 重建产生同一组 SymbolId", () => {
     const src = `export const x = 1; export function f(y) { return y + x; }`;
     resetParseSourceCache();

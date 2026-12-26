@@ -948,9 +948,10 @@ function ctorArgAbsListOf(
   filePath: string | undefined,
   clsName: string,
 ): Abs[] | undefined {
-  const clsNode = classNodeOfName(parseSource(source), clsName);
+  const ast = parseSource(source);
+  const clsNode = classNodeOfName(ast, clsName);
   if (!clsNode) return undefined;
-  const ctorNode = classConstructorNodeOf(clsNode);
+  const ctorNode = classConstructorNodeOf(ast, clsNode);
   if (!ctorNode) return [];
   return buildEntryDomain(clsName, source, extractFormals(ctorNode, source), {
     paramNodes: (ctorNode as { params?: unknown[] }).params,

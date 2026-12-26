@@ -497,6 +497,18 @@ export interface SemanticIndex {
   /** CJS 出口槽的本地名跳表（见 {@link CjsSlotAliases}）。 */
   readonly cjsSlotAliases: CjsSlotAliases;
   /**
+   * 文件唯一的顶层 `module.exports = <function>` 赋值链的最深函数值
+   * （`FunctionExpression` / `ArrowFunctionExpression`）：恰好一条 ⇒ 该函数节点，
+   * 零条或多条 ⇒ `null`。链上某个目标是非计算 `module.exports`（含
+   * `module.exports = exports.foo = function () {}`）且链的值是函数表达式 / 箭头
+   * 函数才计入；`module.exports = {…}` / 类 / 非函数值不计入。服务跨模块调用记录
+   * 的「单导出函数」归属只读这里（`findSingleModuleExportsFunction` 是只读投影），
+   * 不再扫描 `Program.body`。
+   *
+   * 仅 full 模式（{@link buildSemanticIndex}）构建；entry / bindings 轻量模式不携带。
+   */
+  readonly singleCjsFunctionExport: Node | null;
+  /**
    * 导出可达对象字面量的**最终成员键**（全部值，不只可调用成员）：对象符号 →
    * 键（spread 展开后 last-wins，首次出现序）。
    *
@@ -528,6 +540,14 @@ export interface SemanticIndex {
   readonly classNodeIds: ReadonlyMap<number, SymbolId>;
   /** owner SymbolId → 类体成员节点（源码序，含构造器 / 索引签名 / 静态块）。 */
   readonly classBodyNodes: ReadonlyMap<SymbolId, readonly Node[]>;
+  /**
+   * 类节点 start → 显式构造器方法节点（`ClassMethod` 且 `kind === "constructor"`；
+   * 无显式构造器缺省 ⇒ 不在表里，默认构造器无参）。键与 {@link classNodeIds}
+   * 一致（类节点 start）；服务构造器入口实参面只查这里，不再扫描类体。
+   *
+   * 仅 full 模式（{@link buildSemanticIndex}）构建；entry / bindings 轻量模式不携带。
+   */
+  readonly classConstructorNodes: ReadonlyMap<number, Node>;
   /** namespace 声明 start → 体语句节点（源码序，dts namespace 面）。 */
   readonly namespaceBodyNodes: ReadonlyMap<number, readonly Node[]>;
   /**
@@ -1248,6 +1268,8 @@ function buildIndex(
   let cjsSlotAliasDefaultInner: string | undefined;
   let cjsSlotAliasDefaultLocal: string | undefined;
   let cjsSlotAliasDefaultLocalSeen = false;
+  /** 见 {@link SemanticIndex.singleCjsFunctionExport}（collectExportSlotInfos 顶层语句扫描写入）。 */
+  let singleCjsFunctionExport: Node | null | undefined;
   const imports = new Map<string, ImportBindingInfo>();
   const declarations = new Map<SymbolId, Node>();
   /** 见 {@link SemanticIndex.declarationInits}（VariableDeclarator 的绑定 → 声明符）。 */
@@ -1256,6 +1278,7 @@ function buildIndex(
   const memberNodes = new Map<SymbolId, ReadonlyMap<string, Node>>();
   const classNodeIds = new Map<number, SymbolId>();
   const classBodyNodes = new Map<SymbolId, readonly Node[]>();
+  const classConstructorNodes = new Map<number, Node>();
   const namespaceBodyNodes = new Map<number, readonly Node[]>();
   const spans: LexicalSpan[] = [];
   const calls: CallSiteInfo[] = [];
@@ -1838,7 +1861,13 @@ function buildIndex(
       classNodeIds.set(startOf(decl), ownerId);
       const body = isNode(decl.body) ? decl.body : undefined;
       if (body && Array.isArray(body.body)) {
-        classBodyNodes.set(ownerId, body.body.filter(isNode) as unknown as Node[]);
+        const bodyNodes = body.body.filter(isNode) as unknown as Node[];
+        classBodyNodes.set(ownerId, bodyNodes);
+        const ctor = bodyNodes.find((m) => {
+          const mem = m as Node & { kind?: string };
+          return mem.type === "ClassMethod" && mem.kind === "constructor";
+        });
+        if (ctor) classConstructorNodes.set(startOf(decl), ctor);
       }
     }
     const body = isNode(decl.body) ? decl.body : undefined;
@@ -3523,7 +3552,29 @@ function buildIndex(
       }
       if (stmt.type === "ExpressionStatement") {
         const expr = isNode(stmt.expression) ? stmt.expression : undefined;
-        if (!expr || expr.type !== "AssignmentExpression" || expr.operator !== "=") continue;
+        if (!expr || expr.type !== "AssignmentExpression") continue;
+        if (full) {
+          const fn = assignedValueOf(expr);
+          if (fn && (fn.type === "FunctionExpression" || fn.type === "ArrowFunctionExpression")) {
+            let targetsModuleExports = false;
+            let cur: AnyNode | undefined = expr;
+            while (cur?.type === "AssignmentExpression") {
+              if (isModuleExportsNode(isNode(cur.left) ? cur.left : undefined)) {
+                targetsModuleExports = true;
+                break;
+              }
+              cur = isNode(cur.right) ? cur.right : undefined;
+            }
+            if (targetsModuleExports) {
+              if (singleCjsFunctionExport === undefined) {
+                singleCjsFunctionExport = fn as unknown as Node;
+              } else {
+                singleCjsFunctionExport = null; // a second `module.exports = fn` → ambiguous
+              }
+            }
+          }
+        }
+        if (expr.operator !== "=") continue;
         const left = isNode(expr.left) ? expr.left : undefined;
         const right = isNode(expr.right) ? expr.right : undefined;
         if (!left || !right) continue;
@@ -3570,9 +3621,10 @@ function buildIndex(
       defaultInner: cjsSlotAliasDefaultInner,
       defaultLocal: cjsSlotAliasDefaultLocal,
     },
+    singleCjsFunctionExport: singleCjsFunctionExport ?? null,
     members, memberNodes,
     moduleClasses: new Map([...classByName].map(([name, def]) => [name, def.node as unknown as Node])),
-    classNodeIds, classBodyNodes, namespaceBodyNodes, namespaceMembers, spans, calls, memberAccesses,
+    classNodeIds, classBodyNodes, classConstructorNodes, namespaceBodyNodes, namespaceMembers, spans, calls, memberAccesses,
     ownerFacts,
   };
 }

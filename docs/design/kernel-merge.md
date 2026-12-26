@@ -187,15 +187,15 @@ parser ──▶ core
   名字序列与入口表。`packages/service/src/emit/callable-projection.ts`
   （body-read-types / contract-draft 共享）同样经 `collectTopLevelFunctions` /
   `entryInfosOf` 读索引，旧 `walk-top-callables.ts` 已删。
-- **绑定表 / 导出槽已收口到索引**：service `collectBindings`
-  （`analyzer-ast.ts`）投影 `SemanticIndex.topLevelBindingDecls`（经
+- **绑定表 / 导出槽 / 类构造器与单 CJS 函数导出已收口到索引**：
+  service `collectBindings`（`analyzer-ast.ts`）投影 `SemanticIndex.topLevelBindingDecls`（经
   `entry-face.ts` 的 `topLevelBindingDeclsOf`，不再遍历 `Program.body`）；core
   `algebra/contract/export-slot.ts` 的 `resolveExportSlotCall` 只查索引的
   `exportSpecifiers` / `exportSlotInfos` / `cjsObjectExportMembers` /
-  `cjsSlotAliases`，不再枚举 AST 导出形态。**残余非索引 AST 最小扫描**（受控
-  清单，不是第二份入口普查）只剩 `entry-face.ts` 的
-  `findSingleModuleExportsFunction`（单条顶层 `module.exports = fn` 判定）与
-  `classConstructorNodeOf`（类体构造器节点最小扫描，仅接收类节点）。新入口形态
+  `cjsSlotAliases`，不再枚举 AST 导出形态。类构造器与单顶层
+  `module.exports = <function>` 事实也在索引（`classConstructorNodes` /
+  `singleCjsFunctionExport`），`entry-face.ts` 的 `classConstructorNodeOf` /
+  `findSingleModuleExportsFunction` 只读索引，无残余非索引 AST 扫描；新入口形态
   只在索引一处登记。
 - 索引 `entries` / `entryInfos` 只收**模块顶层**的可调用形态：函数体内嵌套声明、
   getter / setter 访问器都不得成为公共入口（否则名字解析不到 ⇒ 假

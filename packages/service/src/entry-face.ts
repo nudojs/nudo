@@ -2,10 +2,11 @@
  * 入口面（entry face）：service 分析面对 core 语义索引（`buildSemanticIndex`）的
  * 唯一适配层。
  *
- * 入口 / 类 / CJS 对象导出成员 / 无名导出成员这些事实只在 core 语义索引登记一处
- * （`entryInfos` / `cjsObjectExportMembers` / `unnamedExportMembers`）；service 侧
- * 只做形状适配，不再各自遍历 AST。索引缓存（按 `File` 的 WeakMap）归 core 所有，
- * 这里直接经 `buildSemanticIndex` 复用，不另建 service 侧缓存。
+ * 入口 / 类 / 类构造器 / 单一 CJS 函数导出 / CJS 对象导出成员 / 无名导出成员
+ * 这些事实只在 core 语义索引登记一处（`entryInfos` / `classConstructorNodes` /
+ * `singleCjsFunctionExport` / `cjsObjectExportMembers` / `unnamedExportMembers`）；
+ * service 侧只做形状适配，不再各自遍历 AST。索引缓存（按 `File` 的 WeakMap）
+ * 归 core 所有，这里直接经 `buildSemanticIndex` 复用，不另建 service 侧缓存。
  */
 import type { Node } from "@babel/types";
 import {
@@ -14,13 +15,7 @@ import {
   type SemanticIndex,
   type UnnamedExportMember,
 } from "@nudojs/core/internal";
-import {
-  programBody,
-  getExpressionStatementExpression,
-  asAssignmentExpression,
-  isModuleExportsMember,
-  methodFunctionNode,
-} from "@nudojs/parser";
+import { methodFunctionNode } from "@nudojs/parser";
 
 /** 非 File 根（如直接传单个语句）没有语义索引 ⇒ undefined。 */
 function semanticIndexOf(ast: Node): SemanticIndex | undefined {
@@ -33,22 +28,6 @@ export function isFnExprValue(node: Node | null | undefined): node is Node {
 
 export function namedFnExprId(node: Node): string | null {
   return node.type === "FunctionExpression" && node.id ? node.id.name : null;
-}
-
-/** `module.exports` — the only assignment target carrying no stable name of its own. */
-export function isModuleExportsTarget(node: Node): boolean {
-  return node.type === "MemberExpression" && !node.computed && isModuleExportsMember(node);
-}
-
-/** Rightmost value of a chained assignment (`a = b = fn` → fn). */
-export function deepestAssignValue(expr: Node): Node | null {
-  let cur: Node | null | undefined = expr;
-  while (cur) {
-    const assign = asAssignmentExpression(cur);
-    if (!assign) break;
-    cur = assign.right;
-  }
-  return cur ?? null;
 }
 
 /**
@@ -145,19 +124,18 @@ export function classNodeOfName(ast: Node, clsName: string): Node | undefined {
  * 类的显式构造器方法节点（类体里 `kind === "constructor"` 的 `ClassMethod`）。
  * 无显式构造器 ⇒ undefined（默认构造器无参）。
  *
- * 构造器不是语义索引的入口项（入口表按可分析函数 / 类名登记，不含构造器
- * 键），且本签名只接收类节点（没有 `File` 可查索引），故保留这一处类体扫描；
- * 类节点本身已由 {@link classNodeOfName} 从索引入口表取得。
+ * 语义索引事实 `SemanticIndex.classConstructorNodes` 的只读投影：按类节点
+ * start 查表，不重扫类体；类节点本身已由 {@link classNodeOfName} 从索引入口表
+ * 取得。非 File 根 / 非类节点 ⇒ undefined。
  */
-export function classConstructorNodeOf(clsNode: Node | undefined): Node | undefined {
-  const body = clsNode?.type === "ClassDeclaration" || clsNode?.type === "ClassExpression"
-    ? (clsNode.body as { body?: unknown[] } | undefined)?.body
-    : undefined;
-  for (const m of body ?? []) {
-    const mem = m as Node & { kind?: string };
-    if (mem.type === "ClassMethod" && mem.kind === "constructor") return mem;
+export function classConstructorNodeOf(ast: Node, clsNode: Node | undefined): Node | undefined {
+  if (!clsNode || (clsNode.type !== "ClassDeclaration" && clsNode.type !== "ClassExpression")) {
+    return undefined;
   }
-  return undefined;
+  const index = semanticIndexOf(ast);
+  if (!index) return undefined;
+  const start = typeof clsNode.start === "number" ? clsNode.start : 0;
+  return index.classConstructorNodes.get(start);
 }
 
 /**
@@ -225,35 +203,11 @@ function fallbackNameOf(entry: EntryInfo): string | undefined {
  * {...}`), where a name/alias match is still required so sibling functions
  * don't get misattributed.
  *
- * 语义索引没有直接给「恰好一条顶层 `module.exports = <function>` 赋值」事实：
- * `entryInfos` 按名去重（重复赋值被折叠）且 `cjs-function` 与 `exports.x = fn`
- * 混在一起；`exportSlotInfos` 也按槽名去重（`default` 只有一条）且不区分右值
- * 形态。故保留这一处最小顶层语句扫描（只扫 Program.body 的赋值语句，不遍历
- * 整棵 AST），集中在本模块维护。 */
+ * 语义索引事实 `SemanticIndex.singleCjsFunctionExport` 的只读投影（在既有的
+ * 顶层导出槽扫描里登记：单条赋值链 / `FunctionExpression` / 箭头 / 多条歧义 /
+ * 非函数值同一口径）；非 File 根（无索引）⇒ null。 */
 export function findSingleModuleExportsFunction(ast: Node): Node | null {
-  if (ast.type !== "File") return null;
-  let found: Node | null = null;
-  for (const stmt of programBody(ast)) {
-    const expr = getExpressionStatementExpression(stmt);
-    if (expr?.type !== "AssignmentExpression") continue;
-    const fn = deepestAssignValue(expr);
-    if (!isFnExprValue(fn)) continue;
-    let targetsModuleExports = false;
-    let cur: Node | null | undefined = expr;
-    while (cur) {
-      const assign = asAssignmentExpression(cur);
-      if (!assign) break;
-      if (isModuleExportsTarget(assign.left as Node)) {
-        targetsModuleExports = true;
-        break;
-      }
-      cur = assign.right;
-    }
-    if (!targetsModuleExports) continue;
-    if (found) return null; // a second `module.exports = fn` → ambiguous
-    found = fn;
-  }
-  return found;
+  return semanticIndexOf(ast)?.singleCjsFunctionExport ?? null;
 }
 
 /**

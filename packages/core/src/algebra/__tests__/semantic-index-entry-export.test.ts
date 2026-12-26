@@ -164,8 +164,9 @@ export { shared };
       "declarations", "declarationInits", "declarationOrder", "scopes", "scopeBindings",
       "occurrences", "topLevelBindingDecls", "exportSpecifiers", "entries", "entryInfos",
       "unnamedExportMembers", "cjsObjectExportMembers", "exportedObjectMembers",
-      "cjsSlotAliases", "members", "memberNodes", "moduleClasses", "classNodeIds",
-      "classBodyNodes", "namespaceBodyNodes", "namespaceMembers", "spans", "calls",
+      "cjsSlotAliases", "singleCjsFunctionExport", "members", "memberNodes",
+      "moduleClasses", "classNodeIds", "classBodyNodes", "classConstructorNodes",
+      "namespaceBodyNodes", "namespaceMembers", "spans", "calls",
       "memberAccesses", "ownerFacts",
     ]);
     expect(full.entries).toEqual(light.entries);

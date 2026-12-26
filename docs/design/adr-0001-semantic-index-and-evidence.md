@@ -586,8 +586,8 @@ changeset / git）。现行未闭环项见 [`plans/2026-12-24-open-tasks-reappro
   （load / param-mismatch / conflict / syntax / cycle）恒阻断，
   `SURFACE_DEGRADED_CODES`（契约证据 + generic）全部上屏（fail-closed surface），
   阻断 = 契约证据 ∨（申报过契约 ∧ 一般降级归因到申报入口或无 `fn` 的模块级降级）。
-- **入口事实单源与残余非索引事实源**：`entryInfos` 携带节点 / 语句 / 13 种入口
-  形态 / 结构化 `exported`；service `collectTopLevelFunctions` 位于
+- **入口 / 绑定 / 导出 / 类构造器事实单源**：`entryInfos` 携带节点 / 语句 /
+  13 种入口形态 / 结构化 `exported`；service `collectTopLevelFunctions` 位于
   `packages/service/src/entry-face.ts`，是 `buildSemanticIndex(ast).entryInfos`
   的只读投影（不投影类名入口 / 无节点别名槽）；BUG-016/017/023/024 的 service
   入口名由 `packages/service/src/__tests__/entry-census-parity.test.ts` 常驻
@@ -597,9 +597,11 @@ changeset / git）。现行未闭环项见 [`plans/2026-12-24-open-tasks-reappro
   （经 `entry-face.ts` 的 `topLevelBindingDeclsOf`，不再遍历 `Program.body`）；
   core `algebra/contract/export-slot.ts` 的 `resolveExportSlotCall` 只查索引的
   `exportSpecifiers` / `exportSlotInfos` / `cjsObjectExportMembers` /
-  `cjsSlotAliases`，不再枚举 AST 导出形态。仍保留的残余非索引 AST 最小扫描只有
-  `entry-face.ts` 的 `findSingleModuleExportsFunction` /
-  `classConstructorNodeOf`；新入口形态只在索引登记。
+  `cjsSlotAliases`，不再枚举 AST 导出形态。类构造器与单顶层
+  `module.exports = <function>` 事实也迁入索引（`classConstructorNodes` /
+  `singleCjsFunctionExport`）：`entry-face.ts` 的 `classConstructorNodeOf` /
+  `findSingleModuleExportsFunction` 只读索引，不再做残余非索引 AST 扫描；新入口
+  形态只在索引登记。
 - **迁移期开关删除**：`semanticIndexShadowActive` / `setSemanticIndexEntryFace` /
   `idx0`·`idx1` 缓存段与 `entry-face-shadow.ts` 随 Phase 4 收口删除；入口面无
   fallback 档，service 不自建入口开关。
