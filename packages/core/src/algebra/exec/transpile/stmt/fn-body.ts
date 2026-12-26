@@ -69,6 +69,7 @@ import {
   mergeAliasGroups,
   newStmtEmitState,
   shadowedIntrinsicsOf,
+  nodeSourceKey,
 } from "../helpers.ts";
 import {
   emitStmtWritebackRebinds,
@@ -738,8 +739,71 @@ function transpileFnBodyStmtsInner(
     shadowNames,
   );
   const declaredOuterNext = unionNameSets(varOpts.declaredOuter, shadowNames);
+  let genCatchReplayTryKeys = opts.genCatchReplayTryKeys;
+  let genTailSafeYieldStarKeys = opts.genTailSafeYieldStarKeys;
+  if (varScope) {
+    if (opts.genCatchReplayRoot) {
+      const tryKeys = new Set<string>();
+      const starKeys = new Set<string>();
+      const safeReturnArg = (arg: unknown): boolean => {
+        if (arg == null) return true;
+        const a = arg as {
+          type?: string;
+          callee?: { type?: string; name?: string };
+          arguments?: unknown[];
+        };
+        if (typeof a.type !== "string") return false;
+        if (a.type === "Identifier" || a.type.endsWith("Literal")) return true;
+        // Cell lowering rewrites `return n` into `return $cellGet(__nudoCell_n)`.
+        if (
+          a.type === "CallExpression" &&
+          a.callee?.type === "Identifier" &&
+          a.callee.name === "$cellGet" &&
+          a.arguments?.length === 1 &&
+          (a.arguments[0] as { type?: string } | undefined)?.type === "Identifier"
+        ) {
+          return true;
+        }
+        return false;
+      };
+      const trailingSafe = (from: number): boolean => {
+        for (let j = from; j < stmts.length; j++) {
+          const s = stmts[j]! as { type?: string; argument?: unknown };
+          if (s.type === "EmptyStatement") continue;
+          if (s.type === "ReturnStatement" && safeReturnArg(s.argument)) continue;
+          return false;
+        }
+        return true;
+      };
+      for (let i = 0; i < stmts.length; i++) {
+        if (!trailingSafe(i + 1)) continue;
+        const s = stmts[i]! as { type?: string; handler?: unknown; expression?: unknown; argument?: unknown };
+        if (s.type === "TryStatement" && s.handler != null) {
+          tryKeys.add(nodeSourceKey(s));
+          continue;
+        }
+        const y =
+          s.type === "ExpressionStatement"
+            ? (s.expression as { type?: string; delegate?: boolean } | undefined)
+            : s.type === "ReturnStatement"
+              ? (s.argument as { type?: string; delegate?: boolean } | null | undefined)
+              : undefined;
+        if (y?.type === "YieldExpression" && y.delegate === true) {
+          starKeys.add(nodeSourceKey(y));
+        }
+      }
+      genCatchReplayTryKeys = tryKeys.size > 0 ? tryKeys : undefined;
+      genTailSafeYieldStarKeys = starKeys.size > 0 ? starKeys : undefined;
+    } else {
+      genCatchReplayTryKeys = undefined;
+      genTailSafeYieldStarKeys = undefined;
+    }
+  }
   const scopedOpts: TranspileOptions = {
     ...varOpts,
+    genCatchReplayRoot: undefined,
+    genCatchReplayTryKeys,
+    genTailSafeYieldStarKeys,
     constNames: computeConstScope(stmts, varOpts.constNames),
     // fork 臂内被调命名函数的自由写解析面（见 types.ts 的 scopeFns）：本层
     // 函数声明并入、形参/本层词法名遮蔽的名字从表里扣除。

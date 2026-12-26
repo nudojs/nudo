@@ -10,6 +10,18 @@ export function indent(n: number): string {
   return "  ".repeat(n);
 }
 
+/** Source-position key for AST nodes across shallow statement copies. */
+export function nodeSourceKey(node: unknown): string {
+  const n = node as {
+    type?: string;
+    start?: number | null;
+    end?: number | null;
+    loc?: { start?: { line?: number; column?: number } };
+  } | null | undefined;
+  if (!n || typeof n !== "object") return "";
+  return `${n.type ?? ""}:${n.start ?? ""}:${n.end ?? ""}:${n.loc?.start?.line ?? ""}:${n.loc?.start?.column ?? ""}`;
+}
+
 /** 字面量 ToString（模板插值 / 字符串拼接）；非字面量 → undefined */
 export function litToStringOf(node: unknown): string | undefined {
   if (!node || typeof node !== "object") return undefined;

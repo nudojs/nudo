@@ -23,6 +23,8 @@ export interface GenSuspendHooks {
    * over-approximation for catch bodies whose execution cannot be replayed).
    */
   widen?: (names: readonly string[]) => void;
+  /** Widen every captured outer free-write binding to `unknown`. */
+  widenAll?: () => void;
 }
 
 export interface GenSuspendFrame {

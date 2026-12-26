@@ -1250,11 +1250,19 @@ export function genSuspendTail(
         : `if (${widenNames}.includes(${JSON.stringify(n)})) ${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $unknown() : ${n};`,
     )
     .join(" ");
+  const widenAll = names
+    .map((n, i) =>
+      cellFlags[i]
+        ? `$cellSet(${n}, $unknown());`
+        : `${n} = $rebindable(${JSON.stringify(n)}, ${n}) ? $unknown() : ${n};`,
+    )
+    .join(" ");
   return (
     `, ${asyncMode ? "true" : "false"}, ` +
     `{ capture: () => { const ${memo} = new WeakMap(); return [${captures}]; }, ` +
     `restore: (${vals}) => { const ${restoreMemo} = new WeakMap(); ${restores} }, ` +
-    `widen: (${widenNames}) => { ${widens} } }`
+    `widen: (${widenNames}) => { ${widens} }, ` +
+    `widenAll: () => { ${widenAll} } }`
   );
 }
 

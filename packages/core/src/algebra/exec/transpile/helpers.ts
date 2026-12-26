@@ -41,6 +41,7 @@ export {
 
 export {
   indent,
+  nodeSourceKey,
   litToStringOf,
   foldStaticStringExpr,
   foldRequireSpecArg,

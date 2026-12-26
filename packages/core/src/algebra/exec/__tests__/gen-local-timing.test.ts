@@ -188,8 +188,8 @@ describe("fallback 未启动 abrupt 恢复事前快照", () => {
   });
 });
 
-describe("fallback .throw 进 catch：写入宽化与可重放 finalizer", () => {
-  it("catch 写外层绑定：保守宽化为 unknown（不再给 wrong-exact 0）", () => {
+describe("fallback .throw 进 catch：安全重放与可重放 finalizer", () => {
+  it("catch 体安全重放：写入精确落地 5（不再是 wrong-exact 0）", () => {
     const r = call(`export function f() {
       let n = 0;
       function* g() { try { yield 1; } catch { n = 5; } }
@@ -198,10 +198,10 @@ describe("fallback .throw 进 catch：写入宽化与可重放 finalizer", () =>
       try { it.throw(new Error("x")); } catch {}
       return n;
     }`);
-    expect(formatAbs(r.result)).toBe("unknown  #opaque");
+    expect(formatAbs(r.result)).toBe("5  #exact");
   });
 
-  it("async catch 写外层绑定同样宽化为 promise<unknown>", () => {
+  it("async catch 体重放：写入精确交付 promise<5>", () => {
     const r = call(`export async function f() {
       let n = 0;
       async function* g() { try { yield 1; } catch { n = 5; } }
@@ -210,7 +210,103 @@ describe("fallback .throw 进 catch：写入宽化与可重放 finalizer", () =>
       try { await it.throw(new Error("x")); } catch {}
       return n;
     }`);
-    expect(formatAbs(r.result)).toBe("promise<unknown>  #opaque");
+    expect(formatAbs(r.result)).toBe("promise<5>  #path");
+  });
+
+  it("catch 写 5 后 finalizer 读改写：精确 6（重放按 native 顺序）", () => {
+    const r = call(`export function f() {
+      let n = 0;
+      function* g() { try { yield 1; } catch { n = 5; } finally { n = n + 1; } }
+      const it = g();
+      it.next();
+      it.throw(new Error("x"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe("6  #exact");
+  });
+
+  it("catch 体重放把成员读软效果 surface 到 .throw 调用点", () => {
+    const kinds = effectKindsOf(
+      `export function f(o) {
+        function* g() { try { yield 1; } catch { o.x; } }
+        const it = g();
+        it.next();
+        it.throw(new Error("x"));
+        return 0;
+      }`,
+      "f",
+      [anyAbs],
+    );
+    expect(kinds).toContain("TypeError");
+  });
+
+  it("catch 体内显式 throw：重放后精确抛出并记录 may-throw", () => {
+    const r = call(`export function f() {
+      function* g() { try { yield 1; } catch (e) { throw new TypeError("c"); } }
+      const it = g();
+      it.next();
+      try { it.throw(new Error("x")); return "no"; } catch (e) { return "caught:" + e.name; }
+    }`);
+    expect(formatAbs(r.result)).toBe('"caught:TypeError"  #exact');
+    const kinds = effectKindsOf(`export function f() {
+      function* g() { try { yield 1; } catch (e) { throw new TypeError("c"); } }
+      const it = g();
+      it.next();
+      it.throw(new Error("x"));
+      return 0;
+    }`);
+    expect(kinds).toContain("TypeError");
+  });
+
+  it("catch 解构参数重放：message 绑定精确", () => {
+    const r = call(`export function f() {
+      let n = "";
+      function* g() { try { yield 1; } catch ({ message }) { n = message; } }
+      const it = g();
+      it.next();
+      it.throw(new Error("boom"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe('"boom"  #exact');
+  });
+
+  it("catch 体写对象成员：别名看到同一 mutation（身份保持）", () => {
+    const r = call(`export function f() {
+      let a = { v: 0 };
+      const b = a;
+      function* g() { try { yield 1; } catch { a.v = 5; } }
+      const it = g();
+      it.next();
+      it.throw(new Error("x"));
+      return b.v;
+    }`);
+    expect(formatAbs(r.result)).toBe("5  #exact");
+  });
+
+  it("catch 后仍有写语句（非终端尾位）：不可证明重放，保持 unknown", () => {
+    const r = call(`export function f() {
+      let n = 0;
+      function* g() { try { yield 1; } catch { n = 5; } n = n + 1; }
+      const it = g();
+      it.next();
+      it.throw(new Error("x"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe("unknown  #opaque");
+  });
+
+  it("内层 finalizer 先于外层 catch：顺序不可安全重放，保持 unknown", () => {
+    const r = call(`export function f() {
+      let n = 0;
+      function* g() {
+        try { try { yield 1; } finally { n = 2; } } catch { n = n + 10; }
+      }
+      const it = g();
+      it.next();
+      it.throw(new Error("x"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe("unknown  #opaque");
   });
 
   it("catch 写入被安全重放 finalizer 覆盖 ⇒ 精确 finalizer 写值", () => {
@@ -223,6 +319,21 @@ describe("fallback .throw 进 catch：写入宽化与可重放 finalizer", () =>
       return n;
     }`);
     expect(formatAbs(r.result)).toBe("7  #exact");
+  });
+
+  it("已完成生成器再次 .throw 不重跑 finalizer（只抛注入错误）", () => {
+    const r = call(`export function f() {
+      let n = 0;
+      function* g() {
+        try { yield 1; } catch { n = n + 1; } finally { n = n + 10; }
+      }
+      const it = g();
+      it.next();
+      it.throw(new Error("x"));
+      try { it.throw(new Error("y")); } catch {}
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe("11  #exact");
   });
 
   it("catch 含 yield + finally：不重放 finalizer，写入仍保守宽化未知", () => {
@@ -289,6 +400,69 @@ describe("fallback yield* 委托显式 throw / 效果段号对齐", () => {
     }`);
     expect(isNever(r.throws)).toBe(true);
     expect(r.result.shape.k).toBe("sum");
+  });
+
+  it("委托 .throw 进入可重放内层 catch：内层写入精确落地且外层 done true", () => {
+    const r = call(`export function f() {
+      let n = 0;
+      function* inner() { try { yield 1; } catch { n = 5; } }
+      function* outer() { yield* inner(); }
+      const it = outer();
+      it.next();
+      const r = it.throw(new Error("x"));
+      return n + ":" + r.done;
+    }`);
+    expect(formatAbs(r.result)).toBe('"5:true"  #exact');
+  });
+
+  it("委托 .throw 内层 catch 重抛：外层无 catch 时精确抛 TypeError", () => {
+    const r = call(`export function f() {
+      function* inner() { try { yield 1; } catch (e) { throw new TypeError("inner"); } }
+      function* outer() { yield* inner(); }
+      const it = outer();
+      it.next();
+      try { it.throw(new Error("x")); return "no"; } catch (e) { return "caught:" + e.name; }
+    }`);
+    expect(formatAbs(r.result)).toBe('"caught:TypeError"  #exact');
+  });
+
+  it("委托 .throw 内层 catch 重抛：外层 catch 重放精确捕获 e.name", () => {
+    const r = call(`export function f() {
+      let n = "";
+      function* inner() { try { yield 1; } catch (e) { throw new TypeError("inner"); } }
+      function* outer() { try { yield* inner(); } catch (e) { n = e.name; } }
+      const it = outer();
+      it.next();
+      it.throw(new Error("x"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe('"TypeError"  #exact');
+  });
+
+  it("委托 .throw 进入内层 catch（含 yield）：写入保守 unknown（不再 wrong-exact 0）", () => {
+    const r = call(`export function f() {
+      let n = 0;
+      function* inner() { try { yield 1; } catch { n = 5; yield 9; } }
+      function* outer() { yield* inner(); }
+      const it = outer();
+      it.next();
+      it.throw(new Error("x"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe("unknown  #opaque");
+  });
+
+  it("async 委托 .throw 进入内层 catch：写入与收口精确", () => {
+    const r = call(`export async function f() {
+      let n = 0;
+      async function* inner() { try { yield 1; } catch { n = 5; } }
+      async function* outer() { yield* inner(); }
+      const it = outer();
+      await it.next();
+      await it.throw(new Error("x"));
+      return n;
+    }`);
+    expect(formatAbs(r.result)).toBe("promise<5>  #path");
   });
 });
 

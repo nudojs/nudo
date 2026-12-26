@@ -15,6 +15,7 @@ import {
   copyConstScope,
   finalizerBits,
   unionForkShadowNames,
+  nodeSourceKey,
 } from "../helpers.ts";
 import {
   emitDestructure,
@@ -231,6 +232,19 @@ export function emitTryStatement(
     finVar !== undefined
       ? [...(opts.yieldFinalizers ?? []), finVar]
       : opts.yieldFinalizers;
+  // Replayable catch body for fallback generator `.throw()`: only direct
+  // terminal try/catch in a generator root, no outer active catch (a throw
+  // from the catch could be caught outer; conservative), and a replay-safe
+  // catch body (no yield/return/break/continue/await/var).
+  const catchReplayVar =
+    stmt.handler != null &&
+    ((opts.yieldTryCtx ?? 0) & YIELD_TRY_CATCH) === 0 &&
+    opts.genCatchReplayTryKeys?.has(nodeSourceKey(stmt)) === true &&
+    hasLocalYield(stmt.block) &&
+    finalizerReplaySafe(stmt.handler.body as Node)
+      ? internalTmpName(`__nudoCatch_${tmpNo}`, opts)
+      : undefined;
+  const catchReplayFinalCount = activeFinals?.length ?? 0;
   const innerYieldCtx =
     ((opts.yieldTryCtx ?? 0) & ~(YIELD_CATCH_RETURNS | YIELD_CATCH_YIELDS | YIELD_CATCH_RETHROWS | YIELD_CATCH_THROWS)) | finBits | catchFacts;
   const tryOpts: TranspileOptions = {
@@ -246,6 +260,16 @@ export function emitTryStatement(
     ...(activeFinals !== undefined ? { yieldFinalizers: activeFinals } : {}),
     ...(activeCatchWrites !== undefined && activeCatchWrites.length > 0
       ? { yieldCatchWrites: activeCatchWrites }
+      : {}),
+    ...(stmt.handler
+      ? hasLocalYield(stmt.block)
+        ? {
+            yieldCatchReplay: {
+              ...(catchReplayVar !== undefined ? { fn: catchReplayVar } : {}),
+              finalCount: catchReplayFinalCount,
+            },
+          }
+        : { yieldCatchReplay: undefined }
       : {}),
   };
   // Bug 148：try 体是**块作用域**——其内声明的 const 在本作用域内不可再赋
@@ -331,6 +355,27 @@ export function emitTryStatement(
         : transpileStatement(stmt.handler.body as unknown as Statement, d, o);
   if (stmt.handler) {
     const catchBody = transpileCatchBody(depth + 1, catchOpts);
+    if (catchReplayVar !== undefined) {
+      const errParam = internalTmpName(`__nudoCatchErr_${tmpNo}`, opts);
+      const thunkLines = [`${pad}const ${catchReplayVar} = (${errParam}) => {`];
+      if (patternParam) {
+        thunkLines.push(`${indent(depth + 1)}let ${catchTmp} = ${errParam};`);
+        emitDestructure(
+          patternParam,
+          catchTmp,
+          "let",
+          indent(depth + 1),
+          catchOpts,
+          thunkLines,
+          opts.destrTmpSeq ?? { n: 0 },
+        );
+      } else if (!optionalBinding) {
+        thunkLines.push(`${indent(depth + 1)}let ${catchParam} = ${errParam};`);
+      }
+      thunkLines.push(catchBody);
+      thunkLines.push(`${pad}};`);
+      lines.unshift(...thunkLines);
+    }
     // Bug 1058：派生临时名（soft 载体 / catch 值 / take-since 序列 /
     // rethrow 载体 / post 序列）同样避开用户标识符——它们由 markName
     // 派生，markName 已避让，但派生名自身仍可能与用户词形相撞。

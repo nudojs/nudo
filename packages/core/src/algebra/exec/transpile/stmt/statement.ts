@@ -752,6 +752,7 @@ function emitFunctionDeclarationInner(
     // Bug 52：函数体是新生成器边界——外层 try 不覆盖体内 yield
     yieldTryCtx: 0,
     yieldCatchWrites: undefined,
+    genCatchReplayRoot: stmt.generator === true,
   };
   const { sig, rest, prologue, defaulted } = emitParamBinding(
     stmt.params as Node[],

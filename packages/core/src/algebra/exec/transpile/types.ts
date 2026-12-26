@@ -317,6 +317,25 @@ export interface FlowCtx {
    * unknown（catch 体未重放，避免保留 native 不可能的精确定值）。
    */
   yieldCatchWrites?: readonly string[];
+  /**
+   * Nearest enclosing catch body replay descriptor for fallback generator
+   * `.throw()` (only emitted when the catch body is replay-safe). `fn` is a
+   * generated `(err) => { ... }` thunk; `finalCount` records how many active
+   * finalizers existed at catch entry so runtime can refuse replay when an
+   * inner try/finally must run before the catch.
+   */
+  yieldCatchReplay?: { fn?: string; finalCount: number };
+  /**
+   * Root marker for a generator function body (set at the four `$gen`
+   * emission sites). `transpileFnBodyStmts` consumes it once at the function
+   * body boundary to compute which direct top-level try / delegate `yield*`
+   * nodes sit in a provably safe tail position.
+   */
+  genCatchReplayRoot?: boolean;
+  /** Direct terminal try keys safe for catch replay (nodeSourceKey). */
+  genCatchReplayTryKeys?: ReadonlySet<string>;
+  /** Direct terminal delegate `yield*` keys (nodeSourceKey). */
+  genTailSafeYieldStarKeys?: ReadonlySet<string>;
   /** 分支/循环体内深度（赋值记录 conditional 标记；inLoop 也计入） */
   conditionalFlow?: number;
   /**

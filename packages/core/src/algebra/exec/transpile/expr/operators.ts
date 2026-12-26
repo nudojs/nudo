@@ -28,7 +28,7 @@ import type {
 } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
 import { nullishGuardsOf, typeGuardOf, typeGuardsOf, discriminantGuardsOf, discriminantComplementOf, relGuardOf, relGuardOfNegation, relGuardComplementFactsOf, nanGuardOf } from "../stmt/predicates.ts";
-import { isExpression, privateNameKeySrc, isConstAssignTarget, internalTmpName, internalTmpNameSet } from "../helpers.ts";
+import { isExpression, privateNameKeySrc, isConstAssignTarget, internalTmpName, internalTmpNameSet, nodeSourceKey } from "../helpers.ts";
 import { BIN_OPS } from "../ops.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
 import { memberPathOf, memberDeleteIfe, memberReadModifyWriteIfe } from "../member-path.ts";
@@ -407,15 +407,36 @@ export function transpileOperatorExpr(
       // 第二实参缺省用 0 占位（abrupt completion 时按内→外重放）。
       const finals = opts.yieldFinalizers;
       const catchWrites = opts.yieldCatchWrites;
+      const catchReplay = opts.yieldCatchReplay;
+      const tailSafe =
+        expr.delegate && opts.genTailSafeYieldStarKeys?.has(nodeSourceKey(expr)) === true;
       const hasFinals = finals !== undefined && finals.length > 0;
       const hasCatchWrites = catchWrites !== undefined && catchWrites.length > 0;
+      const hasCatchReplay = catchReplay !== undefined;
+      const needExtra =
+        yctx !== 0 || hasFinals || hasCatchWrites || hasCatchReplay || tailSafe;
       let extra = "";
-      if (yctx !== 0 || hasFinals || hasCatchWrites) extra = `, ${yctx}`;
-      if (hasFinals || hasCatchWrites) {
-        extra += `, ${hasFinals ? `[${finals.join(", ")}]` : "[]"}`;
-      }
-      if (hasCatchWrites) {
-        extra += `, [${catchWrites.map((n) => JSON.stringify(n)).join(", ")}]`;
+      if (needExtra) {
+        const parts: string[] = [String(yctx)];
+        if (hasFinals || hasCatchWrites || hasCatchReplay || tailSafe) {
+          parts.push(hasFinals ? `[${finals.join(", ")}]` : "[]");
+        }
+        if (hasCatchWrites || hasCatchReplay || tailSafe) {
+          parts.push(
+            hasCatchWrites
+              ? `[${catchWrites.map((n) => JSON.stringify(n)).join(", ")}]`
+              : "[]",
+          );
+        }
+        if (hasCatchReplay || tailSafe) {
+          parts.push(
+            hasCatchReplay
+              ? `[${catchReplay.fn ?? "undefined"}, ${catchReplay.finalCount}]`
+              : "undefined",
+          );
+        }
+        if (tailSafe) parts.push("true");
+        extra = `, ${parts.join(", ")}`;
       }
       if (expr.delegate) {
         return `$yieldStar(${transpileExpression(expr.argument as Expression, opts)}${extra})`;
