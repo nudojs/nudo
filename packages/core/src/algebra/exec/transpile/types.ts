@@ -130,6 +130,13 @@ export interface BaseEmitOpts {
    * slot）。直接调用 `transpileStatement` 的低层单元不传 ⇒ 不发 setter。
    */
   hostImportRefresh?: true;
+  /**
+   * @internal 模块顶层绑定携带写回 setter（`$recordBinding(name, value,
+   * (v) => { name = v })`）——run.ts 模块求值在注入模块图隔离恢复前重绑
+   * 被写节点对应的模块作用域绑定。直接调用 transpileModule 不传 ⇒ 产物
+   * 逐字不变。
+   */
+  hostModuleBindingSetters?: true;
   maxLoopIters?: number;
   /** 宽松全局：标识符调用 callee 未声明 → undefined（$callNamed 保守
    *  unknown），模块不因 ReferenceError 中断——调用点发现的 exec 采集用

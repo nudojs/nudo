@@ -27,6 +27,7 @@ import {
   evalTruncatedAbs,
   exitEvalCallBudgetSession,
   setEvalBindingSink,
+  type EvalBindingAccessor,
 } from "./calls.ts";
 import {
   isEvalRuntimeAbort,
@@ -121,6 +122,7 @@ import { $isForkExit } from "./runtime/control.ts";
 import {
   currentInjectedWriteTargets,
   isolateResultFromInjected,
+  isolateValuesFromInjected,
   runWithInjectedModuleIsolation,
 } from "./runtime/heap-transaction.ts";
 import { asAbsVal, callWithNewTargetReset } from "../state/runtime-state.ts";
@@ -895,6 +897,7 @@ function transpileModuleCached(
     // 会复用彼此的转译缓存，产出错模式代码。
     cellPrototypeEnabled(opts) ? "cell1" : "cell0",
     opts.target ?? "",
+    opts.hostModuleBindingSetters === true ? "mbs1" : "mbs0",
     opts.runtimeImport === null ? "\u0000null" : (opts.runtimeImport ?? ""),
     opts.mode ?? "",
     opts.filename ?? "",
@@ -952,7 +955,9 @@ export function runTranspiled(
     // 与实例桥同口径（内层 collector = null）；硬抛照常冒泡，装载失败仍由
     // 调用方 fail-closed。
     const evalModuleIsolated = (o: RunTranspiledOptions): Record<string, unknown> =>
-      runWithMayThrowSessionSync(() => runTranspiledInner(source, o));
+      runWithInjectedModuleIsolation(() =>
+        runWithMayThrowSessionSync(() => runTranspiledInner(source, o)),
+      );
     try {
       try {
         const out = evalModuleIsolated(effective);
@@ -986,6 +991,89 @@ export function runTranspiled(
       restoreBudget();
     }
   });
+}
+
+/**
+ * Module top-level evaluation runs under injected-module isolation: writes to
+ * shared dependency Abs graphs are snapshotted/restored in place. Before that
+ * restore, isolate the module's own bindings and exported data values on the
+ * written targets so exported functions/values observe the module's post-write
+ * state instead of the restored baseline. Untouched graphs stay shared.
+ */
+function isolateModuleInjectedState(
+  result: Record<string, unknown>,
+  bindings: Map<string, unknown>,
+  bindingWriters: ReadonlyMap<string, (v: unknown) => void>,
+  bindingAccessors: readonly EvalBindingAccessor[],
+  importSlotState: ImportSlotState,
+): void {
+  const written = currentInjectedWriteTargets();
+  if (written === undefined || written.size === 0) return;
+  const roots: Abs[] = [];
+  const apply: Array<(v: Abs) => void> = [];
+  const push = (value: unknown, write: (v: Abs) => void): void => {
+    if (!isAbsLike(value)) return;
+    roots.push(value);
+    apply.push(write);
+  };
+  const slotTable = importSlotState.table;
+  if (slotTable !== undefined) {
+    for (const slot of slotTable.slots) {
+      push(slot.last, (v) => {
+        try {
+          // Keep slot.last at the dependency baseline value: live-import refresh
+          // compares re-read source values against it, so an unchanged source
+          // does not overwrite the module's isolated post-write binding.
+          slot.write(v);
+        } catch {
+          /* binding write-back may hit TDZ/scope boundary; keep isolated view unused */
+        }
+      });
+    }
+  }
+  for (const [name, write] of bindingWriters) {
+    const value = bindings.get(name);
+    push(value, (v) => {
+      bindings.set(name, v);
+      try {
+        write(v);
+      } catch {
+        /* binding write-back may hit scope boundary */
+      }
+    });
+  }
+  for (const accessor of bindingAccessors) {
+    let value: unknown;
+    try {
+      value = accessor.read();
+    } catch {
+      continue;
+    }
+    push(value, (v) => {
+      try {
+        accessor.write(v);
+      } catch {
+        /* binding write-back may hit scope boundary */
+      }
+    });
+  }
+  for (const key of Object.keys(result)) {
+    const desc = Object.getOwnPropertyDescriptor(result, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) continue;
+    const value = desc.value;
+    push(value, (v) => {
+      try {
+        Object.defineProperty(result, key, { ...desc, value: v });
+      } catch {
+        /* frozen / non-configurable export table: keep original slot */
+      }
+    });
+  }
+  if (roots.length === 0) return;
+  const mapped = isolateValuesFromInjected(roots, written, { markClonedInjected: true });
+  for (let i = 0; i < mapped.length; i++) {
+    if (mapped[i] !== roots[i]) apply[i]!(mapped[i]!);
+  }
 }
 
 function runTranspiledInner(
@@ -1035,6 +1123,7 @@ function runTranspiledInner(
   const transpileOptions: TranspileOptions = {
     target: "host",
     runtimeImport: null,
+    hostModuleBindingSetters: true,
     ...(opts.filename ? { filename: opts.filename } : {}),
     mockNames,
     mode: opts.mode,
@@ -1267,6 +1356,8 @@ function runTranspiledInner(
     return ret;
   };
   const bindings = new Map<string, unknown>();
+  const bindingWriters = new Map<string, (v: unknown) => void>();
+  const bindingAccessors: EvalBindingAccessor[] = [];
   // Bug 276：模块**装载期**标志——模块体求值中为 true，模块装载完成后为
   // false（导出函数被调用时为 false）。缺失 require 的抛/不抛按此分（见
   // requireFromModules 注释）：装载期缺失 = 装载失败（引擎保持降级），
@@ -1518,7 +1609,7 @@ function runTranspiledInner(
   // Bug 82：源 strictness 同时送进 Abs 层写门（此前只喂宿主 `"use strict"`
   // 前缀 ⇒ 写门恒按 strict，sloppy 源不可变写被误判确定 TypeError）。
   setWriteStrict(sourceStrict);
-  setEvalBindingSink(bindings);
+  setEvalBindingSink(bindings, bindingWriters, bindingAccessors);
   // BUG-026：开新求值 epoch——同名类碰撞只在
   // 本 run 内判定（跨 run 重注册是常态，
   // last-wins 覆盖语义见 class-registry.ts）
@@ -1544,6 +1635,13 @@ function runTranspiledInner(
     } finally {
       exitModuleInit();
     }
+    isolateModuleInjectedState(
+      result,
+      bindings,
+      bindingWriters,
+      bindingAccessors,
+      importSlotState,
+    );
     // 私有顶层函数进**绑定表**（LSP completion / collectAbsBindingsFromGraph）：
     // 它们既不在导出面（Object.keys）也不走 $recordBinding（只记录 const/let）。
     // 只补**非枚举**名——导出面同名 re-export / CJS 合并等枚举名不重复登记

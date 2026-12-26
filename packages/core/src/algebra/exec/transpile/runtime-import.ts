@@ -308,6 +308,8 @@ export const MODULE_FACE_ONLY_OPS: readonly string[] = [
   "$collectionForEach",
   "$staticInvoke",
   "$yieldStarElems",
+  // run.ts 模块求值隔离：顶层块绑定访问器（内部宿主 flag 专属，不进 ESM import 行）
+  "$recordBindingAccessor",
   // Phase 4 cell 降级（按需追加到 ESM 头；无 cell 化的源默认产物不变）
   ...CELL_PROTO_RUNTIME_OPS,
 ];

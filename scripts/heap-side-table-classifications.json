@@ -51,6 +51,8 @@
     "packages/core/src/algebra/directive-scan.ts:objectOwnerCache": "cache",
     "packages/core/src/algebra/exec/body-fn.ts:compiledByImpl": "cache",
     "packages/core/src/algebra/exec/body-fn.ts:selfAbsByBody": "identity",
+    "packages/core/src/algebra/exec/calls.ts:bindingAccessorsBySink": "host-session",
+    "packages/core/src/algebra/exec/calls.ts:bindingWritersBySink": "host-session",
     "packages/core/src/algebra/exec/calls.ts:lazySizeSeen": "cache",
     "packages/core/src/algebra/exec/calls.ts:lazyBatchesByStore": "transaction-internal",
     "packages/core/src/algebra/exec/calls.ts:deniedHostFnNames": "host-session",

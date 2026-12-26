@@ -29,7 +29,10 @@ import {
   type HeapWriteTarget,
 } from "../../state/heap-barrier.ts";
 import { $copy, copyAbsGraphTracked, registerLiveSnapshotCopy } from "./containers/obj.ts";
-import { isInjectedModuleValue } from "../../diagnostics/module-init.ts";
+import {
+  isInjectedModuleValue,
+  markInjectedModuleValueShallow,
+} from "../../diagnostics/module-init.ts";
 import {
   applyFreshHeapSide,
   applyMergedHeapSide,
@@ -943,22 +946,24 @@ export function currentInjectedWriteTargets(): ReadonlyMap<Abs, unknown> | undef
 }
 
 /**
- * Export-boundary result isolation for injected module state. When a result
- * graph reaches module-injected Abs nodes (which are restored in place at the
- * end of the call), only those nodes and their ancestor paths need private
- * copies; untouched local subtrees stay shared instead of deep-copying the
- * entire result graph. Aliases, cycles, side tables, readonly metadata and
- * declared-brand identity pairs are preserved via the same shallow-view
- * machinery used by heap transactions. Returns `root` unchanged when no
- * injected value is reachable.
+ * Path-copy every root whose graph reaches a written injected-module target
+ * (or any injected node when `targets` is omitted). Only written targets and
+ * their ancestor paths are cloned; untouched local subtrees stay shared. A
+ * shared clone memo preserves aliases/cycles across all roots, and side tables,
+ * readonly metadata and declared-brand identity pairs follow the same
+ * shallow-view machinery used by heap transactions.
+ *
+ * When `markClonedInjected` is on, clones of injected source nodes are
+ * shallow-marked as injected so later call-boundary isolation still snapshots
+ * and restores writes to this module's isolated post-top-level view.
  */
-export function isolateResultFromInjected(
-  root: Abs,
+export function isolateValuesFromInjected(
+  roots: readonly Abs[],
   targets?: ReadonlyMap<Abs, unknown>,
-): Abs {
-  if (!isAbsLike(root) || isLeafShape(root.shape.k)) return root;
-  if (targets !== undefined && targets.size === 0) return root;
-  if (!graphReachesInjected(root, targets)) return root;
+  opts?: { markClonedInjected?: boolean },
+): Abs[] {
+  if (roots.length === 0) return [];
+  if (targets !== undefined && targets.size === 0) return roots.slice();
   const isTarget = (a: Abs): boolean =>
     targets !== undefined ? targets.has(a) : isInjectedModuleValue(a);
   const hits = new Map<Abs, boolean>();
@@ -986,21 +991,51 @@ export function isolateResultFromInjected(
     if (reach) {
       const view = makeSnapshotView(a);
       applyFreshHeapSide(view, captureHeapSide(a));
+      if (opts?.markClonedInjected === true && isInjectedModuleValue(a)) {
+        markInjectedModuleValueShallow(view);
+      }
       clones.set(a, view);
     }
     return reach;
   };
-  if (!visit(root)) return root;
+  let any = false;
+  for (const root of roots) {
+    if (!isAbsLike(root) || isLeafShape(root.shape.k)) continue;
+    if (visit(root)) any = true;
+  }
+  if (!any) return roots.slice();
   for (const view of clones.values()) {
     mapViewChildrenOf(view, (child) => {
       if (!isAbsLike(child)) return child;
       return clones.get(child as Abs) ?? child;
     });
   }
-  const out = clones.get(root);
-  if (!out) return root;
-  if (root.shape.k === "tuple" || root.shape.k === "arr") registerLiveSnapshotCopy(out, root);
-  return out;
+  return roots.map((root) => {
+    if (!isAbsLike(root)) return root;
+    const out = clones.get(root);
+    if (out === undefined || out === root) return root;
+    if (root.shape.k === "tuple" || root.shape.k === "arr") registerLiveSnapshotCopy(out, root);
+    return out;
+  });
+}
+
+/**
+ * Export-boundary result isolation for injected module state. When a result
+ * graph reaches module-injected Abs nodes (which are restored in place at the
+ * end of the call), only those nodes and their ancestor paths need private
+ * copies; untouched local subtrees stay shared instead of deep-copying the
+ * entire result graph. Aliases, cycles, side tables, readonly metadata and
+ * declared-brand identity pairs are preserved via the same shallow-view
+ * machinery used by heap transactions. Returns `root` unchanged when no
+ * injected value is reachable.
+ */
+export function isolateResultFromInjected(
+  root: Abs,
+  targets?: ReadonlyMap<Abs, unknown>,
+): Abs {
+  if (!isAbsLike(root) || isLeafShape(root.shape.k)) return root;
+  if (targets !== undefined && targets.size === 0) return root;
+  return isolateValuesFromInjected([root], targets)[0]!;
 }
 
 export function $forkBaseline(a: Abs, memo?: WeakMap<object, Abs>): Abs {

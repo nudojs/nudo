@@ -49,6 +49,21 @@ function markInjectedChild(child: unknown, stack: object[]): void {
   stack.push(obj);
 }
 
+/**
+ * Shallow variant: mark only the value itself without walking its shape graph.
+ * Used when cloning an injected node so the clone keeps injected identity for
+ * later call-boundary write isolation without over-marking module-local values
+ * reachable from the clone.
+ */
+export function markInjectedModuleValueShallow(value: unknown): void {
+  if (
+    (typeof value === "object" && value !== null) ||
+    typeof value === "function"
+  ) {
+    injectedModuleValues.add(value as object);
+  }
+}
+
 export function markInjectedModuleValue(value: unknown): void {
   if (
     !(

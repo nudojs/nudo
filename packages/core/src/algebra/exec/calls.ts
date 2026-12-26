@@ -677,6 +677,23 @@ export function $assignRecord(
 const bindingSinkSlot = createScopedSlot<Map<string, unknown> | null>(() => null);
 registerCollectorScopeParticipant((body) => bindingSinkSlot.runScoped(body));
 
+/** 顶层绑定写回 setter（run.ts 模块求值用：顶层求值写注入模块图后隔离并
+ * 重绑模块作用域绑定）；键为当前 sink 表身份，随 sink 释放。 */
+const bindingWritersBySink = new WeakMap<
+  Map<string, unknown>,
+  Map<string, (v: unknown) => void>
+>();
+
+/** 模块作用域（含顶层块）绑定访问器：read 取当前值、write 写回模块绑定。 */
+export type EvalBindingAccessor = {
+  read: () => unknown;
+  write: (v: unknown) => void;
+};
+const bindingAccessorsBySink = new WeakMap<
+  Map<string, unknown>,
+  EvalBindingAccessor[]
+>();
+
 /** 位置级 Abs 记录（hover 重放插桩 `$nodoPos` 消费）：
  * (1-based 行, 0-based 列) → 该位置表达式求值态 Abs */
 export type EvalPosRecord = {
@@ -728,14 +745,56 @@ export function $nodoPos(v: Abs, line: number, column: number): Abs {
   return v;
 }
 
-export function setEvalBindingSink(sink: Map<string, unknown> | null): void {
+export function setEvalBindingSink(
+  sink: Map<string, unknown> | null,
+  writers?: Map<string, (v: unknown) => void> | null,
+  accessors?: EvalBindingAccessor[] | null,
+): void {
   bindingSinkSlot.set(sink);
+  if (sink !== null) {
+    if (writers !== undefined) {
+      if (writers === null) bindingWritersBySink.delete(sink);
+      else bindingWritersBySink.set(sink, writers);
+    }
+    if (accessors !== undefined) {
+      if (accessors === null) bindingAccessorsBySink.delete(sink);
+      else bindingAccessorsBySink.set(sink, accessors);
+    }
+  }
 }
 
-/** 顶层绑定记录（transpile 插桩调用） */
-export function $recordBinding(name: string, value: unknown): void {
+/** 模块顶层块/循环作用域绑定访问器登记（无活跃 sink 时 no-op）。 */
+export function $recordBindingAccessor(
+  read: () => unknown,
+  write: (v: unknown) => void,
+): void {
   const bindingSink = bindingSinkSlot.get();
-  if (bindingSink) bindingSink.set(name, value);
+  if (!bindingSink) return;
+  let accessors = bindingAccessorsBySink.get(bindingSink);
+  if (accessors === undefined) {
+    accessors = [];
+    bindingAccessorsBySink.set(bindingSink, accessors);
+  }
+  accessors.push({ read, write });
+}
+
+/** 顶层绑定记录（transpile 插桩调用；可选写回 setter 供模块求值隔离重绑） */
+export function $recordBinding(
+  name: string,
+  value: unknown,
+  write?: (v: unknown) => void,
+): void {
+  const bindingSink = bindingSinkSlot.get();
+  if (!bindingSink) return;
+  bindingSink.set(name, value);
+  if (typeof write === "function") {
+    let writers = bindingWritersBySink.get(bindingSink);
+    if (writers === undefined) {
+      writers = new Map();
+      bindingWritersBySink.set(bindingSink, writers);
+    }
+    writers.set(name, write);
+  }
 }
 
 /** evalGlobalFn 覆盖的宿主全局函数名（身份校验后再派发） */

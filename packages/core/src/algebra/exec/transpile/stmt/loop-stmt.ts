@@ -907,6 +907,21 @@ function emitForInStatementInner(
       { n: 0 },
     );
   }
+  // Module-top loop header binding captured by a later-exported closure: the
+  // callback parameter (let/const) or hoisted var is per-iteration; register a
+  // read/write accessor so injected-module isolation can rebind it before the
+  // shared baseline is restored.
+  if (
+    opts.hostModuleBindingSetters === true &&
+    opts.inFunction !== true &&
+    stmt.left.type === "VariableDeclaration" &&
+    headPat?.type === "Identifier"
+  ) {
+    const v = internalTmpName("__v", opts);
+    bodyLines.push(
+      `${indent(depth + 2)}$recordBindingAccessor(() => ${headPat.name}, (${v}) => { ${headPat.name} = ${v}; });`,
+    );
+  }
   // 循环体是**块作用域**（体 thunk 内）——体顶层词法声明在体内遮蔽外层
   // 绑定 ⇒ 别名组按体顶层声明过滤（体内 fork 不得把外层别名伙伴拉进绑定
   // 集）。pack/unpack 发射在**外层**作用域 ⇒ 用未过滤的组。

@@ -1068,10 +1068,16 @@ function emitExpressionStatement(
     __nudoCellRecordSource?: string;
     __nudoCellRecordCell?: string;
   });
+  const cellRecAccessor =
+    cellRec.__nudoCellRecordCell !== undefined
+      ? recordBindingAccessorCall(opts, depth, cellRec.__nudoCellRecordCell, true)
+      : undefined;
   const cellRecordLine =
     depth === 0 && cellRec.__nudoCellRecordSource !== undefined && cellRec.__nudoCellRecordCell !== undefined
-      ? `${pad}$recordBinding(${JSON.stringify(cellRec.__nudoCellRecordSource)}, $cellGet(${cellRec.__nudoCellRecordCell}));`
-      : undefined;
+      ? `${pad}${recordBindingCall(opts, cellRec.__nudoCellRecordSource, `$cellGet(${cellRec.__nudoCellRecordCell})`, cellRec.__nudoCellRecordCell, true)};`
+      : cellRecAccessor !== undefined
+        ? `${pad}${cellRecAccessor}`
+        : undefined;
   if (exprRebinds.length > 0 || assertionLine !== undefined || cellRecordLine !== undefined) {
     return [
       `${pad}${emitTranspileExpression(expr, opts)};`,
@@ -1097,6 +1103,52 @@ function skipInitStubOf(
   const t = (init as { type?: string } | undefined)?.type;
   if (t !== "ArrowFunctionExpression" && t !== "FunctionExpression") return undefined;
   return `function (...__nudoSkippedArgs) { return ${declaredValueSource(opts.skips.get(name))}; }`;
+}
+
+/**
+ * Module-top binding record line. With `hostModuleBindingSetters` (run.ts
+ * module load only), carries a write-back closure for the emitted `let`/cell
+ * binding so injected-module isolation can rebind module scope to an isolated
+ * post-write view before restoring the shared baseline.
+ */
+function recordBindingCall(
+  opts: TranspileOptions,
+  name: string,
+  read: string,
+  target: string,
+  cell: boolean,
+): string {
+  if (opts.hostModuleBindingSetters !== true) {
+    return `$recordBinding(${JSON.stringify(name)}, ${read})`;
+  }
+  const v = internalTmpName("__v", opts);
+  const assign = cell ? `$cellSet(${target}, ${v})` : `${target} = ${v}`;
+  return `$recordBinding(${JSON.stringify(name)}, ${read}, (${v}) => { ${assign}; })`;
+}
+
+/**
+ * Module-top block/loop binding accessor (nested lexical scope captured by a
+ * later-exported closure): read current value and write back an isolated view
+ * before injected-module snapshot restore. Depth 0 bindings use the
+ * `$recordBinding` writer instead; function bodies are never module-scope.
+ */
+function recordBindingAccessorCall(
+  opts: TranspileOptions,
+  depth: number,
+  target: string,
+  cell: boolean,
+): string | undefined {
+  if (
+    depth === 0 ||
+    opts.inFunction === true ||
+    opts.hostModuleBindingSetters !== true
+  ) {
+    return undefined;
+  }
+  const v = internalTmpName("__v", opts);
+  const read = cell ? `$cellGet(${target})` : target;
+  const write = cell ? `$cellSet(${target}, ${v})` : `${target} = ${v}`;
+  return `$recordBindingAccessor(() => ${read}, (${v}) => { ${write}; });`;
 }
 
 function emitVariableDeclaration(
@@ -1165,7 +1217,12 @@ function emitVariableDeclaration(
         // 提升绑定上的赋值：裸 `var x;` 无写跳过（绑定已由顶部 let 提供）
         if (!d.init) {
           if (depth === 0) {
-            lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+            lines.push(
+              `${pad}${recordBindingCall(opts, d.id.name, d.id.name, d.id.name, false)};`,
+            );
+          } else {
+            const accessor = recordBindingAccessorCall(opts, depth, d.id.name, false);
+            if (accessor !== undefined) lines.push(`${pad}${accessor}`);
           }
           continue;
         }
@@ -1188,7 +1245,12 @@ function emitVariableDeclaration(
         );
         lines.push(`${pad}${d.id.name} = ${init};`);
         if (depth === 0) {
-          lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+          lines.push(
+            `${pad}${recordBindingCall(opts, d.id.name, d.id.name, d.id.name, false)};`,
+          );
+        } else {
+          const accessor = recordBindingAccessorCall(opts, depth, d.id.name, false);
+          if (accessor !== undefined) lines.push(`${pad}${accessor}`);
         }
         // 原 init 仍求值（Bug 164）⇒ 语句位写回（mutator / 正则状态 /
         // 可选链 delete）照发
@@ -1224,15 +1286,20 @@ function emitVariableDeclaration(
         ).__nudoCellHeaderSource;
         if (headerSource !== undefined) {
           lines.push(
-            `${pad}$recordBinding(${JSON.stringify(headerSource)}, $cellGet(${d.id.name}));`,
+            `${pad}${recordBindingCall(opts, headerSource, `$cellGet(${d.id.name})`, d.id.name, true)};`,
           );
         } else if (cellDeclMeta.__nudoCellSourceName !== undefined) {
           lines.push(
-            `${pad}$recordBinding(${JSON.stringify(cellDeclMeta.__nudoCellSourceName)}, $cellGet(${d.id.name}));`,
+            `${pad}${recordBindingCall(opts, cellDeclMeta.__nudoCellSourceName, `$cellGet(${d.id.name})`, d.id.name, true)};`,
           );
         } else if (cellDeclMeta.__nudoCellInternal !== true) {
-          lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+          lines.push(
+            `${pad}${recordBindingCall(opts, d.id.name, d.id.name, d.id.name, false)};`,
+          );
         }
+      } else if (cellDeclMeta.__nudoCellInternal !== true) {
+        const accessor = recordBindingAccessorCall(opts, depth, d.id.name, false);
+        if (accessor !== undefined) lines.push(`${pad}${accessor}`);
       }
       // P1：表达式位置 mutator（`const x = a.pop()`）同样重绑容器
       // （Bug 164：原 init 仍求值 ⇒ 写回照发）
@@ -1286,15 +1353,34 @@ function emitVariableDeclaration(
     // 登记时机 = 解构绑定**之后**（值已就位）；范围 = 顶层（depth 0）——
     // 块内 / 形参 / catch / for 头的解构子名不是顶层绑定（与 Identifier
     // 分支的 depth 0 口径一致）。
-    if (depth === 0 && cellDeclMeta.__nudoCellInternal !== true) {
+    if (cellDeclMeta.__nudoCellInternal !== true) {
       const boundNames = new Set<string>();
       collectPatternNames(d.id, boundNames);
       const cellBindings = cellBindNamesOf(d.id as Node);
-      for (const n of boundNames) {
-        const cell = cellBindings.get(n);
-        lines.push(
-          `${pad}$recordBinding(${JSON.stringify(n)}, ${cell !== undefined ? `$cellGet(${cell})` : n});`,
-        );
+      if (depth === 0) {
+        for (const n of boundNames) {
+          const cell = cellBindings.get(n);
+          lines.push(
+            `${pad}${recordBindingCall(
+              opts,
+              n,
+              cell !== undefined ? `$cellGet(${cell})` : n,
+              cell !== undefined ? cell : n,
+              cell !== undefined,
+            )};`,
+          );
+        }
+      } else {
+        for (const n of boundNames) {
+          const cell = cellBindings.get(n);
+          const accessor = recordBindingAccessorCall(
+            opts,
+            depth,
+            cell !== undefined ? cell : n,
+            cell !== undefined,
+          );
+          if (accessor !== undefined) lines.push(`${pad}${accessor}`);
+        }
       }
     }
   }
