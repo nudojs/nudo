@@ -111,6 +111,19 @@ describe("L2 gate 面（any mapFn 记 may TypeError）", () => {
   });
 });
 
+describe("TA instance BYTES_PER_ELEMENT value read", () => {
+  it.each([
+    ["Uint8Array", 1],
+    ["Int16Array", 2],
+    ["Uint32Array", 4],
+    ["Float64Array", 8],
+    ["BigInt64Array", 8],
+  ])("%s instance BYTES_PER_ELEMENT is exact %d and typeof number", (name, bpe) => {
+    expect(val(`export function f() { return new ${name}(1).BYTES_PER_ELEMENT; }`)).toEqual({ ok: true, value: bpe });
+    expect(val(`export function f() { return typeof new ${name}(1).BYTES_PER_ELEMENT; }`)).toEqual({ ok: true, value: "number" });
+  });
+});
+
 // ---------------------------------------------------------------------------
 // %TypedArray%.prototype.set(source, offset)
 // ---------------------------------------------------------------------------

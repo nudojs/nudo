@@ -130,8 +130,9 @@ export function abstractMatchArrayAbs(pattern: string): Abs | undefined {
 /**
  * BUG-341：非 global 匹配数组，**捕获组个数不可判**（抽象源文本）的形态。
  * `"0"` 仍是整匹配（string），`length` 已知是 number、`index`/`input`
- * 同源；未知下标（捕获组）读值域不可判 ⇒ `open: true`（不是假精确的
- * undefined，也不是把 `"0"` 一并染成 unknown）。
+ * 同源；未知下标（捕获组）的元素域由 RegExpExecArray 规范本身决定：任意
+ * 捕获位要么是匹配到的 string、要么未参与捕获为 undefined ⇒ 开放索引值域
+ * 声明 `string | undefined`（不是 unknown，也不是假精确的 undefined）。
  */
 export function abstractMatchArrayUnknownGroupsAbs(): Abs {
   const slots: Record<string, { value: Abs }> = {
@@ -141,7 +142,12 @@ export function abstractMatchArrayUnknownGroupsAbs(): Abs {
     input: { value: str() },
     groups: { value: unknown },
   };
-  const mAbs = abs({ k: "obj", slots, open: true }, undefined, undefined, "path");
+  const mAbs = abs(
+    { k: "obj", slots, open: true, index: { key: num(), value: joinAbs(str(), undefAbs()) } },
+    undefined,
+    undefined,
+    "path",
+  );
   setPropFlags(mAbs, "length", { enumerable: false });
   markMatchArrayView(mAbs);
   return mAbs;

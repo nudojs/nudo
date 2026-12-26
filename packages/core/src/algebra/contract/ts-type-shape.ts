@@ -829,17 +829,48 @@ function hostBrandInstanceOf(name: string): Abs | undefined {
 }
 
 /**
+ * 标准全局函数的声明文本（与 TS `lib.es5.d.ts` / `lib.dom.d.ts` 同形）。
+ *
+ * 这些名字的 `typeof <名>` 是函数（可调用、有参数/返回域），此前一律折
+ * any——调用面失去约束且 `typeof parseInt` 等注解声明与宿主 TS 类型互相
+ * 矛盾。只收录运行时**纯函数**且签名稳定的 ES 全局；其余宿主函数值（DOM /
+ * Node 宿主）仍走 any 兜底（不猜未加载的 ambient 签名）。
+ */
+const LIB_GLOBAL_FN_VALUE_TEXTS: ReadonlyMap<string, string> = new Map([
+  ["parseInt", "(string: string, radix?: number) => number"],
+  ["parseFloat", "(string: string) => number"],
+  ["isNaN", "(number: number) => boolean"],
+  ["isFinite", "(number: number) => boolean"],
+  ["decodeURI", "(encodedURI: string) => string"],
+  ["decodeURIComponent", "(encodedURIComponent: string) => string"],
+  ["encodeURI", "(uri: string) => string"],
+  ["encodeURIComponent", "(uriComponent: string | number | boolean) => string"],
+  ["escape", "(string: string) => string"],
+  ["unescape", "(string: string) => string"],
+  ["atob", "(data: string) => string"],
+  ["btoa", "(data: string) => string"],
+]);
+
+/**
  * 宿主全局值引用 `typeof <名>` 的域（本模块没有同名值声明时才轮到它）。
  *
  * TS lib 的对象值（`console` / `document` / `navigator` / `Math` … 与固有的
- * `globalThis`，见 {@link LIB_GLOBAL_OBJECT_VALUES}）⇒ 开放对象；其余宿主值
- * （函数 / 构造器 / 纯量，以及 lib 里没有声明的运行时宿主全局，如 `process`）
+ * `globalThis`，见 {@link LIB_GLOBAL_OBJECT_VALUES}）⇒ 开放对象；标准全局
+ * 函数（`parseInt` / `parseFloat` / `isNaN` … 见 {@link
+ * LIB_GLOBAL_FN_VALUE_TEXTS}）⇒ 按同一节点映射链得到函数域；其余宿主值
+ * （构造器 / 纯量，以及 lib 里没有声明的运行时宿主全局，如 `process`）
  * ⇒ any——引擎没有它们的 ambient 类型，但注解**不是**不可解析：不再落
  * 「注解不可解析」。函数 / 构造器不能映射成对象：对象被调是确定 TypeError，
  * 比无约束的 any 更糟。
  */
 function libValueTypeAbs(name: string): Abs | undefined {
   if (LIB_GLOBAL_OBJECT_VALUES.has(name)) return absOf({ k: "obj", slots: {}, open: true });
+  const fnText = LIB_GLOBAL_FN_VALUE_TEXTS.get(name);
+  if (fnText !== undefined) {
+    const parsed = tsTypeNodeOfText(fnText);
+    const mapped = parsed.node ? mapTsTypeNode(parsed.node, parsed.source, true) : undefined;
+    if (mapped !== undefined) return mapped;
+  }
   return LIB_GLOBAL_VALUES.has(name) || HOST_GLOBAL_SNAPSHOT.includes(name)
     ? absOf({ k: "any" })
     : undefined;

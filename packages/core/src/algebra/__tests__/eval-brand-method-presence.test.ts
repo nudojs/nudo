@@ -156,7 +156,7 @@ describe("访问器 presence（BUILTIN_BRAND_ACCESSORS 补 $in）", () => {
     expect(val("function f() { return typeof new ArrayBuffer(8).detached; }")).toBe("string");
     expect(val("function f() { return typeof new DataView(new ArrayBuffer(8)).buffer; }")).toBe("string");
     expect(val("function f() { return typeof new Uint8Array(4).buffer; }")).toBe('"object"');
-    expect(val("function f() { return typeof new Uint8Array(4).BYTES_PER_ELEMENT; }")).toBe("string");
+    expect(val("function f() { return typeof new Uint8Array(4).BYTES_PER_ELEMENT; }")).toBe('"number"');
     expect(val("function f() { return typeof /a/.unicodeSets; }")).toBe("string");
   });
   it("访问器值读：own 槽精确面不回退（Bug 15/28 控制）", () => {

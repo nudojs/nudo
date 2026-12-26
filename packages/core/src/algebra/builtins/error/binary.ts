@@ -552,6 +552,10 @@ export function typedArrayAccessorAbs(ta: Abs, key: string): Abs | undefined {
       ? (inner.shape as { slots: Record<string, { value: Abs }> }).slots
       : undefined;
   const lenV = slots?.length ? toIndexLiteralValue(slots.length.value) : undefined;
+  // A10：继承自 %TypedArray%.prototype 的常量数据属性（宿主实测
+  // `new Uint8Array().BYTES_PER_ELEMENT === 1`）此前落 BUILTIN_BRAND_ACCESSORS
+  // 的诚实 unknown 兜底；家族名决定唯一精确值。
+  if (key === "BYTES_PER_ELEMENT") return numLit(bpe);
   if (key === "byteLength") {
     return lenV !== undefined ? numLit(lenV * bpe) : numPrim("path");
   }

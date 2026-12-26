@@ -12,7 +12,7 @@
  */
 import type { Abs, Shape } from "../abs.ts";
 import { abs, litValue, numLit, strLit, boolLit, unknown, markArrayView, isArrayView } from "../abs.ts";
-import { objOf, setSlot } from "../objects.ts";
+import { joinAbs, objOf, setSlot } from "../objects.ts";
 import { undefAbs } from "../hof.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../diagnostics/may-throw.ts";
@@ -22,6 +22,7 @@ import { setPropFlags } from "./invariants.ts";
 import { isSymbolAbs } from "../key/symbol-id.ts";
 import { absFunction } from "../abs-fn.ts";
 import { registerTplElements } from "../state/match-iter.ts";
+import { getRuntimeBridge } from "../state/runtime-bridge.ts";
 
 export function evalRegExpCtor(args: Abs[]): Abs {
   // 字面量实参真构造验证（非法 pattern/flags 硬抛）；抽象/RegExp 实例保守
@@ -404,7 +405,21 @@ export function evalRegExpMethod(name: string, recv: Abs, args: Abs[]): Abs | un
         return undefined;
       }
     }
-    return name === "test" ? boolPrim() : unknown;
+    if (name === "test") return boolPrim();
+    // A10：抽象 pattern / 抽象 subject 的 exec 结果此前折 unknown（整个结果
+    // 失去数组形态，`m[0]`/`m[i]` 全 unknown）。原生 RegExpExecArray 的契约与
+    // pattern 文本无关：命中给匹配数组（"0" 恒 string、捕获组 string |
+    // undefined），未命中给 null。pattern 已知时复用 per-index 捕获槽配方，
+    // pattern 未知时用未知捕获组形态（开放索引值域 = string | undefined）。
+    if (recv.shape.k === "brand" && recv.shape.name === "RegExp") {
+      const nullArm = abs({ k: "unknown" }, { op: "lit", value: null }, undefined, "exact");
+      const bridge = getRuntimeBridge();
+      const matchAbs =
+        (typeof pat === "string" ? bridge.abstractMatchArrayAbs(pat) : undefined) ??
+        bridge.abstractMatchArrayUnknownGroupsAbs();
+      return joinAbs(nullArm, matchAbs);
+    }
+    return unknown;
   }
   return undefined;
 }
