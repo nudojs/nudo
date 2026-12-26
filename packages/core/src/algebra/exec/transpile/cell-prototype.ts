@@ -20,15 +20,22 @@
  *   别名为局部 `const` cell（闭包捕获当轮 cell 身份），update 前按 store 复制
  *   新 cell（无 update 也复制），初始化顺序 / TDZ / 解构默认值沿用发射器；
  * - 函数内 `for (var ...)`（经典简单/多声明符/解构 init 与 `for-of/in` 简单/
- *   全 cell 解构头）：var 是函数级共享 cell（无逐轮 clone），初始化/迭代值在
+ *   解构头）：var 是函数级共享 cell（无逐轮 clone），初始化/迭代值在
  *   声明点/解构绑定位或循环体入口写入；解构与简单声明符混合时保持原求值
  *   顺序；模块顶层 `for (var ...)` 保持 legacy 提升口径（fail-closed）；
+ * - 混合 cell/non-cell `for-of/in` 赋值模式与 `var` 解构头：逐目标判定。
+ *   选中的目标走 cell（`$cellSet` / 共享函数级 cell），其余目标保留普通
+ *   赋值或函数级 `var` 绑定（头部移入循环体首部时补 `var` 声明，避免留下
+ *   自由变量）；整个模式的解构顺序/default/rest/计算键与成员目标写回不变，
+ *   原循环体包进内层块，避免体顶层词法声明遮蔽循环头求值或非 cell 目标；
+ *   非 cell 目标/成员根经 `__nudoCellForLeftRoots` 保留在 pack/unpack 写回集；
  * - 简单与解构 `catch (e)` 参数在 catch 入口/绑定位建当次 catch 的 cell；
  * - 模块级解构/简单 `let`/`var` 的顶层 `$recordBinding` 按源名读 `$cellGet`；
  * - 文件内任意直接 `eval` / `with` ⇒ 整文件不降级；导出的模块级绑定保持
- *   原样；混合选中/未选中目标的 `for-of/in` 赋值/解构模式保持 all-or-nothing
- *   非 cell 路径（显式 fail-closed）、`delete`、class/function 绑定等未覆盖
- *   绑定继续走既有 fork-callee fail-closed。
+ *   原样；模式里未知 LVal 形态（不能安全移入循环体）仍整组保守不 cell 化；
+ *   自引用头（`for (let i = i; …)` / 解构默认回指）、class/function 绑定、
+ *   模块顶层 `for (var ...)`、`delete` 等未覆盖绑定继续走既有
+ *   fork-callee / legacy fail-closed。
  *
  * 覆盖按**绑定粒度**判定：同一 owner 里某个绑定不可安全改写，只跳过该绑定，
  * 其余满足条件的绑定仍可 cell 化；未改写绑定继续走既有 fork-callee fail-closed。
@@ -1142,8 +1149,11 @@ function forLeftStatementOf(
 }
 
 /**
- * 枚举解构赋值模式里**所有绑定目标标识符**；成员目标 / 其它 LVal 形态判不安全
- * （不进入重写：它们不是 cell 绑定，移入循环体后 pack/unpack 名集会漏）。
+ * 枚举 `for (PAT of/in …)` 赋值/声明模式里的**绑定目标标识符**。
+ * 成员表达式目标（`o.x` / `o[k]`）不是 cell 绑定，但允许作为非 cell 目标
+ * 与可选中的 cell 目标混合（整模式仍会重写为循环体首部赋值，成员写回由
+ * emitDestructure 处理）。其它未知 LVal 形态保持 `safe: false`，整模式保守
+ * 不重写。
  */
 function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
   const nodes: Node[] = [];
@@ -1155,6 +1165,10 @@ function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
     }
     if (node.type === "Identifier") {
       nodes.push(node);
+      return;
+    }
+    if (node.type === "MemberExpression") {
+      // 成员目标是普通写回目标（非 cell 绑定）；根绑定由发射器按原口径处理。
       return;
     }
     if (node.type === "AssignmentPattern") {
@@ -1209,9 +1223,11 @@ function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
 }
 
 /**
- * `for (PAT of/in …)` 赋值模式只有在**模式内每个绑定目标都是选中的 cell 绑定**
- * 且无成员/未知目标时才可重写（整组 all-or-nothing）。混合非 cell 目标的模式
- * 保持旧的非 cell 路径（保守 fail-closed），避免把未插桩的写入移进循环体。
+ * `for (PAT of/in …)` 赋值模式：**逐目标**判定 cell 化资格。模式内每个
+ * 选中的 cell 目标可独立 cell 化；未选中的目标（未捕获/只读/非单元格绑定、
+ * 成员表达式、全局等）保留为普通赋值目标，由循环体首部注入的同一解构赋值
+ * 保持原有求值顺序/default/rest/计算键语义。只有当模式含未知 LVal 形态
+ * （不能安全移入循环体）时，整组选中候选保守放弃。
  */
 function filterForLeftPatternCandidates(
   candidates: CandidateMeta[],
@@ -1237,47 +1253,28 @@ function filterForLeftPatternCandidates(
     if (groups.has(left)) continue;
     const { nodes, safe } = forLeftTargetNodes(left);
     const candidateIds = new Set<SymbolId>();
-    let groupSafe = safe && nodes.length > 0;
     for (const target of nodes) {
       const sym = nodeSymbol.get(target);
-      if (sym === undefined || !active.has(sym)) {
-        groupSafe = false;
-        continue;
-      }
-      candidateIds.add(sym);
+      if (sym !== undefined && active.has(sym)) candidateIds.add(sym);
     }
-    groups.set(left, { candidateIds, safe: groupSafe });
+    groups.set(left, { candidateIds, safe: safe && nodes.length > 0 });
   }
   if (groups.size === 0) return candidates;
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const group of groups.values()) {
-      if (group.safe) {
-        for (const id of group.candidateIds) {
-          if (!active.has(id)) {
-            group.safe = false;
-            break;
-          }
-        }
-      }
-      if (!group.safe) {
-        for (const id of group.candidateIds) {
-          if (active.has(id)) {
-            active.delete(id);
-            changed = true;
-          }
-        }
-      }
-    }
+  const drop = new Set<SymbolId>();
+  for (const group of groups.values()) {
+    if (group.safe) continue;
+    for (const id of group.candidateIds) drop.add(id);
   }
-  return candidates.filter((c) => active.has(c.id));
+  if (drop.size === 0) return candidates;
+  return candidates.filter((c) => !drop.has(c.id));
 }
 
 /**
  * `for (var PAT of/in …)` 解构头：与 `for (PAT of …)` 赋值模式同口径，
- * **模式内每个绑定目标都必须是选中的 var cell**（整组 all-or-nothing）。
- * 混合非 cell / 未捕获绑定保守整体不重写，避免移走声明后留下自由变量。
+ * **逐目标**判定：选中的 var 目标走共享 cell（`$cellSet`），未选中的目标
+ * 保留函数级 var 绑定（在循环体重写里补 `var` 声明并在同一解构赋值中写回）。
+ * 只有模式形态不安全（未知 LVal）时整组保守放弃，避免移走声明后留下自由
+ * 变量或丢写。
  */
 function filterForVarHeaderPatternCandidates(
   candidates: CandidateMeta[],
@@ -1313,20 +1310,98 @@ function filterForVarHeaderPatternCandidates(
       if (list.length !== 1) for (const c of list) drop.add(c.id);
       continue;
     }
-    const ids: Node[] = [];
-    collectPatternIdentifierNodes(decl.id as Node, ids);
-    const allSelected =
-      ids.length > 0 &&
-      ids.every((node) => {
-        const sym = nodeSymbol.get(node);
-        return sym !== undefined && active.has(sym);
-      });
-    if (!allSelected) {
+    const { nodes, safe } = forLeftTargetNodes(decl.id);
+    const patternIds = new Set<SymbolId>();
+    for (const node of nodes) {
+      const sym = nodeSymbol.get(node);
+      if (sym !== undefined) patternIds.add(sym);
+    }
+    // 混合 cell/non-cell 目标允许逐目标处理；只有模式形态不安全或候选身份
+    // 对不上模式绑定时保守放弃该候选项。
+    if (safe && nodes.length > 0) {
+      for (const c of list) {
+        if (!patternIds.has(c.id) || !active.has(c.id)) drop.add(c.id);
+      }
+    } else {
       for (const c of list) drop.add(c.id);
     }
   }
   if (drop.size === 0) return candidates;
   return candidates.filter((c) => !drop.has(c.id));
+}
+
+function cellBindMarkerOnNode(node: Node | null | undefined): boolean {
+  return (
+    isAstNode(node) &&
+    (node as unknown as { __nudoCellBind?: unknown }).__nudoCellBind !== undefined
+  );
+}
+
+/**
+ * 收集已转换 `for-of/in` 左值模式在循环体赋值里仍会写到的**非 cell** 绑定根：
+ * - 普通标识符目标（无 `__nudoCellBind` 标记）→ 自身名（var 声明模式同时记入
+ *   `bindingNames`，供补函数级 `var` 声明）；
+ * - 成员表达式目标 → 根仍是普通标识符时记根名（根若已 cell 化为 `$cellGet(...)`
+ *   调用则不记，cell 身份由堆事务承载）。
+ * 这些名字过 `__nudoCellForLeftRoots` 交给循环发射器加入 pack/unpack 写回集，
+ * 替代原先 `collectHeadPatternRoots` 对未重写模式头的收集。
+ */
+function collectForLeftRewriteRoots(
+  pattern: Node,
+  roots: Set<string>,
+  bindingNames?: Set<string>,
+): void {
+  const walk = (node: Node | null | undefined): void => {
+    if (!isAstNode(node)) return;
+    if (node.type === "Identifier") {
+      if (cellBindMarkerOnNode(node)) return;
+      const name = (node as Identifier).name;
+      roots.add(name);
+      bindingNames?.add(name);
+      return;
+    }
+    if (node.type === "MemberExpression") {
+      let cur: unknown = node;
+      while (isAstNode(cur) && cur.type === "MemberExpression") {
+        const nextNode: unknown = (cur as unknown as { object?: unknown }).object;
+        cur = nextNode;
+      }
+      if (isAstNode(cur) && cur.type === "Identifier") {
+        roots.add((cur as Identifier).name);
+      }
+      return;
+    }
+    if (node.type === "AssignmentPattern") {
+      walk((node as unknown as { left?: Node }).left);
+      return;
+    }
+    if (node.type === "RestElement") {
+      walk((node as unknown as { argument?: Node }).argument);
+      return;
+    }
+    if (node.type === "ObjectPattern") {
+      const props = (node as unknown as { properties?: unknown[] }).properties;
+      if (!Array.isArray(props)) return;
+      for (const raw of props) {
+        if (!isAstNode(raw)) continue;
+        if (raw.type === "RestElement") {
+          walk((raw as unknown as { argument?: Node }).argument);
+        } else if (raw.type === "ObjectProperty") {
+          walk((raw as unknown as { value?: Node }).value);
+        }
+      }
+      return;
+    }
+    if (node.type === "ArrayPattern") {
+      const els = (node as unknown as { elements?: unknown[] }).elements;
+      if (!Array.isArray(els)) return;
+      for (const raw of els) {
+        if (raw === null || raw === undefined || !isAstNode(raw)) continue;
+        walk(raw);
+      }
+    }
+  };
+  walk(pattern);
 }
 
 function collectCellCandidates(
@@ -2163,6 +2238,8 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
         // target assignment at the start of the body. Existing bindings write
         // through the shared cell; var header declarations are hoisted cells
         // (shared across iterations, unlike per-iteration `let` headers).
+        // Mixed cell/non-cell patterns lower per target: cell targets become
+        // `$cellSet`, remaining targets stay ordinary assignments/var binds.
         const loop = node as unknown as { left?: Node; body?: Node };
         const left = loop.left;
         const body = loop.body;
@@ -2179,6 +2256,8 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           target = left;
         }
         if (target !== undefined && isAstNode(body)) {
+          const patternRewrite =
+            target.type === "ObjectPattern" || target.type === "ArrayPattern";
           const tempName = allocLoopTempName();
           const assignNode = {
             type: "AssignmentExpression",
@@ -2188,10 +2267,10 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           } as unknown as Node;
           copyNodeMeta(assignNode, left);
           const transformedAssign = transformNode(assignNode);
-          const assignStmt = makeExpressionStatement(
-            Array.isArray(transformedAssign) ? transformedAssign[0] : transformedAssign,
-            left,
-          );
+          const assignExpr = Array.isArray(transformedAssign)
+            ? transformedAssign[0]!
+            : transformedAssign;
+          const assignStmt = makeExpressionStatement(assignExpr, left);
           const newLeft = {
             type: "VariableDeclaration",
             kind: "let",
@@ -2205,7 +2284,74 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           } as unknown as Node;
           copyNodeMeta(newLeft, left);
           loop.left = newLeft;
-          if (body.type === "BlockStatement") {
+          if (patternRewrite) {
+            // Pattern head rewrite: original body must stay in its own block so
+            // its lexical declarations cannot shadow non-cell assignment targets
+            // or default/computed expressions evaluated at the loop head.
+            const roots = new Set<string>();
+            const nonCellVarNames =
+              forVarHeader !== undefined &&
+              isAstNode(left) &&
+              left.type === "VariableDeclaration" &&
+              left.kind === "var" &&
+              forVarHeader.patternDecl
+                ? new Set<string>()
+                : undefined;
+            const transformedLeft = (assignExpr as { left?: unknown }).left;
+            if (isAstNode(transformedLeft)) {
+              collectForLeftRewriteRoots(transformedLeft, roots, nonCellVarNames);
+            }
+            if (roots.size > 0) {
+              (
+                node as unknown as { __nudoCellForLeftRoots?: string[] }
+              ).__nudoCellForLeftRoots = [...roots];
+            }
+            const wrapperStmts: Node[] = [];
+            if (nonCellVarNames !== undefined && nonCellVarNames.size > 0) {
+              // `for (var {a, b} of …)` mixed: a is a cell, b keeps its
+              // function-scoped var binding. Emit a bare `var b;` declaration
+              // (hoisted by the function emitter) so the body assignment never
+              // leaves a free variable.
+              for (const name of nonCellVarNames) {
+                const declNode = {
+                  type: "VariableDeclaration",
+                  kind: "var",
+                  declarations: [
+                    {
+                      type: "VariableDeclarator",
+                      id: makeIdentifier(name),
+                      init: null,
+                    },
+                  ],
+                } as unknown as Node;
+                copyNodeMeta(declNode, left);
+                wrapperStmts.push(declNode);
+              }
+            }
+            wrapperStmts.push(assignStmt);
+            let innerBody: Node;
+            if (body.type === "BlockStatement") {
+              innerBody = body;
+            } else {
+              const blockNode = {
+                type: "BlockStatement",
+                body: [body],
+                directives: [],
+              } as unknown as Node;
+              copyNodeMeta(blockNode, body);
+              dirtyCloneNodes.add(blockNode);
+              innerBody = blockNode;
+            }
+            wrapperStmts.push(innerBody);
+            const wrapper = {
+              type: "BlockStatement",
+              body: wrapperStmts,
+              directives: [],
+            } as unknown as Node;
+            copyNodeMeta(wrapper, body);
+            dirtyCloneNodes.add(wrapper);
+            loop.body = wrapper;
+          } else if (body.type === "BlockStatement") {
             const block = body as unknown as { body?: unknown[] };
             if (Array.isArray(block.body)) {
               block.body.unshift(assignStmt);

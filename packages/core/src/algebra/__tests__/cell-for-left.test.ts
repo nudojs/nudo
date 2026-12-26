@@ -227,22 +227,27 @@ describe("cell prototype: destructuring for-of assignment to existing bindings",
     expect(code).toContain("__nudoCell_b");
   });
 
-  it("mixed selected/non-selected pattern targets stay all-or-nothing fail-closed", () => {
-    const src = `export function f(pairs) {
+  it("mixed selected/non-selected pattern targets cellize only the eligible target", () => {
+    const src = `export function f() {
       let a = 0, b = 0;
       const seen = [];
+      const getA = () => a;
       function touch() { a += 0; }
-      for ([a, b] of pairs) {
+      touch();
+      for ([a, b] of [[1, 2], [3, 4]]) {
         if (a < 0) touch();
-        seen.push(a + b);
+        seen.push(a * 10 + b);
       }
-      return seen.length;
+      return seen[0] * 10000 + seen[1] * 100 + getA() * 10 + b;
     }`;
-    // b is not a selected cell binding, so the pattern group is rejected as a
-    // whole; a must not be partially cellized with the head assignment lost.
+    expectNativeExact(src, "f", [], []);
+    // a is a captured mutable cell target; b is only read after the loop and
+    // stays an ordinary outer binding in the injected pattern assignment.
     const code = transpileSource(src, { filename: "/t/cell-mixed-pat.js", cellPrototype: true });
-    expect(code).not.toContain("__nudoCell_a");
-    expect(code).not.toContain("__nudoCellLoopVal");
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).not.toContain("__nudoCell_b");
+    expect(code).toContain("b = _n0");
   });
 });
 
@@ -321,23 +326,28 @@ describe("cell prototype: target and unsupported header boundaries", () => {
     expect(patCode).toContain("__nudoCell_b");
     expect(patCode).toContain("__nudoCellLoopVal");
 
-    // Mixed selected/non-selected var destructuring stays all-or-nothing fail-closed.
+    // Mixed selected/non-selected var destructuring cellizes eligible targets
+    // and keeps the remaining targets as function-scoped var bindings.
     const mixedSrc = `export function f(c) {
       let out = 0;
+      const gets = [];
       function set() { a = 5; }
-      for (var { a, b } of [{ a: 1, b: 2 }]) {
+      for (var { a, b } of [{ a: 1, b: 2 }, { a: 3, b: 4 }]) {
         if (c) set();
+        gets.push(() => a * 10 + b);
         out += a + b;
       }
-      return out;
+      return out * 1000 + gets[0]() * 100 + gets[1]() * 10 + b;
     }`;
     expectNativeExact(mixedSrc, "f", [true], [boolAbs(true)]);
+    expectNativeExact(mixedSrc, "f", [false], [boolAbs(false)]);
     const mixedCode = transpileSource(mixedSrc, { filename: "/t/cell-forvar-mixed.js", cellPrototype: true });
-    expect(mixedCode).not.toContain("__nudoCell_a");
-    expect(mixedCode).not.toContain("__nudoCellLoopVal");
+    expect(mixedCode).toContain("__nudoCell_a");
+    expect(mixedCode).toContain("__nudoCellLoopVal");
+    expect(mixedCode).not.toContain("__nudoCell_b");
   });
 
-  it("member-expression for-of/in left targets stay non-cell and preserve concrete semantics", () => {
+  it("member-expression for-of/in left targets stay non-cell; mixed patterns cellize only identifier targets", () => {
     const memberRootSrc = `export function f(c) {
       let o = { x: 0 };
       function set() { o = { x: 5 }; }
@@ -366,8 +376,9 @@ describe("cell prototype: target and unsupported header boundaries", () => {
     }`;
     expectNativeExact(memberPatternSrc, "f", [], []);
     const patCode = transpileSource(memberPatternSrc, { filename: "/t/cell-forof-member-pat.js", cellPrototype: true });
-    expect(patCode).not.toContain("__nudoCell_a");
-    expect(patCode).not.toContain("__nudoCellLoopVal");
+    expect(patCode).not.toContain("__nudoCell_o");
+    expect(patCode).toContain("__nudoCell_a");
+    expect(patCode).toContain("__nudoCellLoopVal");
   });
 
   it("class/function bindings stay unsupported", () => {
@@ -533,5 +544,292 @@ describe("cell prototype: classic for header multi-declarator and destructuring 
     expect(code).toContain("__nudoCell_a");
     expect(code).not.toContain("__nudoCell_u");
     expect(code).not.toContain("__nudoCell_k");
+  });
+});
+
+describe("cell prototype: mixed cell/non-cell for-of/in patterns", () => {
+  it("assignment pattern cellizes the captured target only and preserves defaults/rest/order", () => {
+    const src = `export function f() {
+      let a = 0, b = 0, r = [];
+      const seen = [];
+      const getA = () => a;
+      function touch() { a += 0; }
+      touch();
+      for ([a, b = 7, ...r] of [[1, 2, 3], [4]]) {
+        if (a === 1) a = 9;
+        seen.push(a * 100 + b * 10 + r.length);
+      }
+      return seen[0] * 10000 + seen[1] * 100 + getA() * 10 + b + r.length;
+    }`;
+    expectNativeExact(src, "f", [], []);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forof-defaults.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).not.toContain("__nudoCell_b");
+    expect(code).not.toContain("__nudoCell_r");
+  });
+
+  it("object pattern computed keys/defaults evaluate in the outer scope, not the body shadow", () => {
+    const src = `export function f() {
+      let a = 0, b = 0, k = "x", d = 7;
+      const getA = () => a;
+      function touch() { a += 0; }
+      touch();
+      for ({ [k]: a = d, y: b = d } of [{}, { x: 2, y: 3 }]) {
+        let k = "z", d = 100;
+        void k;
+        void d;
+      }
+      return getA() * 100 + b;
+    }`;
+    expectNativeExact(src, "f", [], []);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forof-computed.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).not.toContain("__nudoCell_b");
+    expect(code).not.toContain("__nudoCell_k");
+    expect(code).not.toContain("__nudoCell_d");
+  });
+
+  it("non-cell pattern target is not captured by a body lexical declaration", () => {
+    const src = `export function f(c) {
+      let a = 0, b = 0;
+      const getA = () => a;
+      function touch() { a += 0; }
+      if (c) touch();
+      for ([a, b] of [[1, 2], [3, 4]]) {
+        let b = 99;
+        b = b + 1;
+      }
+      return getA() * 100 + b;
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forof-shadow.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).not.toContain("__nudoCell_b");
+  });
+
+  it("member target stays non-cell while a cell root/cell sibling still lower", () => {
+    const src = `export function f(c) {
+      let o = { x: 0 };
+      let a = 0;
+      function setO() { o = { x: 5 }; }
+      function setA() { a = 5; }
+      for ([o.x, a] of [[1, 2], [3, 4]]) {
+        if (c) { setO(); setA(); }
+      }
+      return o.x * 100 + a;
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forof-member-root.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_o");
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+  });
+
+  it("for-in mixed assignment pattern keeps non-cell shared binding across iterations", () => {
+    const src = `export function f() {
+      let a = 0, b = 0;
+      function touch() { a += 0; }
+      touch();
+      for ([a, b] in { xy: 1, ab: 2 }) {
+        b = b + "!";
+      }
+      return a + ":" + b;
+    }`;
+    expectNativeExact(src, "f", [], []);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forin.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).not.toContain("__nudoCell_b");
+  });
+
+  it("object pattern member target stays non-cell alongside a cell target", () => {
+    const src = `export function f() {
+      let a = 0;
+      const o = { x: 0 };
+      const get = () => a;
+      function touch() { a += 0; }
+      touch();
+      for ({ x: o.x, y: a } of [{ x: 1, y: 2 }, { x: 3, y: 4 }]) {}
+      return get() * 100 + o.x;
+    }`;
+    expectNativeExact(src, "f", [], []);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forof-member-obj.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).not.toContain("__nudoCell_o");
+  });
+
+  it("mixed assignment and var patterns lower the same in analyze and exec modes", () => {
+    const sources = [
+      `export function f(c) {
+        let a = 0, b = 0;
+        const gets = [];
+        function set() { a = 5; }
+        for ([a, b] of [[1, 2], [3, 4]]) {
+          if (c) set();
+          gets.push(() => a * 10 + b);
+        }
+        return gets[0]() * 1000 + gets[1]() * 100 + b;
+      }`,
+      `export function f(c) {
+        let out = 0;
+        const gets = [];
+        function set() { a = 5; }
+        for (var { a, b } of [{ a: 1, b: 2 }, { a: 3, b: 4 }]) {
+          if (c) set();
+          gets.push(() => a * 10 + b);
+          out = out * 100 + a + b;
+        }
+        return out * 1000 + gets[0]() * 100 + gets[1]() * 10 + b;
+      }`,
+    ];
+    for (const src of sources) {
+      const nativeTrue = nativeCall(src, "f", [true]);
+      const nativeFalse = nativeCall(src, "f", [false]);
+      for (const mode of ["analyze", "exec"] as const) {
+        const attempt = tryRunTranspiledDetailed(src, { mode, cellPrototype: true });
+        expect(attempt.fallback).toBeUndefined();
+        const run = attempt.run!;
+        expect(litValue(callTranspiledExportFull(run, "f", [boolAbs(true)]).result)).toEqual({
+          ok: true,
+          value: nativeTrue,
+        });
+        expect(litValue(callTranspiledExportFull(run, "f", [boolAbs(false)]).result)).toEqual({
+          ok: true,
+          value: nativeFalse,
+        });
+      }
+    }
+  });
+});
+
+describe("cell prototype: mixed cell/non-cell for-of/in var destructuring headers", () => {
+  it("var object pattern cellizes eligible target and keeps hoisted non-cell var bindings", () => {
+    const src = `export function f(c) {
+      let out = 0;
+      function set() { a = 5; }
+      for (var { a, b = 3 } of [{ a: 1, b: 2 }, { a: 7 }]) {
+        let b = 99;
+        if (c) set();
+        out = out * 100 + a + b;
+      }
+      return out * 1000 + a * 10 + b;
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forvar-shadow.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).not.toContain("__nudoCell_b");
+  });
+
+  it("var pattern with default/rest and captured read-only target preserves shared var semantics", () => {
+    const src = `export function f(c) {
+      const gets = [];
+      let out = "";
+      function set() { a = 9; }
+      for (var { a = 1, ...r } of [{ a: 2, x: 3, y: 4 }, { x: 5 }]) {
+        if (c) set();
+        gets.push(() => a + ":" + Object.keys(r).join(""));
+        out += a + ":" + Object.keys(r).join("") + ";";
+      }
+      return out + "|" + gets[0]() + "|" + gets[1]() + "|" + a + ":" + Object.keys(r).join("");
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forvar-rest.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).not.toContain("__nudoCell_r");
+  });
+
+  it("var pattern nested targets, computed keys and defaults lower only eligible binding", () => {
+    const src = `export function f(c) {
+      let out = 0;
+      const key = "p";
+      function set() { a = 4; }
+      for (var { [key]: { q: a = 1 }, r: [b, d = 8] } of [{ p: { q: 2 }, r: [3] }, { p: {}, r: [5, 6] }]) {
+        if (c) set();
+        out = out * 1000 + a * 100 + b * 10 + d;
+      }
+      return out * 1000 + a * 100 + b * 10 + d;
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forvar-nested.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).not.toContain("__nudoCell_b");
+    expect(code).not.toContain("__nudoCell_d");
+    expect(code).not.toContain("__nudoCell_key");
+  });
+
+  it("var for-in destructuring with mixed targets preserves shared keys", () => {
+    const src = `export function f(c) {
+      let out = "";
+      function set() { a = 7; }
+      for (var [a, b] in { xy: 1, pq: 2 }) {
+        if (c) set();
+        out += a + b + ";";
+      }
+      return out + "|" + a + b;
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-mixed-forvar-in.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_a");
+    expect(code).toContain("__nudoCellLoopVal");
+    expect(code).not.toContain("__nudoCell_b");
+  });
+});
+
+describe("cell prototype: remaining for-of/in header residuals stay fail-closed", () => {
+  it("patterns with no eligible captured mutable target keep the existing emitter path", () => {
+    const src = `export function f() {
+      let a = 0, b = 0;
+      for ([a, b] of [[1, 2], [3, 4]]) {
+        a = a + 1;
+        b = b + 1;
+      }
+      return a * 100 + b;
+    }`;
+    const code = transpileSource(src, { filename: "/t/cell-no-eligible-pattern.js", cellPrototype: true });
+    expect(code).not.toContain("__nudoCell_");
+    expect(code).not.toContain("__nudoCellLoopVal");
+  });
+
+  it("self-referential classic for headers stay non-cell", () => {
+    const sources = [
+      `export function f() {
+        const get = () => i;
+        for (let i = i; i < 2; i++) { get(); }
+        return get();
+      }`,
+      `export function f() {
+        const get = () => x;
+        for (let { x = x } = {}; x < 2; x++) { get(); }
+        return get();
+      }`,
+    ];
+    for (const src of sources) {
+      const code = transpileSource(src, { filename: "/t/cell-residual-self.js", cellPrototype: true });
+      expect(code).not.toContain("__nudoCell_");
+      expect(code).not.toContain("$cellNew(");
+      expect(code).not.toContain("$cellGet(");
+    }
+  });
+
+  it("module top-level mixed var destructuring keeps legacy module var hoisting", () => {
+    const src = `for (var { a, b } of [{ a: 1, b: 2 }]) {}
+    export function f(c) {
+      function set() { a = 5; }
+      if (c) set();
+      return a * 10 + b;
+    }`;
+    const code = transpileSource(src, { filename: "/t/cell-module-mixed-var.js", cellPrototype: true });
+    expect(code).not.toContain("__nudoCell_");
+    expect(code).not.toContain("$cellNew(");
+    expect(code).not.toContain("__nudoCellLoopVal");
   });
 });

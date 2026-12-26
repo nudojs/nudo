@@ -833,6 +833,19 @@ function emitForInStatementInner(
     collectHeadPatternRoots(stmt.left as unknown, roots);
     for (const root of roots) headAssignedNames.push(root);
   }
+  // Phase 4 cell lowering rewrites mixed/pattern for-of/in heads into a
+  // loop-body assignment; the non-cell target identifiers and member roots of
+  // that injected pattern are still outer bindings written each iteration and
+  // must stay in the pack/unpack set (same role as collectHeadPatternRoots
+  // above for heads that are not rewritten by cell-prototype).
+  const cellForLeftRoots = (
+    stmt as unknown as { __nudoCellForLeftRoots?: unknown }
+  ).__nudoCellForLeftRoots;
+  if (Array.isArray(cellForLeftRoots)) {
+    for (const root of cellForLeftRoots) {
+      if (typeof root === "string" && root.length > 0) headAssignedNames.push(root);
+    }
+  }
   const bodyLines: string[] = [];
   // for (const x of …) 头绑定在循环体内不可再赋
   const loopConstNames = copyConstScope(opts.constNames, new Set()) ?? new Set<string>();
