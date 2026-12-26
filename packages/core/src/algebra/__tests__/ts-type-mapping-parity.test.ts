@@ -138,6 +138,7 @@ const CELLS: readonly Cell[] = [
   { cat: "数组", text: "string[]", expect: "string[] #exact" },
   { cat: "数组", text: "number[][]", expect: "number[][] #exact" },
   { cat: "数组", text: "Array<string>", expect: "string[] #exact" },
+  // 只读维度不进 formatAbs 展示串；Abs 形状上的 readonly 由下方只读容器用例直接钉住。
   { cat: "数组", text: "ReadonlyArray<number>", expect: "number[] #exact" },
   { cat: "数组", text: "(string | number)[]", expect: "(string | number)[] #exact" },
   { cat: "readonly", text: "readonly string[]", expect: "string[] #exact" },
@@ -169,7 +170,7 @@ const CELLS: readonly Cell[] = [
     expect: "[string, ...boolean[]] | [string, number | undefined, ...boolean[]] #exact",
   },
   { cat: "元组", text: "[[string, number], boolean]", expect: "[[string, number], boolean] #exact" },
-  { cat: "元组", text: "Readonly<[string, number]>", expect: "undefined" },
+  { cat: "元组", text: "Readonly<[string, number]>", expect: "[string, number] #exact" },
   {
     cat: "元组",
     text: "[a?: 1, b?: 2, c?: 3, d?: 4, e?: 5, f?: 6, g?: 7, ...number[]]",
@@ -468,6 +469,11 @@ const CELLS: readonly Cell[] = [
   { cat: "utility type", text: "Partial<{ a: number; b?: string }>", expect: "{ a?: number, b?: string } #exact" },
   { cat: "utility type", text: "Required<{ a?: number; b: string }>", expect: "{ a: number, b: string } #exact" },
   { cat: "utility type", text: "Readonly<{ a: number; b?: string }>", expect: "{ a: number, b?: string } #exact" },
+  { cat: "utility type", text: "Readonly<string[]>", expect: "string[] #exact" },
+  { cat: "utility type", text: "Readonly<number[]>", expect: "number[] #exact" },
+  { cat: "utility type", text: "Readonly<[number, string]>", expect: "[number, string] #exact" },
+  // Readonly 对非容器（primitive / 无效工具类型用法）保持不映射，不伪造只读 prim。
+  { cat: "utility type", text: "Readonly<number>", expect: "undefined" },
   { cat: "utility type", text: 'Pick<{ a: number; b: string }, "a">', expect: "{ a: number } #exact" },
   { cat: "utility type", text: 'Omit<{ a: number; b: string }, "a">', expect: "{ b: string } #exact" },
   { cat: "utility type", text: 'Pick<{ a: number; b: string }, "a" | "b">', expect: "{ a: number, b: string } #exact" },
@@ -722,6 +728,50 @@ describe("TS 类型注解映射（文本入口 ≡ 源码注解节点入口）",
       check("textImport", "nodeImport");
     }
     expect(problems.join("\n")).toBe("");
+  });
+
+  it("readonly 数组 / 元组：文本入口与源码注解入口都映射到 Abs readonly 维度", () => {
+    const cases: Array<readonly [string, "arr" | "tuple", boolean]> = [
+      ["Readonly<number[]>", "arr", true],
+      ["Readonly<string[]>", "arr", true],
+      ["Readonly<[number, string]>", "tuple", true],
+      ["ReadonlyArray<number>", "arr", true],
+      ["ReadonlyArray", "arr", true],
+      ["readonly number[]", "arr", true],
+      ["readonly [number, string]", "tuple", true],
+      ["number[]", "arr", false],
+      ["Array<number>", "arr", false],
+      ["[number, string]", "tuple", false],
+    ];
+    for (const [text, kind, readonly] of cases) {
+      const cell: Cell = { cat: "readonly", text };
+      const stmt = stmtOf(cell);
+      for (const env of ENVS) {
+        const { env: annotationEnv, src } = envFor(env, stmt);
+        const entries: Array<readonly [string, Abs | undefined]> = [
+          ["text", textEntryOf(cell, annotationEnv)],
+          ["source", sourceEntryOf(src, undefined, annotationEnv)],
+        ];
+        for (const [label, abs] of entries) {
+          expect(abs?.shape.k, `${label} [${env}] ${text}`).toBe(kind);
+          const gotReadonly =
+            abs && (abs.shape.k === "arr" || abs.shape.k === "tuple")
+              ? abs.shape.readonly === true
+              : false;
+          expect(gotReadonly, `${label} [${env}] ${text}`).toBe(readonly);
+        }
+      }
+    }
+    // 非容器 / 无效 Readonly 用法仍不映射（两个入口一致）。
+    for (const text of ["Readonly<number>", "Readonly<string>"]) {
+      const cell: Cell = { cat: "readonly", text };
+      const stmt = stmtOf(cell);
+      for (const env of ENVS) {
+        const { env: annotationEnv, src } = envFor(env, stmt);
+        expect(textEntryOf(cell, annotationEnv), `text [${env}] ${text}`).toBeUndefined();
+        expect(sourceEntryOf(src, undefined, annotationEnv), `source [${env}] ${text}`).toBeUndefined();
+      }
+    }
   });
 
   it("不合法的 TS 类型文本不映射（不猜）", () => {

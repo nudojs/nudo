@@ -607,8 +607,9 @@ function builtinTypeAbs(name: string): Abs | undefined {
     case "Function":
       return relationFn([], any, { params: [] });
     case "Array":
-    case "ReadonlyArray":
       return absOf({ k: "arr", element: any });
+    case "ReadonlyArray":
+      return absOf({ k: "arr", element: any, readonly: true });
     case "Object":
       return absOf({ k: "obj", slots: {}, open: true });
     default:
@@ -877,6 +878,26 @@ function libValueTypeAbs(name: string): Abs | undefined {
 }
 
 /**
+ * 容器只读修饰：把 arr / tuple（含可选元组展开出的 sum 臂）标上
+ * `readonly: true`；非容器形状不可表达只读数组 ⇒ undefined（不伪造）。
+ */
+function readonlyContainerAbs(a: Abs | undefined): Abs | undefined {
+  if (!a) return undefined;
+  switch (a.shape.k) {
+    case "arr":
+    case "tuple":
+      return abs({ ...a.shape, readonly: true }, a.term, a.pred, a.conf);
+    case "sum": {
+      const members = a.shape.members.map((m) => readonlyContainerAbs(m));
+      if (members.some((m) => m === undefined)) return undefined;
+      return abs({ k: "sum", members: members as Abs[] }, a.term, a.pred, a.conf);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
  * 泛型内建类型的域（唯一实现）：名字 + **已映射**的类型实参。名字不认识 /
  * 形参数不对 ⇒ undefined（调用方继续试具名声明）。
  */
@@ -1040,8 +1061,8 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
     case "Promise":
       return abs({ k: "eff", eff: "promise", inner: a0 ?? any }, undefined, undefined, "exact");
     // BUG-410：TS utility type 的 Abs 侧语义。只做结构可表达的三类：
-    // 全槽可选/必填、只读、按键投影。无法静态判键 / 非对象 ⇒ undefined
-    // （调用方回落 any，与既有「不猜」口径一致）。
+    // 全槽可选/必填、只读（对象槽 + 数组/元组容器）、按键投影。无法静态
+    // 判键 / 非对象 / 非容器 ⇒ undefined（调用方回落 any，与既有「不猜」口径一致）。
     case "Partial":
       return mapObjSlots(a0, (slot) => ({ ...slot, optional: true }));
     case "Required":
@@ -1050,7 +1071,9 @@ function builtinGenericAbsOf(name: string, mapped: readonly Abs[]): Abs | undefi
         return rest;
       });
     case "Readonly":
-      return mapObjSlots(a0, (slot) => ({ ...slot, readonly: true }));
+      return (
+        mapObjSlots(a0, (slot) => ({ ...slot, readonly: true })) ?? readonlyContainerAbs(a0)
+      );
     case "Pick":
     case "Omit": {
       const keys = stringKeysOf(a1);
@@ -3797,9 +3820,11 @@ function mapTypeReferenceOf(
   const [first] = args ?? [];
   return (
     builtinGenericAbsOf(name, args ?? []) ??
-    ((name === "Array" || name === "ReadonlyArray") && args?.length === 1
+    (args?.length === 1 && name === "Array"
       ? abs({ k: "arr", element: first! }, undefined, undefined, "exact")
-      : undefined) ??
+      : args?.length === 1 && name === "ReadonlyArray"
+        ? abs({ k: "arr", element: first!, readonly: true }, undefined, undefined, "exact")
+        : undefined) ??
     tsNodeIteratorGeneric(name, first ?? absOf({ k: "any" })) ??
     mapNamedTypeOf(name, env?.namedTypeNodes?.get(name), args, env?.namedTypes?.get(name), source, allowNullish) ??
     libGlobalTypeAbs(name, args, source, allowNullish)
@@ -3914,8 +3939,11 @@ function foldTsTypeNode(
     case "TSTypeOperator": {
       const operand = mapTsTypeNode(node.typeAnnotation, source, allowNullish);
       if (!operand) return undefined;
-      // readonly / unique 只影响 dts 原文，Abs 无对应维度 ⇒ 域不变。
-      return node.operator === "keyof" ? keyofAbsOf(operand) : operand;
+      if (node.operator === "keyof") return keyofAbsOf(operand);
+      // `readonly T[]` / `readonly [...]` 保留 Abs 的容器只读维度；`unique`
+      // 没有独立 Abs 维度，域取操作数本身（symbol 近似）。
+      if (node.operator === "readonly") return readonlyContainerAbs(operand) ?? operand;
+      return operand;
     }
     case "TSIndexedAccessType": {
       const base = mapTsTypeNode(node.objectType, source, allowNullish);
