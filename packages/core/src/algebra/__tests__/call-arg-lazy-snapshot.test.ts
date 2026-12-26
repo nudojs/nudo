@@ -197,4 +197,87 @@ describe("call argument snapshots (lazy large graphs)", () => {
       expect(numAt(slotsOf(slotsOf(rec!.args[0]!).g0!.value).v!.value)).toBe(0);
     });
   });
+
+  it("coalesces scope lazy batches and freezes only the affected escaped group later", () => {
+    const src = `
+      function spyA(o) { return o.g0.v; }
+      function spyB(o) { return o.g0.v; }
+      export function f(a, b) { spyA(a); spyB(b); return 1; }
+    `;
+    const a = bigGraph();
+    const b = bigGraph();
+    let recA!: EvalCallRecord;
+    let recB!: EvalCallRecord;
+    withCollector((records) => {
+      const run = runTranspiled(src, { mode: "analyze" });
+      callTranspiledExportFull(run, "f", [a.root, b.root], { shareArgs: true });
+      recA = records.find((r) => r.fnName === "spyA")!;
+      recB = records.find((r) => r.fnName === "spyB")!;
+    });
+    expect(recA).toBeDefined();
+    expect(recB).toBeDefined();
+    // Both escaped snapshots are still lazy and share their live child nodes.
+    expect(slotsOf(recA.args[0]!).g0!.value).toBe(a.g0);
+    expect(slotsOf(recB.args[0]!).g0!.value).toBe(b.g0);
+    // An unrelated later-scope write does not freeze either group.
+    const other = objOf({ y: { value: numLit(0) } });
+    $set(other, "y", numLit(1));
+    expect(slotsOf(recA.args[0]!).g0!.value).toBe(a.g0);
+    expect(slotsOf(recB.args[0]!).g0!.value).toBe(b.g0);
+    // Writing B's shared child freezes only B's group; A stays lazy/shared.
+    $set(b.g0, "v", numLit(77));
+    expect(numAt(slotsOf(slotsOf(recB.args[0]!).g0!.value).v!.value)).toBe(0);
+    expect(slotsOf(recA.args[0]!).g0!.value).toBe(a.g0);
+    expect(numAt(slotsOf(a.g0).v!.value)).toBe(0);
+    // Then writing A's child freezes A's snapshot pre-call state.
+    $set(a.g0, "v", numLit(88));
+    const recAG0 = slotsOf(recA.args[0]!).g0!.value;
+    expect(recAG0).not.toBe(a.g0);
+    expect(numAt(slotsOf(recAG0).v!.value)).toBe(0);
+    expect(numAt(slotsOf(a.g0).v!.value)).toBe(88);
+  });
+
+  it("keeps alias identity and readonly metadata across coalesced escaped arg groups", () => {
+    const src = `
+      function pair(a, b) { return a === b; }
+      function ro(o) { return o.roTuple.length; }
+      export function f(a, b) { pair(a, a); ro(b); return 1; }
+    `;
+    const roTuple = abs(
+      { k: "tuple", elements: [numLit(1), numLit(2)], readonly: true },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const a = bigGraph();
+    const bSlots: SlotMap = {};
+    for (let i = 0; i < 40; i++) bSlots[`g${i}`] = { value: objOf({ v: { value: numLit(i) } }) };
+    bSlots.roTuple = { value: roTuple };
+    const bRoot = objOf(bSlots);
+    const bTarget = bSlots.g0!.value;
+    let pairRec!: EvalCallRecord;
+    let roRec!: EvalCallRecord;
+    withCollector((records) => {
+      const run = runTranspiled(src, { mode: "analyze" });
+      callTranspiledExportFull(run, "f", [a.root, bRoot], { shareArgs: true });
+      pairRec = records.find((r) => r.fnName === "pair")!;
+      roRec = records.find((r) => r.fnName === "ro")!;
+    });
+    expect(pairRec.args[0]).toBe(pairRec.args[1]);
+    const pairRoot = pairRec.args[0]!;
+    const roArg = roRec.args[0]!;
+    expect(slotsOf(pairRoot).g0!.value).toBe(a.g0);
+    expect(slotsOf(roArg).g0!.value).toBe(bTarget);
+    // Later-scope write on B freezes B's group only (readonly metadata survives).
+    $set(bTarget, "v", numLit(42));
+    const roTupleSnap = slotsOf(roArg).roTuple!.value;
+    expect((roTupleSnap.shape as { readonly?: boolean }).readonly).toBe(true);
+    expect(numAt(slotsOf(slotsOf(roArg).g0!.value).v!.value)).toBe(0);
+    // Alias snapshot group stays lazy until its own target is written.
+    expect(slotsOf(pairRoot).g0!.value).toBe(a.g0);
+    expect(pairRec.args[0]).toBe(pairRec.args[1]);
+    $set(a.g0, "v", numLit(43));
+    expect(numAt(slotsOf(slotsOf(pairRec.args[0]!).g0!.value).v!.value)).toBe(0);
+    expect(pairRec.args[0]).toBe(pairRec.args[1]);
+  });
 });

@@ -91,10 +91,123 @@ export { noteHeapWrite };
  * for large graphs (debug OOM regression).
  */
 const SNAPSHOT_FULL_MATERIALIZE_MAX_NODES = 8;
-/** Hard cap on live pending groups per store: beyond this, the oldest group is
- * materialized (frozen) so each write checkpoint scans a bounded population
- * instead of degrading linearly with every recorded call / captured view. */
+/** Active scanned pending group cap per store. Groups above this cap move to
+ * the store's weak overflow list (still pending, path-copied on reachable
+ * writes) instead of being eagerly materialized on the first write. The total
+ * pending population stays bounded; only extreme live-snapshot counts
+ * materialize a batch during snapshot creation. */
 const MAX_PENDING_SNAPSHOT_GROUPS = 1024;
+/** Hard total pending-group bound (active + overflow). Overflow evolution is
+ * amortized: a batch is frozen only when the population exceeds the hard bound
+ * plus slack, spreading full materialization across snapshot creation instead
+ * of charging it to the first write checkpoint. */
+const MAX_TOTAL_PENDING_SNAPSHOT_GROUPS = MAX_PENDING_SNAPSHOT_GROUPS * 8;
+const PENDING_GROUP_EVICT_SLACK = 1024;
+
+type PendingViewReachEntry = {
+  children: Abs[];
+  reach: WeakSet<object>;
+};
+
+type PendingStoreState = {
+  /** `store.pendingGroups` array identity this state belongs to (reset detection). */
+  groupsRef: PendingGroup[];
+  /** Older pending groups beyond the active cap, oldest first (still pending). */
+  overflow: PendingGroup[];
+  /** All pending groups (active + overflow). */
+  pending: WeakSet<PendingGroup>;
+  groupChangeSeq: WeakMap<PendingGroup, number>;
+  nextChangeSeq: number;
+  /** Monotonic change log (pending group creation / record addition). */
+  changeGroups: PendingGroup[];
+  changeSeqs: number[];
+  /** Per write target: highest group-change seq already checked (negative cache). */
+  targetChecked: WeakMap<object, number>;
+};
+
+const pendingStoreStates = new WeakMap<EvalStore, PendingStoreState>();
+/** Groups whose views were incrementally path-copied: their reachable graph
+ * diverges from the source graph, so per-source reach sharing cannot be used. */
+const patchedPendingGroups = new WeakSet<PendingGroup>();
+
+function pendingStateOf(store: EvalStore): PendingStoreState {
+  const existing = pendingStoreStates.get(store);
+  if (existing !== undefined && existing.groupsRef === store.pendingGroups) return existing;
+  const state: PendingStoreState = {
+    groupsRef: store.pendingGroups,
+    overflow: [],
+    pending: new WeakSet(),
+    groupChangeSeq: new WeakMap(),
+    nextChangeSeq: 0,
+    changeGroups: [],
+    changeSeqs: [],
+    targetChecked: new WeakMap(),
+  };
+  for (const g of store.pendingGroups) {
+    state.pending.add(g);
+    const seq = ++state.nextChangeSeq;
+    state.groupChangeSeq.set(g, seq);
+    state.changeGroups.push(g);
+    state.changeSeqs.push(seq);
+  }
+  pendingStoreStates.set(store, state);
+  return state;
+}
+
+function registerPendingGroup(store: EvalStore, group: PendingGroup, existing: boolean): void {
+  const state = pendingStateOf(store);
+  if (!existing) state.pending.add(group);
+  const seq = ++state.nextChangeSeq;
+  state.groupChangeSeq.set(group, seq);
+  state.changeGroups.push(group);
+  state.changeSeqs.push(seq);
+}
+
+function totalPendingCount(store: EvalStore, state: PendingStoreState): number {
+  return store.pendingGroups.length + state.overflow.length;
+}
+
+function compactPendingChangeLog(store: EvalStore, state: PendingStoreState): void {
+  const pendingCount = totalPendingCount(store, state);
+  if (state.changeGroups.length <= pendingCount * 4 + 256) return;
+  const entries: Array<{ seq: number; group: PendingGroup }> = [];
+  for (const g of store.pendingGroups) {
+    const seq = state.groupChangeSeq.get(g);
+    if (seq !== undefined) entries.push({ seq, group: g });
+  }
+  for (const g of state.overflow) {
+    const seq = state.groupChangeSeq.get(g);
+    if (seq !== undefined) entries.push({ seq, group: g });
+  }
+  entries.sort((a, b) => a.seq - b.seq);
+  state.changeGroups = entries.map((e) => e.group);
+  state.changeSeqs = entries.map((e) => e.seq);
+}
+
+/** Keep the newest `MAX_PENDING_SNAPSHOT_GROUPS` groups active, preserving
+ * combined creation order (overflow oldest … active newest). */
+function normalizePendingActive(store: EvalStore, state: PendingStoreState): void {
+  const active = store.pendingGroups;
+  if (active.length > MAX_PENDING_SNAPSHOT_GROUPS) {
+    state.overflow.push(...active.splice(0, active.length - MAX_PENDING_SNAPSHOT_GROUPS));
+    return;
+  }
+  const need = MAX_PENDING_SNAPSHOT_GROUPS - active.length;
+  if (need <= 0 || state.overflow.length === 0) return;
+  const take = Math.min(need, state.overflow.length);
+  const promote = state.overflow.splice(state.overflow.length - take, take);
+  active.unshift(...promote);
+}
+
+function removeGroupsFromArray(groups: PendingGroup[], chosen: Set<PendingGroup>): void {
+  let w = 0;
+  for (let i = 0; i < groups.length; i++) {
+    const g = groups[i]!;
+    if (chosen.has(g)) continue;
+    groups[w++] = g;
+  }
+  if (w !== groups.length) groups.length = w;
+}
 
 function isLeafShape(k: Shape["k"]): boolean {
   return k === "prim" || k === "never" || k === "any" || k === "unknown";
@@ -179,6 +292,52 @@ function targetReachableFrom(rec: PendingRecord, snap: Abs, target: object): boo
   }
   if (!found) rec.reach = seen;
   return found;
+}
+
+/** Mutable (non-leaf) children of a shallow snapshot view, in traversal order. */
+function collectMutableChildren(view: Abs): Abs[] {
+  const out: Abs[] = [];
+  eachMutableChild(view, (child) => {
+    if (isAbsLike(child) && !isLeafShape(child.shape.k)) out.push(child);
+  });
+  return out;
+}
+
+/** True when `view` has the exact same immediate mutable children as `children`. */
+function viewMatchesChildren(view: Abs, children: Abs[]): boolean {
+  let i = 0;
+  let ok = true;
+  eachMutableChild(view, (child) => {
+    if (!ok || !isAbsLike(child) || isLeafShape(child.shape.k)) return;
+    if (i >= children.length || children[i] !== child) {
+      ok = false;
+      return;
+    }
+    i++;
+  });
+  return ok && i === children.length;
+}
+
+/** Full mutable-node reachability from a list of immediate children (shared by
+ * pristine views that cloned the same source shape state). */
+function reachableFromChildren(children: Abs[]): WeakSet<object> {
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [];
+  for (const child of children) {
+    if (seen.has(child as object)) continue;
+    seen.add(child as object);
+    stack.push(child);
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    eachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShape(child.shape.k)) return;
+      if (seen.has(child as object)) return;
+      seen.add(child as object);
+      stack.push(child);
+    });
+  }
+  return seen;
 }
 
 function mapViewChildrenOf(view: Abs, mapChild: (child: Abs) => Abs): void {
@@ -419,9 +578,15 @@ function reachableNodeCount(group: PendingGroup): number {
 /** 在 fork 边界/周期清理**极小图** pending snapshot（全量物化后移除组）；
  * 其余组保持 pending，由写屏障增量路径复制（不再在边界整图 flush）。 */
 function materializeSmallPendingSnapshots(store: EvalStore): void {
-  if (store.pendingGroups.length === 0) return;
+  const state = pendingStateOf(store);
+  if (totalPendingCount(store, state) === 0) return;
   const small: PendingGroup[] = [];
   for (const g of store.pendingGroups) {
+    if (g.keepPending) continue;
+    if (reachableNodeCount(g) <= SNAPSHOT_FULL_MATERIALIZE_MAX_NODES) small.push(g);
+    else g.keepPending = true;
+  }
+  for (const g of state.overflow) {
     if (g.keepPending) continue;
     if (reachableNodeCount(g) <= SNAPSHOT_FULL_MATERIALIZE_MAX_NODES) small.push(g);
     else g.keepPending = true;
@@ -429,9 +594,11 @@ function materializeSmallPendingSnapshots(store: EvalStore): void {
   if (small.length > 0) materializeGroups(store, small);
 }
 
-function prunePendingGroups(store: EvalStore): void {
-  const groups = store.pendingGroups;
-  if (groups.length === 0) return;
+function prunePendingGroupArray(
+  groups: PendingGroup[],
+  state: PendingStoreState,
+): boolean {
+  if (groups.length === 0) return false;
   let changed = false;
   let kept: PendingGroup[] | undefined;
   for (let gi = 0; gi < groups.length; gi++) {
@@ -458,11 +625,25 @@ function prunePendingGroups(store: EvalStore): void {
       kept.push(g);
     } else {
       for (const rec of g.records) rec.reach = undefined;
+      state.pending.delete(g);
     }
   }
   if (changed) {
-    store.pendingGroups = kept ?? [];
+    groups.length = 0;
+    if (kept !== undefined) for (const g of kept) groups.push(g);
+  }
+  return changed;
+}
+
+function prunePendingGroups(store: EvalStore): void {
+  const state = pendingStateOf(store);
+  if (totalPendingCount(store, state) === 0) return;
+  const changedActive = prunePendingGroupArray(store.pendingGroups, state);
+  const changedOverflow = prunePendingGroupArray(state.overflow, state);
+  if (changedActive || changedOverflow) {
+    normalizePendingActive(store, state);
     rebuildPendingMaps(store);
+    compactPendingChangeLog(store, state);
   }
 }
 
@@ -474,8 +655,9 @@ function prunePendingGroups(store: EvalStore): void {
  * threshold are bounded in number and still get pruned at write checkpoints.
  */
 function runPendingPrune(store: EvalStore): void {
+  const state = pendingStateOf(store);
   prunePendingGroups(store);
-  store.pendingPruneAt = Math.max(64, store.pendingGroups.length * 2);
+  store.pendingPruneAt = Math.max(64, totalPendingCount(store, state) * 2);
   store.writesSinceSnapshotPrune = 0;
 }
 
@@ -485,9 +667,16 @@ export function pendingSnapshotDebugForTest(store: EvalStore = currentEvalStore(
   records: number;
   reachCached: number;
 } {
+  const state = pendingStateOf(store);
   let records = 0;
   let reachCached = 0;
   for (const g of store.pendingGroups) {
+    for (const rec of g.records) {
+      records++;
+      if (rec.reach !== undefined) reachCached++;
+    }
+  }
+  for (const g of state.overflow) {
     for (const rec of g.records) {
       records++;
       if (rec.reach !== undefined) reachCached++;
@@ -502,16 +691,19 @@ export function prunePendingSnapshotsForTest(store: EvalStore = currentEvalStore
 }
 
 function rebuildPendingMaps(store: EvalStore): void {
+  const state = pendingStateOf(store);
   const nextSnap = new WeakMap<object, PendingGroup>();
   const nextMemo = new WeakMap<object, PendingGroup>();
-  for (const g of store.pendingGroups) {
+  const add = (g: PendingGroup): void => {
     const memo = g.memoRef.deref();
     if (memo) nextMemo.set(memo, g);
     for (const rec of g.records) {
       const snap = rec.snapRef.deref();
       if (snap) nextSnap.set(snap as object, g);
     }
-  }
+  };
+  for (const g of store.pendingGroups) add(g);
+  for (const g of state.overflow) add(g);
   store.groupByMemo = nextMemo;
   store.pendingBySnap = nextSnap;
 }
@@ -520,8 +712,13 @@ function materializeGroups(store: EvalStore, groups: PendingGroup[]): void {
   if (groups.length === 0) return;
   store.materializingSnapshots = true;
   const chosen = new Set(groups);
-  store.pendingGroups = store.pendingGroups.filter((g) => !chosen.has(g));
+  const state = pendingStateOf(store);
+  removeGroupsFromArray(store.pendingGroups, chosen);
+  removeGroupsFromArray(state.overflow, chosen);
+  for (const g of chosen) state.pending.delete(g);
+  normalizePendingActive(store, state);
   rebuildPendingMaps(store);
+  compactPendingChangeLog(store, state);
   try {
     for (const g of groups) materializeGroup(g);
   } finally {
@@ -530,57 +727,129 @@ function materializeGroups(store: EvalStore, groups: PendingGroup[]): void {
   }
 }
 
+function maybeEvictPendingOverflow(store: EvalStore, state: PendingStoreState): void {
+  const total = totalPendingCount(store, state);
+  if (total <= MAX_TOTAL_PENDING_SNAPSHOT_GROUPS + PENDING_GROUP_EVICT_SLACK) return;
+  const excess = total - MAX_TOTAL_PENDING_SNAPSHOT_GROUPS;
+  const evict: PendingGroup[] = [];
+  const fromOverflow = Math.min(excess, state.overflow.length);
+  if (fromOverflow > 0) {
+    for (const g of state.overflow.splice(0, fromOverflow)) evict.push(g);
+  }
+  const remaining = excess - fromOverflow;
+  if (remaining > 0) {
+    for (const g of store.pendingGroups.splice(0, remaining)) evict.push(g);
+  }
+  if (evict.length > 0) materializeGroups(store, evict);
+  normalizePendingActive(store, state);
+}
+
+function targetReachableForRecord(
+  rec: PendingRecord,
+  group: PendingGroup,
+  snap: Abs,
+  targetObj: object,
+  localSourceReach: Map<Abs, PendingViewReachEntry>,
+): boolean {
+  const cached = rec.reach;
+  if (cached !== undefined) return cached.has(targetObj);
+  if (patchedPendingGroups.has(group)) {
+    return targetReachableFrom(rec, snap, targetObj);
+  }
+  const source = rec.sourceRef.deref();
+  if (source === undefined) {
+    return targetReachableFrom(rec, snap, targetObj);
+  }
+  let entry = localSourceReach.get(source);
+  if (entry === undefined || !viewMatchesChildren(snap, entry.children)) {
+    const children = collectMutableChildren(snap);
+    entry = { children, reach: reachableFromChildren(children) };
+    localSourceReach.set(source, entry);
+  }
+  rec.reach = entry.reach;
+  return entry.reach.has(targetObj);
+}
+
 function materializeForWrite(store: EvalStore, target: HeapWriteTarget): void {
-  if (store.pendingGroups.length === 0) return;
+  const state = pendingStateOf(store);
+  if (totalPendingCount(store, state) === 0) return;
   if (store.pendingGroups.length > MAX_PENDING_SNAPSHOT_GROUPS) {
-    // Freeze the oldest overflow snapshots once so repeated writes scan a
-    // bounded population. Snapshot-only workloads never pay this copy; it is
-    // charged at the first write checkpoint.
-    const overflow = store.pendingGroups.length - MAX_PENDING_SNAPSHOT_GROUPS;
-    materializeGroups(store, store.pendingGroups.slice(0, overflow));
-    store.pendingPruneAt = Math.max(64, store.pendingGroups.length * 2);
+    // Older snapshots stay pending in the overflow list (not eagerly frozen);
+    // the active list remains bounded for visible bookkeeping.
+    normalizePendingActive(store, state);
+    store.pendingPruneAt = Math.max(64, totalPendingCount(store, state) * 2);
     store.writesSinceSnapshotPrune = 0;
   } else if (++store.writesSinceSnapshotPrune >= 64) {
-    // Population is capped here, so periodic dead-group pruning is bounded.
     store.writesSinceSnapshotPrune = 0;
-    const before = store.pendingGroups.length;
+    const before = totalPendingCount(store, state);
     prunePendingGroups(store);
-    if (store.pendingGroups.length < before) {
-      store.pendingPruneAt = Math.max(64, store.pendingGroups.length * 2);
+    if (totalPendingCount(store, state) < before) {
+      store.pendingPruneAt = Math.max(64, totalPendingCount(store, state) * 2);
     }
   }
-  const snapGroup = store.pendingBySnap.get(target as object);
+  const targetObj = target as object;
+  const snapGroup = store.pendingBySnap.get(targetObj);
   if (snapGroup) {
     materializeGroups(store, [snapGroup]);
     return;
   }
-  const tBirth = heapAllocationSeqOf(target as object);
+  const checkedSeq = state.targetChecked.get(targetObj);
+  const maxSeq = state.nextChangeSeq;
+  if (checkedSeq !== undefined && checkedSeq >= maxSeq) return;
+
+  // Binary-search the monotonic change log for entries after `checkedSeq`.
+  let start = 0;
+  if (checkedSeq !== undefined) {
+    let lo = 0;
+    let hi = state.changeSeqs.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (state.changeSeqs[mid]! <= checkedSeq) lo = mid + 1;
+      else hi = mid;
+    }
+    start = lo;
+  }
+  const tBirth = heapAllocationSeqOf(targetObj);
+  const localSourceReach = new Map<Abs, PendingViewReachEntry>();
   const toFull: PendingGroup[] = [];
-  for (const g of store.pendingGroups) {
+  const logGroups = state.changeGroups;
+  const logSeqs = state.changeSeqs;
+  const logLen = logGroups.length;
+  for (let i = start; i < logLen; i++) {
+    const g = logGroups[i]!;
+    if (state.groupChangeSeq.get(g) !== logSeqs[i]) continue;
+    if (!state.pending.has(g)) continue;
     if (tBirth !== undefined && tBirth > g.birthSeq) continue;
     let reachable = false;
     for (const rec of g.records) {
       const snap = rec.snapRef.deref();
       if (!snap) continue;
-      if (targetReachableFrom(rec, snap, target as object)) {
+      if (targetReachableForRecord(rec, g, snap, targetObj, localSourceReach)) {
         reachable = true;
         break;
       }
     }
-    if (reachable) {
-      const mode = isolateGroupForWrite(g, target as Abs);
-      if (mode === "full") toFull.push(g);
-    }
+    if (!reachable) continue;
+    const mode = isolateGroupForWrite(g, target as Abs);
+    if (mode === "full") toFull.push(g);
+    else if (mode === "path") patchedPendingGroups.add(g);
   }
   if (toFull.length > 0) materializeGroups(store, toFull);
+  // All groups up to `maxSeq` have now been checked for this target (affected
+  // ones were materialized away or path-copied so they no longer reach it).
+  state.targetChecked.set(targetObj, maxSeq);
 }
 
 /** Materialize every pending lazy snapshot now (explicit checkpoint / before
  * transaction rollback/merge mutates shared targets in place). */
 export function materializePendingSnapshots(store: EvalStore = currentEvalStore()): void {
-  if (store.pendingGroups.length === 0 || store.materializingSnapshots) return;
+  const state = pendingStateOf(store);
+  if (totalPendingCount(store, state) === 0 || store.materializingSnapshots) return;
   runPendingPrune(store);
-  materializeGroups(store, store.pendingGroups.slice());
+  const all: PendingGroup[] = [];
+  for (const g of store.pendingGroups) all.push(g);
+  for (const g of state.overflow) all.push(g);
+  materializeGroups(store, all);
 }
 
 /**
@@ -597,8 +866,10 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   const hit = m.get(a as object);
   if (hit) return hit;
   let group = store.groupByMemo.get(m as object);
+  let createdGroup = false;
   if (!group) {
-    if (store.pendingGroups.length >= store.pendingPruneAt) runPendingPrune(store);
+    const state = pendingStateOf(store);
+    if (totalPendingCount(store, state) >= store.pendingPruneAt) runPendingPrune(store);
     group = {
       memoRef: new WeakRef(m),
       records: [],
@@ -608,6 +879,7 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
     };
     store.groupByMemo.set(m as object, group);
     store.pendingGroups.push(group);
+    createdGroup = true;
   }
   const view = makeSnapshotView(a);
   applyFreshHeapSide(view, captureHeapSide(a));
@@ -617,6 +889,8 @@ export function $snap(a: Abs, memo?: WeakMap<object, Abs>): Abs {
   const rec: PendingRecord = { sourceRef: new WeakRef(a), snapRef: new WeakRef(view) };
   group.records.push(rec);
   store.pendingBySnap.set(view as object, group);
+  registerPendingGroup(store, group, !createdGroup);
+  if (createdGroup) maybeEvictPendingOverflow(store, pendingStateOf(store));
   syncWriteHandler(store);
   return view;
 }
@@ -1332,6 +1606,7 @@ export function resetHeapTransactionForTest(store?: EvalStore): void {
     targets.push(fallbackEvalStore);
   }
   for (const s of targets) {
+    pendingStoreStates.delete(s);
     resetEvalStore(s);
     syncWriteHandler(s);
   }

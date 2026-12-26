@@ -14,7 +14,7 @@ import { $call, routeApplyThrows, clearPureMemo, joinThrowsSince } from "./call.
 import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
 import { $copy } from "./runtime/containers/obj.ts";
 import { $snap, materializeSnapshotValue } from "./runtime/heap-transaction.ts";
-import { currentEvalStore, type EvalStore } from "../state/eval-store.ts";
+import { currentEvalStore, type EvalStore, type PendingGroup } from "../state/eval-store.ts";
 import { activeEvalRuntimeBudgetCount } from "../state/eval-runtime-budget.ts";
 import { runtimeStepBoundary } from "../state/eval-runtime-guard.ts";
 import { addHeapWriteObserver, type HeapWriteTarget } from "../state/heap-barrier.ts";
@@ -209,11 +209,17 @@ function graphExceedsSnapshotLimit(a: Abs): boolean {
 
 type LazySnapshotBatch = {
   store: EvalStore;
-  views: WeakRef<Abs>[];
-  seen: WeakSet<object>;
-  reach?: WeakSet<object>;
+  /** Pending snapshot groups collected in this collector scope/store. */
+  groups: PendingGroup[];
+  groupSeen: WeakSet<object>;
+  /** Per-group cached reachability (WeakSet never retains the graph). */
+  groupReach: WeakMap<object, WeakSet<object>>;
+  reachCached: boolean;
+  /** Targets already verified unreachable for the current group population. */
+  checkedTargets: WeakSet<object>;
   done: boolean;
   closed: boolean;
+  scope: LazySnapshotScope | null;
 };
 
 type LazySnapshotScope = {
@@ -232,7 +238,13 @@ let closedLazyBatches: LazySnapshotBatch[] = [];
 let disposeLazyObserver: (() => void) | undefined;
 
 function removeLazyBatch(batch: LazySnapshotBatch): void {
+  if (batch.done) return;
   batch.done = true;
+  const scope = batch.scope;
+  if (scope !== null) {
+    batch.scope = null;
+    scope.batches.delete(batch);
+  }
   const set = lazyBatchesByStore.get(batch.store);
   if (set !== undefined) {
     set.delete(batch);
@@ -245,77 +257,236 @@ function removeLazyBatch(batch: LazySnapshotBatch): void {
   }
 }
 
+function groupHasPendingView(batch: LazySnapshotBatch, group: PendingGroup): boolean {
+  const pendingBySnap = batch.store.pendingBySnap;
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view !== undefined && pendingBySnap.has(view as object)) return true;
+  }
+  return false;
+}
+
 function batchHasPendingView(batch: LazySnapshotBatch): boolean {
-  for (const ref of batch.views) {
-    const view = ref.deref();
-    if (view !== undefined && batch.store.pendingBySnap.has(view as object)) return true;
+  for (const group of batch.groups) {
+    if (groupHasPendingView(batch, group)) return true;
+  }
+  return false;
+}
+
+function materializeLazyGroup(batch: LazySnapshotBatch, group: PendingGroup): boolean {
+  const pendingBySnap = batch.store.pendingBySnap;
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view !== undefined && pendingBySnap.has(view as object)) {
+      materializeSnapshotValue(view, batch.store);
+      return true;
+    }
   }
   return false;
 }
 
 function materializeLazyBatch(batch: LazySnapshotBatch): void {
   if (batch.done) return;
-  for (const ref of batch.views) {
-    const view = ref.deref();
-    if (view !== undefined && batch.store.pendingBySnap.has(view as object)) {
-      materializeSnapshotValue(view, batch.store);
-      break;
-    }
-  }
+  for (const group of batch.groups) materializeLazyGroup(batch, group);
+  batch.groups.length = 0;
+  batch.groupReach = new WeakMap();
+  batch.reachCached = false;
   removeLazyBatch(batch);
 }
 
-function batchReachesTarget(batch: LazySnapshotBatch, target: HeapWriteTarget): boolean {
-  const targetObj = target as object;
-  if (batch.reach !== undefined) return batch.reach.has(targetObj);
-  const targetAbs = target as unknown as Abs;
+type LazyGroupReach = { found: boolean; reach?: WeakSet<object> };
+type LazyViewReach = { children: Abs[]; reach: WeakSet<object> };
+
+function collectMutableChildren(view: Abs): Abs[] {
+  const out: Abs[] = [];
+  forEachMutableChild(view, (child) => {
+    if (isAbsLike(child) && !isLeafShapeKind(child.shape.k)) out.push(child);
+  });
+  return out;
+}
+
+function viewMatchesChildren(view: Abs, children: Abs[]): boolean {
+  let i = 0;
+  let ok = true;
+  forEachMutableChild(view, (child) => {
+    if (!ok || !isAbsLike(child) || isLeafShapeKind(child.shape.k)) return;
+    if (i >= children.length || children[i] !== child) {
+      ok = false;
+      return;
+    }
+    i++;
+  });
+  return ok && i === children.length;
+}
+
+function reachableFromChildren(children: Abs[]): WeakSet<object> {
   const seen = new WeakSet<object>();
   const stack: Abs[] = [];
-  for (const ref of batch.views) {
-    const view = ref.deref();
-    if (view !== undefined) stack.push(view);
+  for (const child of children) {
+    if (seen.has(child as object)) continue;
+    seen.add(child as object);
+    stack.push(child);
   }
-  let found = false;
   while (stack.length > 0) {
     const cur = stack.pop()!;
-    if (!isAbsLike(cur)) continue;
-    if (cur === targetAbs) {
-      found = true;
-      break;
-    }
-    if (isLeafShapeKind(cur.shape.k)) continue;
-    const id = cur as object;
-    if (seen.has(id)) continue;
-    seen.add(id);
     forEachMutableChild(cur, (child) => {
-      if (!isAbsLike(child)) return;
-      if (child === targetAbs) {
-        found = true;
-        return;
-      }
-      if (!isLeafShapeKind(child.shape.k) && !seen.has(child as object)) stack.push(child);
+      if (!isAbsLike(child) || isLeafShapeKind(child.shape.k)) return;
+      if (seen.has(child as object)) return;
+      seen.add(child as object);
+      stack.push(child);
     });
-    if (found) break;
   }
-  if (!found) batch.reach = seen;
-  return found;
+  return seen;
+}
+
+function viewReachForRecord(
+  rec: PendingGroup["records"][number],
+  view: Abs,
+  localSourceReach: Map<Abs, LazyViewReach>,
+): WeakSet<object> {
+  const source = rec.sourceRef.deref();
+  if (source !== undefined) {
+    let entry = localSourceReach.get(source);
+    if (entry === undefined || !viewMatchesChildren(view, entry.children)) {
+      const children = collectMutableChildren(view);
+      entry = { children, reach: reachableFromChildren(children) };
+      localSourceReach.set(source, entry);
+    }
+    return entry.reach;
+  }
+  const children = collectMutableChildren(view);
+  return reachableFromChildren(children);
+}
+
+function traverseGroupReach(batch: LazySnapshotBatch, group: PendingGroup): WeakSet<object> {
+  const pendingBySnap = batch.store.pendingBySnap;
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [];
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view === undefined || !pendingBySnap.has(view as object)) continue;
+    if (!seen.has(view as object)) {
+      seen.add(view as object);
+      stack.push(view);
+    }
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur) || isLeafShapeKind(cur.shape.k)) continue;
+    forEachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShapeKind(child.shape.k)) return;
+      if (seen.has(child as object)) return;
+      seen.add(child as object);
+      stack.push(child);
+    });
+  }
+  return seen;
+}
+
+/** Reachability of a single pending group (all live pending record views). */
+function groupReachesTarget(
+  batch: LazySnapshotBatch,
+  group: PendingGroup,
+  target: HeapWriteTarget,
+  localSourceReach: Map<Abs, LazyViewReach>,
+): LazyGroupReach {
+  const targetObj = target as object;
+  const pendingBySnap = batch.store.pendingBySnap;
+  let liveRecords = 0;
+  let singleReach: WeakSet<object> | undefined;
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view === undefined || !pendingBySnap.has(view as object)) continue;
+    liveRecords++;
+    if ((view as object) === targetObj) return { found: true };
+    if (isLeafShapeKind(view.shape.k)) continue;
+    const reach = viewReachForRecord(rec, view, localSourceReach);
+    if (reach.has(targetObj)) return { found: true };
+    if (singleReach === undefined) singleReach = reach;
+    else if (singleReach !== reach) singleReach = undefined;
+  }
+  if (liveRecords === 1 && singleReach !== undefined) {
+    return { found: false, reach: singleReach };
+  }
+  return { found: false, reach: traverseGroupReach(batch, group) };
+}
+
+/** Process one batch for a cross-store heap write; materializes every group
+ * whose pending snapshot graph reaches the target. */
+function processLazyBatchWrite(batch: LazySnapshotBatch, target: HeapWriteTarget): void {
+  if (batch.done) return;
+  const targetObj = target as object;
+  if (batch.checkedTargets.has(targetObj)) return;
+  const localSourceReach = new Map<Abs, LazyViewReach>();
+  const kept: PendingGroup[] = [];
+  for (const group of batch.groups) {
+    if (!groupHasPendingView(batch, group)) {
+      batch.groupReach.delete(group as object);
+      continue;
+    }
+    const cached = batch.groupReach.get(group as object);
+    if (cached !== undefined) {
+      if (cached.has(targetObj)) {
+        materializeLazyGroup(batch, group);
+        batch.groupReach.delete(group as object);
+        continue;
+      }
+      kept.push(group);
+      continue;
+    }
+    const result = groupReachesTarget(batch, group, target, localSourceReach);
+    if (result.found) {
+      materializeLazyGroup(batch, group);
+      batch.groupReach.delete(group as object);
+      continue;
+    }
+    batch.groupReach.set(group as object, result.reach!);
+    batch.reachCached = true;
+    kept.push(group);
+  }
+  batch.groups = kept;
+  if (kept.length === 0) {
+    batch.reachCached = false;
+    removeLazyBatch(batch);
+    return;
+  }
+  batch.checkedTargets.add(targetObj);
 }
 
 function onLazyHeapWrite(target: HeapWriteTarget): void {
   if (lazyBatchesByStore.size === 0) return;
   const current = currentEvalStore();
+  // Fast path: only the active store has lazy batches. Same-store writes are
+  // handled by the heap transaction's own write handler; we only need to drop
+  // cached cross-store reach sets after a same-store write so later escaped
+  // writes observe path-copied private nodes.
+  if (lazyBatchesByStore.size === 1 && lazyBatchesByStore.has(current)) {
+    const batches = lazyBatchesByStore.get(current)!;
+    for (const batch of batches) {
+      if (batch.done) continue;
+      if (batch.reachCached) {
+        batch.groupReach = new WeakMap();
+        batch.reachCached = false;
+      }
+    }
+    return;
+  }
   for (const [store, batches] of lazyBatchesByStore) {
-    if (store === current) continue;
+    if (store === current) {
+      for (const batch of batches) {
+        if (!batch.done && batch.reachCached) {
+          batch.groupReach = new WeakMap();
+          batch.reachCached = false;
+        }
+      }
+      continue;
+    }
     for (const batch of batches) {
       if (batch.done) {
         batches.delete(batch);
         continue;
       }
-      if (!batchHasPendingView(batch)) {
-        removeLazyBatch(batch);
-        continue;
-      }
-      if (batchReachesTarget(batch, target)) materializeLazyBatch(batch);
+      processLazyBatchWrite(batch, target);
     }
     if (batches.size === 0) lazyBatchesByStore.delete(store);
   }
@@ -357,10 +528,14 @@ function closeLazySnapshotScope(scope: LazySnapshotScope): void {
 function createLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
   const batch: LazySnapshotBatch = {
     store,
-    views: [],
-    seen: new WeakSet(),
+    groups: [],
+    groupSeen: new WeakSet(),
+    groupReach: new WeakMap(),
+    reachCached: false,
+    checkedTargets: new WeakSet(),
     done: false,
     closed: false,
+    scope: null,
   };
   let batches = lazyBatchesByStore.get(store);
   if (batches === undefined) {
@@ -374,7 +549,16 @@ function createLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
   const scope = lazySnapshotScopeSlot.get();
   if (scope.store === null) scope.store = store;
   scope.batches.add(batch);
+  batch.scope = scope;
   return batch;
+}
+
+function activeLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
+  const scope = lazySnapshotScopeSlot.get();
+  for (const batch of scope.batches) {
+    if (!batch.done && !batch.closed && batch.store === store) return batch;
+  }
+  return createLazySnapshotBatch(store);
 }
 
 /**
@@ -404,10 +588,12 @@ function snapshotCallArgs(args: Abs[]): Abs[] {
     const group = s.pendingBySnap.get(view as object);
     if (group !== undefined) {
       group.keepPending = true;
-      const b = batch ??= createLazySnapshotBatch(s);
-      if (!b.seen.has(view as object)) {
-        b.seen.add(view as object);
-        b.views.push(new WeakRef(view));
+      const b = batch ??= activeLazySnapshotBatch(s);
+      if (!b.groupSeen.has(group as object)) {
+        b.groupSeen.add(group as object);
+        b.groups.push(group);
+        // A new group may reach targets previously cached as unreachable.
+        if (b.checkedTargets) b.checkedTargets = new WeakSet();
       }
     }
     return view;
