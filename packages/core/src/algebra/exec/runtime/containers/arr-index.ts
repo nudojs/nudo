@@ -51,6 +51,9 @@ import {
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { collectSumMembers, evalSumMembersInPlace, settleSumMembers } from "../sum-parts.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
+import { noteHeapBytes } from "../../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 import { getEvalClass } from "../../../state/class-registry.ts";
 /** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
 const MAX_INDEX_VALUE_MEMBERS = 8;
@@ -537,6 +540,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 数组模型无 expando 槽：就地降 arr（读/keys/in 全保守），不得假精确
     if (numIdx >= 4294967295) {
       a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -546,6 +550,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 分析不物化巨 tuple（OOM/DoS），就地降 arr
     if (numIdx + 1 > TUPLE_MATERIALIZE_CAP) {
       a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
@@ -556,14 +561,17 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
       // （长度未知），tuple 形状只有「必在前缀 + 尾随 rest」⇒ 降 arr（元素域
       // = 前缀 ∪ 尾域 ∪ 写入值）
       a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, rest, a.shape.readonly === true);
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
       a.conf = confJoin(a.conf, "path");
       invalidateLenTerm(a);
       clearStaleTermPred(a);
       return a;
     }
+    const oldLen = a.shape.elements.length;
     const els = [...a.shape.elements];
     const holes = [...(a.shape.holes ?? [])];
     while (els.length < numIdx) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       holes.push(els.length); // 越界写增长段是 hole（原生 [1].x=3 中间槽不存在）
       els.push(undef());
     }
@@ -571,6 +579,9 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 写 hole 位置：槽被填实，清除 hole 标记
     const hi = holes.indexOf(numIdx);
     if (hi >= 0) holes.splice(hi, 1);
+    if (activeEvalRuntimeBudgetCount !== 0 && els.length > oldLen) {
+      noteHeapBytes((els.length - oldLen) * 16 + 32);
+    }
     // 就地写回：别名（const b=a）同步（JS 引用语义）。rest 槽随形状迁移
     // （写前缀位 / 恰写前缀末的下一位都不改变尾段语义）
     a.shape = {
@@ -631,6 +642,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
             : merged;
       }
       markKeySetOpenAbs(a);
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
       a.shape = {
         ...shape,
         index: {
@@ -666,6 +678,7 @@ function $idxSetInner(a: Abs, i: Abs, value: Abs): Abs {
     // 的尾域并入元素域）
     noteHeapWrite(a);
     a.shape = widenTupleToArr(a.shape.elements, a.shape.holes, value, a.shape.rest, a.shape.readonly === true);
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
     a.conf = confJoin(a.conf, "path");
     invalidateLenTerm(a);
     clearStaleTermPred(a);

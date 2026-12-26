@@ -29,13 +29,21 @@ export type EvalRuntimeBudget = {
   maxWrites?: number;
   /** Abs object allocations (abs()/obj() creation points). */
   maxAllocations?: number;
+  /** Approximate cumulative heap bytes allocated/expanded by evaluated code. */
+  maxHeapBytes?: number;
   /** Wall-clock budget in milliseconds measured from budget installation. */
   maxWallMs?: number;
   /** Cooperative cancellation token checked at every boundary. */
   signal?: EvalCancelSignalLike | null;
 };
 
-export type EvalRuntimeAbortKind = "steps" | "writes" | "allocations" | "wall" | "cancel";
+export type EvalRuntimeAbortKind =
+  | "steps"
+  | "writes"
+  | "allocations"
+  | "heap"
+  | "wall"
+  | "cancel";
 
 export type EvalRuntimeAbortDetails = {
   limit?: number;
@@ -77,12 +85,14 @@ export type EvalRuntimeBudgetState = {
   maxSteps: number | null;
   maxWrites: number | null;
   maxAllocations: number | null;
+  maxHeapBytes: number | null;
   maxWallMs: number | null;
   deadlineAt: number | null;
   signal: EvalCancelSignalLike | null;
   steps: number;
   writes: number;
   allocations: number;
+  heapBytes: number;
   startedAt: number;
   tripped: EvalRuntimeAbortKind | null;
   error: EvalRuntimeAbortError | null;
@@ -97,10 +107,12 @@ export type EvalRuntimeBudgetStats = {
   steps: number;
   writes: number;
   allocations: number;
+  heapBytes: number;
   elapsedMs: number;
   maxSteps: number | null;
   maxWrites: number | null;
   maxAllocations: number | null;
+  maxHeapBytes: number | null;
   maxWallMs: number | null;
   tripped: EvalRuntimeAbortKind | null;
   signalAborted: boolean;
@@ -119,22 +131,29 @@ export let activeEvalRuntimeBudgetCount = 0;
  * through eval-store while keeping the default path a single zero check.
  */
 let evalRuntimeWriteHook: (() => void) | null = null;
-let evalRuntimeAllocationHook: (() => void) | null = null;
+let evalRuntimeAllocationHook: ((estimatedBytes: number) => void) | null = null;
+let evalRuntimeHeapHook: ((estimatedBytes: number) => void) | null = null;
 
 export function setEvalRuntimeBoundaryHooks(hooks: {
   write: (() => void) | null;
-  allocation: (() => void) | null;
+  allocation: ((estimatedBytes: number) => void) | null;
+  heap?: ((estimatedBytes: number) => void) | null;
 }): void {
   evalRuntimeWriteHook = hooks.write;
   evalRuntimeAllocationHook = hooks.allocation;
+  evalRuntimeHeapHook = hooks.heap ?? null;
 }
 
 export function notifyEvalRuntimeWriteBoundary(): void {
   if (activeEvalRuntimeBudgetCount !== 0) evalRuntimeWriteHook?.();
 }
 
-export function notifyEvalRuntimeAllocationBoundary(): void {
-  if (activeEvalRuntimeBudgetCount !== 0) evalRuntimeAllocationHook?.();
+export function notifyEvalRuntimeAllocationBoundary(estimatedBytes = 0): void {
+  if (activeEvalRuntimeBudgetCount !== 0) evalRuntimeAllocationHook?.(estimatedBytes);
+}
+
+export function notifyEvalRuntimeHeapBoundary(estimatedBytes: number): void {
+  if (activeEvalRuntimeBudgetCount !== 0) evalRuntimeHeapHook?.(estimatedBytes);
 }
 
 export function attachEvalRuntimeBudgetState(state: EvalRuntimeBudgetState): void {
@@ -212,12 +231,14 @@ export function createEvalRuntimeBudgetState(
   const maxSteps = validateLimit(budget.maxSteps, "maxSteps");
   const maxWrites = validateLimit(budget.maxWrites, "maxWrites");
   const maxAllocations = validateLimit(budget.maxAllocations, "maxAllocations");
+  const maxHeapBytes = validateLimit(budget.maxHeapBytes, "maxHeapBytes");
   const maxWallMs = validateLimit(budget.maxWallMs, "maxWallMs");
   const signal = readSignal(budget.signal);
   if (
     maxSteps === null &&
     maxWrites === null &&
     maxAllocations === null &&
+    maxHeapBytes === null &&
     maxWallMs === null &&
     signal === null
   ) {
@@ -228,12 +249,14 @@ export function createEvalRuntimeBudgetState(
     maxSteps,
     maxWrites,
     maxAllocations,
+    maxHeapBytes,
     maxWallMs,
     deadlineAt: maxWallMs === null ? null : startedAt + maxWallMs,
     signal,
     steps: 0,
     writes: 0,
     allocations: 0,
+    heapBytes: 0,
     startedAt,
     tripped: null,
     error: null,
@@ -254,6 +277,7 @@ export function cloneEvalRuntimeBudgetConfigState(
     source.maxSteps !== null ||
     source.maxWrites !== null ||
     source.maxAllocations !== null ||
+    source.maxHeapBytes !== null ||
     source.maxWallMs !== null;
   if (!hasLimit && source.signal === null) return null;
   const startedAt = Date.now();
@@ -261,12 +285,14 @@ export function cloneEvalRuntimeBudgetConfigState(
     maxSteps: source.maxSteps,
     maxWrites: source.maxWrites,
     maxAllocations: source.maxAllocations,
+    maxHeapBytes: source.maxHeapBytes,
     maxWallMs: source.maxWallMs,
     deadlineAt: source.maxWallMs === null ? null : startedAt + source.maxWallMs,
     signal: source.signal,
     steps: 0,
     writes: 0,
     allocations: 0,
+    heapBytes: 0,
     startedAt,
     tripped: null,
     error: null,
@@ -288,12 +314,14 @@ export function tightenEvalRuntimeBudgetState(
   const maxSteps = validateLimit(budget.maxSteps, "maxSteps");
   const maxWrites = validateLimit(budget.maxWrites, "maxWrites");
   const maxAllocations = validateLimit(budget.maxAllocations, "maxAllocations");
+  const maxHeapBytes = validateLimit(budget.maxHeapBytes, "maxHeapBytes");
   const maxWallMs = validateLimit(budget.maxWallMs, "maxWallMs");
   const signal = readSignal(budget.signal);
   if (
     maxSteps === null &&
     maxWrites === null &&
     maxAllocations === null &&
+    maxHeapBytes === null &&
     maxWallMs === null &&
     signal === null
   ) {
@@ -303,6 +331,7 @@ export function tightenEvalRuntimeBudgetState(
     maxSteps: state.maxSteps,
     maxWrites: state.maxWrites,
     maxAllocations: state.maxAllocations,
+    maxHeapBytes: state.maxHeapBytes,
     maxWallMs: state.maxWallMs,
     deadlineAt: state.deadlineAt,
     signal: state.signal,
@@ -317,6 +346,10 @@ export function tightenEvalRuntimeBudgetState(
     state.maxAllocations =
       state.maxAllocations === null ? maxAllocations : Math.min(state.maxAllocations, maxAllocations);
   }
+  if (maxHeapBytes !== null) {
+    state.maxHeapBytes =
+      state.maxHeapBytes === null ? maxHeapBytes : Math.min(state.maxHeapBytes, maxHeapBytes);
+  }
   if (maxWallMs !== null) {
     const deadline = Date.now() + maxWallMs;
     state.deadlineAt = state.deadlineAt === null ? deadline : Math.min(state.deadlineAt, deadline);
@@ -330,6 +363,7 @@ export function tightenEvalRuntimeBudgetState(
     state.maxSteps = prev.maxSteps;
     state.maxWrites = prev.maxWrites;
     state.maxAllocations = prev.maxAllocations;
+    state.maxHeapBytes = prev.maxHeapBytes;
     state.maxWallMs = prev.maxWallMs;
     state.deadlineAt = prev.deadlineAt;
     state.signal = prev.signal;
@@ -347,6 +381,8 @@ function abortMessage(
       return `evaluation runtime budget exceeded (writes: ${details.observed ?? "?"} > maxWrites=${details.limit ?? "?"})`;
     case "allocations":
       return `evaluation runtime budget exceeded (allocations: ${details.observed ?? "?"} > maxAllocations=${details.limit ?? "?"})`;
+    case "heap":
+      return `evaluation runtime budget exceeded (heapBytes: ${details.observed ?? "?"} > maxHeapBytes=${details.limit ?? "?"})`;
     case "wall":
       return `evaluation wall-clock budget exceeded (maxWallMs=${details.limit ?? "?"})`;
     case "cancel":
@@ -404,14 +440,39 @@ export function chargeEvalRuntimeWrite(state: EvalRuntimeBudgetState): void {
   }
 }
 
-export function chargeEvalRuntimeAllocation(state: EvalRuntimeBudgetState): void {
+export function chargeEvalRuntimeAllocation(
+  state: EvalRuntimeBudgetState,
+  estimatedBytes = 0,
+): void {
   if (state.latched) return;
   checkEvalRuntimeBudgetAbort(state);
   const observed = ++state.allocations;
+  if (estimatedBytes > 0) state.heapBytes += estimatedBytes;
   if (state.maxAllocations !== null && observed > state.maxAllocations) {
     tripEvalRuntimeBudget(state, "allocations", {
       limit: state.maxAllocations,
       observed,
+    });
+  }
+  if (state.maxHeapBytes !== null && state.heapBytes > state.maxHeapBytes) {
+    tripEvalRuntimeBudget(state, "heap", {
+      limit: state.maxHeapBytes,
+      observed: state.heapBytes,
+    });
+  }
+}
+
+export function chargeEvalRuntimeHeap(
+  state: EvalRuntimeBudgetState,
+  estimatedBytes: number,
+): void {
+  if (state.latched || estimatedBytes <= 0) return;
+  checkEvalRuntimeBudgetAbort(state);
+  state.heapBytes += estimatedBytes;
+  if (state.maxHeapBytes !== null && state.heapBytes > state.maxHeapBytes) {
+    tripEvalRuntimeBudget(state, "heap", {
+      limit: state.maxHeapBytes,
+      observed: state.heapBytes,
     });
   }
 }
@@ -423,10 +484,12 @@ export function evalRuntimeBudgetStatsOf(
     steps: state.steps,
     writes: state.writes,
     allocations: state.allocations,
+    heapBytes: state.heapBytes,
     elapsedMs: Math.max(0, Date.now() - state.startedAt),
     maxSteps: state.maxSteps,
     maxWrites: state.maxWrites,
     maxAllocations: state.maxAllocations,
+    maxHeapBytes: state.maxHeapBytes,
     maxWallMs: state.maxWallMs,
     tripped: state.tripped,
     signalAborted: isSignalAborted(state.signal),
@@ -450,16 +513,18 @@ function parseEnvLimit(name: string): number | undefined {
   return Math.floor(value);
 }
 
-/** Build env-configured budget (`NUDO_EVAL_MAX_STEPS/WRITES/ALLOCATIONS/WALL_MS`). */
+/** Build env-configured budget (`NUDO_EVAL_MAX_STEPS/WRITES/ALLOCATIONS/HEAP_BYTES/WALL_MS`). */
 export function evalRuntimeBudgetFromEnv(): EvalRuntimeBudget | null {
   const maxSteps = parseEnvLimit("NUDO_EVAL_MAX_STEPS");
   const maxWrites = parseEnvLimit("NUDO_EVAL_MAX_WRITES");
   const maxAllocations = parseEnvLimit("NUDO_EVAL_MAX_ALLOCATIONS");
+  const maxHeapBytes = parseEnvLimit("NUDO_EVAL_MAX_HEAP_BYTES");
   const maxWallMs = parseEnvLimit("NUDO_EVAL_MAX_WALL_MS");
   if (
     maxSteps === undefined &&
     maxWrites === undefined &&
     maxAllocations === undefined &&
+    maxHeapBytes === undefined &&
     maxWallMs === undefined
   ) {
     return null;
@@ -468,6 +533,7 @@ export function evalRuntimeBudgetFromEnv(): EvalRuntimeBudget | null {
     ...(maxSteps !== undefined ? { maxSteps } : {}),
     ...(maxWrites !== undefined ? { maxWrites } : {}),
     ...(maxAllocations !== undefined ? { maxAllocations } : {}),
+    ...(maxHeapBytes !== undefined ? { maxHeapBytes } : {}),
     ...(maxWallMs !== undefined ? { maxWallMs } : {}),
   };
 }

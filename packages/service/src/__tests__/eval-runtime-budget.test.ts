@@ -17,6 +17,7 @@ const ENV_KEYS = [
   "NUDO_EVAL_MAX_STEPS",
   "NUDO_EVAL_MAX_WRITES",
   "NUDO_EVAL_MAX_ALLOCATIONS",
+  "NUDO_EVAL_MAX_HEAP_BYTES",
   "NUDO_EVAL_MAX_WALL_MS",
 ] as const;
 
@@ -72,6 +73,27 @@ export function sum(n) {
       expect(aborted!.message).toContain("steps");
       expect(evalFailures.some((f) => f.reason === "eval-aborted")).toBe(true);
       const fn = analysis.functions.find((f) => f.name === "sum");
+      expect(fn).toBeDefined();
+    });
+  });
+
+  it("env max heap bytes aborts allocation-heavy analysis with a heap diagnostic", () => {
+    setEnv({ NUDO_EVAL_MAX_HEAP_BYTES: "1" });
+    withTmpProject("nudo-eval-budget-heap-", (dir) => {
+      const file = join(dir, "alloc.js");
+      const source = `// @nudo:case "alloc" (8)
+export function build(n) {
+  const out = {};
+  for (let i = 0; i < n; i++) out["k" + i] = { i };
+  return out;
+}
+`;
+      const { analysis, evalFailures } = analyzeFileWithEvalFailures(file, source);
+      const aborted = analysis.diagnostics.find((d) => d.code === "nudo:eval-aborted");
+      expect(aborted).toBeDefined();
+      expect(aborted!.message).toContain("heapBytes");
+      expect(evalFailures.some((f) => f.reason === "eval-aborted")).toBe(true);
+      const fn = analysis.functions.find((f) => f.name === "build");
       expect(fn).toBeDefined();
     });
   });

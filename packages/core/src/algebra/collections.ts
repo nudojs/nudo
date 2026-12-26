@@ -8,6 +8,7 @@ import type { Abs } from "./abs.ts";
 import { currentEvalStore } from "./state/eval-store.ts";
 import { activeEvalRuntimeBudgetCount } from "./state/eval-runtime-budget.ts";
 import { runtimeWriteBoundary } from "./state/eval-runtime-guard.ts";
+import { noteHeapBytes } from "./state/heap-birth.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
 import { objOf, joinAbs, joinValuesFold } from "./objects.ts";
 import { undefAbs } from "./hof.ts";
@@ -471,7 +472,10 @@ export function beginCollectionFork(): void {
 }
 
 export function noteCollectionWrite(id: object): void {
-  if (activeEvalRuntimeBudgetCount !== 0) runtimeWriteBoundary();
+  if (activeEvalRuntimeBudgetCount !== 0) {
+    runtimeWriteBoundary();
+    noteHeapBytes(32);
+  }
   const stack = currentForkTouchedStack();
   const i = stack.length - 1;
   if (i < 0) return;
@@ -1177,6 +1181,7 @@ function initWeakMapTable(table: MapTable, iterable: Abs | undefined): void {
     return;
   }
   for (const el of from.els) {
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
     const keyInfo = weakMapEntryKey(el);
     const value = weakMapEntryValue(el);
     if (keyInfo.keyUnknown) {
@@ -1219,6 +1224,7 @@ export function makeMapAbs(iterable?: Abs): Abs {
   // BUG-230：抽象/未知可迭代的条目表只是代表 ⇒ 基数未知（size/has 不折确定值）
   if (!from.exact) table.cardinalityUnknown = true;
   for (const el of from.els) {
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
     // Map 构造接收 entry 元组 [k, v] 时拆开；否则整段作 value、key 未建模。
     // Bug 8：一元/零元组也是合法条目（缺省键/值 ≡ undefined——native
     // new Map([["a"]]).size === new Map([[]]).size === 1），此前 ≥2 元组
@@ -1273,6 +1279,7 @@ export function makeSetAbs(iterable?: Abs): Abs {
   // BUG-230：代表元素只定元素类型；基数未知 ⇒ size/has 不得折确定值
   if (!from.exact) table.cardinalityUnknown = true;
   for (const el of from.els) {
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
     const lk = litKeyOf(el);
     if (isLitKey(lk)) {
       if (seen.has(lk)) continue;

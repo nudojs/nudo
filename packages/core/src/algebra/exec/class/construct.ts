@@ -50,6 +50,8 @@ import { typedArrayElementOf, numPrim } from "../../builtins/shared.ts";
 import { $set } from "../runtime/containers/guarded-entry.ts";
 import { asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
@@ -991,6 +993,7 @@ export function $new(
   args: Abs[],
   typeHint?: Abs,
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // BUG-368：host 面的 `Array` 是原生函数（非 Abs）⇒ 类型实参提示在
   // 宿主分支会被丢掉。按名折叠到同一构造器模型。
   if (typeHint && typeof cls === "function" && cls.name === "Array") {

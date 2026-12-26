@@ -161,7 +161,9 @@ import { $call } from "../../call.ts";
 
 import { evalSumMembers, evalSumMembersInPlace } from "../sum-parts.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
-import { markHeapShared } from "../../../state/heap-birth.ts";
+import { markHeapShared, noteHeapBytes } from "../../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../../state/heap-side-tables.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
@@ -1865,6 +1867,7 @@ function setArrayExpando(o: Abs, key: string, value: Abs): void {
     m = new Map();
     arrayExpandoSlots.set(o, m);
   }
+  if (activeEvalRuntimeBudgetCount !== 0 && !m.has(key)) noteHeapBytes(48);
   m.set(key, value);
 }
 function arrayExpandoOf(o: Abs, key: string): Abs | undefined {
@@ -2742,6 +2745,9 @@ function setBrandInstanceMember(ctx: SetCtx): Abs | undefined {
     const becomesOwn = prevSlot?.inherited === true && !opts?.internal;
     // 堆事务屏障：brand 递归跟踪内层 obj 的即时状态（写前快照基线）。
     noteHeapWrite(o);
+    if (activeEvalRuntimeBudgetCount !== 0 && (prevSlot === undefined || becomesOwn)) {
+      noteHeapBytes(48);
+    }
     if (becomesOwn) delete inner.shape.slots[key];
     // 原地写 ⇒ 不再是声明面的原型实例：摘除身份。带 qid 的 brand 按身份取键，
     // 写后若仍同键，fork 两臂「写了 / 没写」的副本会在 join 里被并成一个成员。
@@ -2836,6 +2842,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
         }
         if (v > TUPLE_MATERIALIZE_CAP) {
           o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest, o.shape.readonly === true);
+          if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
           o.conf = confJoin(o.conf, "path");
           invalidateLenTerm(o);
           clearStaleTermPred(o);
@@ -2856,6 +2863,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
             elements: els,
             ...(o.shape.readonly === true ? { readonly: true as const } : {}),
           };
+          if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes((v - n) * 16 + 32);
           clearStaleTermPred(o);
           return o;
         }
@@ -2863,17 +2871,24 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       } else if (v > TUPLE_MATERIALIZE_CAP) {
         // 合法但巨大：不物化巨 tuple
         o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, undefined, o.shape.readonly === true);
+        if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
         o.conf = confJoin(o.conf, "path");
         invalidateLenTerm(o);
         clearStaleTermPred(o);
         return o;
       }
-      const els = o.shape.elements.slice(0, v);
-      while (els.length < v) els.push($lit(undefined));
-      // 截断过滤 + 延长新增：延长部分（[oldLen, v)）全是 hole
       const oldLen = o.shape.elements.length;
+      const els = o.shape.elements.slice(0, v);
+      while (els.length < v) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+        els.push($lit(undefined));
+      }
+      // 截断过滤 + 延长新增：延长部分（[oldLen, v)）全是 hole
       const holes = (o.shape.holes ?? []).filter((h) => h < v);
       for (let h = oldLen; h < v; h++) holes.push(h);
+      if (activeEvalRuntimeBudgetCount !== 0 && v > oldLen) {
+        noteHeapBytes((v - oldLen) * 16 + 32);
+      }
       // 就地写回（引用语义：别名同步；rest 元组截到前缀之内 ⇒ 定长）
       o.shape = {
         k: "tuple",
@@ -2940,7 +2955,9 @@ function setFnMember({ o, key, value }: SetCtx): Abs | undefined {
     const st = extStateOf(o);
     if (st === "frozen") throwStrictWrite();
     if ((st === "sealed" || st === "nonext") && !hasFnOwnKey(o, key)) throwStrictWrite();
+    const hadSlot = o.shape.slots !== undefined && Object.prototype.hasOwnProperty.call(o.shape.slots, key);
     noteHeapWrite(o);
+    if (activeEvalRuntimeBudgetCount !== 0 && !hadSlot) noteHeapBytes(48);
     if (o.shape.slots === undefined) {
       o.shape = { ...o.shape, slots: {} };
       userFnSlots.add(o);
@@ -3050,6 +3067,9 @@ function setObjMember({ o, key, value, opts }: SetCtx): Abs {
   // 末尾）⇒ 先删槽再写回。
   const prevSlot = getSlot(shape.slots, key);
   noteHeapWrite(o);
+  if (activeEvalRuntimeBudgetCount !== 0 && (prevSlot === undefined || prevSlot.inherited === true)) {
+    noteHeapBytes(48);
+  }
   if (prevSlot?.inherited === true && !opts?.internal) delete shape.slots[key];
   setSlot(shape.slots, key, {
     value: asAbsVal(value),

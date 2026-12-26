@@ -47,6 +47,8 @@ import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { NudoThrow, isNudoThrow } from "../../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { litTruth } from "../../state/runtime-state.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
 import { registerGenElements, registerGenDrain, matchIterElements, genDrainViewOf } from "../../state/match-iter.ts";
 import {
@@ -161,6 +163,7 @@ function drainPulls(pull: () => IterStep): IterRest {
   const els: Abs[] = [];
   let tail: Abs | undefined;
   for (;;) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     const s = pull();
     if (s.k === "done") break;
     if (s.k === "maybe") {
@@ -649,8 +652,12 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
   const helperFn = (apply: (args: Abs[]) => Abs): Abs =>
     absFunction([], { body: noBody, apply }, { ctor: false });
   /** 已校验回调的调用（创建期校验对齐原生「先校验后迭代」）。 */
-  const runCb = (fn: Abs | undefined, cbArgs: Abs[]): Abs =>
-    fn === undefined ? unknown : applyCallbackValue(fn, cbArgs, emptyEnv(), pTrue, defaultLeakBudget);
+  const runCb = (fn: Abs | undefined, cbArgs: Abs[]): Abs => {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+    return fn === undefined
+      ? unknown
+      : applyCallbackValue(fn, cbArgs, emptyEnv(), pTrue, defaultLeakBudget);
+  };
   /** 终端面元素序列：长度不可判时尾部域作为代表元素并入（sound 单代表）。 */
   const terminalItems = (r: IterRest): Abs[] =>
     r.tail === undefined ? r.els : [...r.els, r.tail];

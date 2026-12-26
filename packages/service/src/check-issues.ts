@@ -515,7 +515,7 @@ export function foldEvalGateFailures(
       code: DIAG.evalAborted,
       message: `${filePath} — evaluation aborted (runtime budget or cancellation): ${detail}; the gate could not decide this file`,
       suggestion:
-        "the analysis stopped at a runtime budget/cancellation boundary — raise the runtime budget (NUDO_EVAL_MAX_STEPS / NUDO_EVAL_MAX_WRITES / NUDO_EVAL_MAX_ALLOCATIONS / NUDO_EVAL_MAX_WALL_MS or the programmatic EvalRuntimeBudget) or rerun without cancelling",
+        "the analysis stopped at a runtime budget/cancellation boundary — raise the runtime budget (NUDO_EVAL_MAX_STEPS / NUDO_EVAL_MAX_WRITES / NUDO_EVAL_MAX_ALLOCATIONS / NUDO_EVAL_MAX_HEAP_BYTES / NUDO_EVAL_MAX_WALL_MS or the programmatic EvalRuntimeBudget) or rerun without cancelling",
     });
     lines.push(
       `error: analysis failed for ${filePath}: evaluation aborted ×${abortedFailures.length} — ${detail}`,

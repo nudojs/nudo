@@ -48,7 +48,7 @@ export function evalRuntimeAbortDiagnostics(
       suggestions: [
         r.kind === "cancel"
           ? "cancellation was requested during analysis; rerun without aborting"
-          : "raise the runtime budget (maxSteps/maxWrites/maxAllocations/maxWallMs or NUDO_EVAL_MAX_*) or simplify the analyzed code",
+          : "raise the runtime budget (maxSteps/maxWrites/maxAllocations/maxHeapBytes/maxWallMs or NUDO_EVAL_MAX_*) or simplify the analyzed code",
       ],
     });
   }

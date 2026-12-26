@@ -12,6 +12,7 @@ import {
   activeEvalRuntimeBudgetCount,
   attachEvalRuntimeBudgetState,
   chargeEvalRuntimeAllocation,
+  chargeEvalRuntimeHeap,
   chargeEvalRuntimeStep,
   chargeEvalRuntimeWrite,
   checkEvalRuntimeBudgetAbort,
@@ -280,9 +281,14 @@ export function runtimeWriteBoundary(): void {
   withActiveBudgetState(chargeEvalRuntimeWrite);
 }
 
-/** Charge one Abs allocation boundary against the active budget. */
-export function runtimeAllocationBoundary(): void {
-  withActiveBudgetState(chargeEvalRuntimeAllocation);
+/** Charge one Abs allocation boundary (and estimated allocated bytes). */
+export function runtimeAllocationBoundary(estimatedBytes = 0): void {
+  withActiveBudgetState((state) => chargeEvalRuntimeAllocation(state, estimatedBytes));
+}
+
+/** Charge estimated heap bytes at container allocation/expansion boundaries. */
+export function runtimeHeapBoundary(estimatedBytes: number): void {
+  withActiveBudgetState((state) => chargeEvalRuntimeHeap(state, estimatedBytes));
 }
 
 /** Check cancellation / deadline / tripped state without incrementing a counter. */
@@ -293,6 +299,7 @@ export function runtimeAbortCheckpoint(): void {
 setEvalRuntimeBoundaryHooks({
   write: runtimeWriteBoundary,
   allocation: runtimeAllocationBoundary,
+  heap: runtimeHeapBoundary,
 });
 
 export {

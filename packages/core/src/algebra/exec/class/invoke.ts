@@ -273,6 +273,7 @@ export function $invokeKey(
 ): Abs {
   const k = invokeKeySlotOf(key);
   if (k === undefined) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     // 键不可折叠：诚实 unknown。实参仍须求值（原生：实参在调用前求值）——
     // thunk 形态须显式触发（副作用不丢）。
     if (typeof args === "function") args();
@@ -286,6 +287,7 @@ export function $invokeKey(
   if (k === "@@iterator" && symbolKey) {
     const it = iteratorFaceOf(thisVal);
     if (it !== undefined) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       if (typeof args === "function") args();
       return it;
     }

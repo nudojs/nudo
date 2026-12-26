@@ -26,6 +26,8 @@ import { isMapAbs, isSetAbs, setElementsAbs, mapEntriesAbs } from "../collection
 import { applyCallbackValue, undefAbs, asAbs, validateCallableArg } from "../hof.ts";
 import { numericBounds } from "../arithmetic.ts";
 import { isNullishLitAbs } from "../state/abs-predicates.ts";
+import { activeEvalRuntimeBudgetCount } from "../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../state/eval-runtime-guard.ts";
 import { tupleJoinParts } from "./tuple-join.ts";
 import { markFreshInstance } from "../key/instance-id.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
@@ -233,6 +235,7 @@ function evalArrayFrom(args: Abs[]): Abs {
   // 缺省（未给第三实参）⇒ undefined ≡ 旧行为（strict this）。
   const thisArg = args[2];
   const mapOne = (el: Abs, i: Abs): Abs => {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     if (!hasMapFn) return el;
     return applyCallbackValue(
       mapFn,

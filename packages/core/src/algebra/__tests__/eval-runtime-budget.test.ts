@@ -142,6 +142,62 @@ describe("runtime budget boundaries", () => {
     expect(result?.result.shape.k).toBe("unknown");
   });
 
+  it("aborts on maxHeapBytes during allocation and reports estimated heap stats", () => {
+    const exports = runTranspiled(OBJ_LOOP_SRC, { mode: "analyze" });
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalRuntimeBudget({ maxHeapBytes: 200 }, () => {
+        const { out, fallbacks } = collectFallbacks(() =>
+          callTranspiledExportFull(exports, "f", [numLit(20)]),
+        );
+        result = out;
+        const stats = getEvalRuntimeBudgetStats();
+        expect(stats?.tripped).toBe("heap");
+        expect(stats?.maxHeapBytes).toBe(200);
+        expect(stats?.heapBytes).toBeGreaterThan(200);
+        expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+  });
+
+  it("maxHeapBytes counts container expansion boundaries during array growth", () => {
+    const src = `export function grow(n) {
+      const out = [];
+      for (let i = 0; i < n; i++) out.push(i);
+      return out;
+    }`;
+    const exports = runTranspiled(src, { mode: "analyze" });
+    let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+    runWithCollectorScopeSync(() => {
+      withEvalRuntimeBudget({ maxHeapBytes: 400 }, () => {
+        result = callTranspiledExportFull(exports, "grow", [numLit(40)]);
+        const stats = getEvalRuntimeBudgetStats();
+        expect(stats?.tripped).toBe("heap");
+        expect(stats?.heapBytes).toBeGreaterThan(400);
+      });
+    });
+    expect(result?.result.shape.k).toBe("unknown");
+  });
+
+  it("inherits maxHeapBytes with fresh counters in a new scope and tightens nested limits", () => {
+    const restoreOuter = installEvalRuntimeBudget({ maxHeapBytes: 4096 });
+    try {
+      const scoped = runWithCollectorScopeSync(() => getEvalRuntimeBudgetStats());
+      expect(scoped?.maxHeapBytes).toBe(4096);
+      expect(scoped?.heapBytes).toBe(0);
+    } finally {
+      restoreOuter();
+    }
+    withEvalRuntimeBudget({ maxHeapBytes: 4096 }, () => {
+      expect(getEvalRuntimeBudgetStats()?.maxHeapBytes).toBe(4096);
+      const restoreInner = installEvalRuntimeBudget({ maxHeapBytes: 512 });
+      expect(getEvalRuntimeBudgetStats()?.maxHeapBytes).toBe(512);
+      restoreInner();
+      expect(getEvalRuntimeBudgetStats()?.maxHeapBytes).toBe(4096);
+    });
+  });
+
   it("honors runtimeBudget/cancelSignal options on export and module APIs", () => {
     const exports = runTranspiled(LOOP_SRC, { mode: "analyze" });
     const { out, fallbacks } = collectFallbacks(() =>
@@ -174,6 +230,48 @@ describe("runtime budget boundaries", () => {
       });
     });
     expect(result?.result.shape.k).toBe("unknown");
+  });
+
+  it("charges cooperative ticks on new, computed invoke early paths, and collection helpers", () => {
+    const cases: Array<{ src: string; fn: string; budget: number }> = [
+      {
+        src: `export function f() { function C() { this.x = 1; } return new C().x; }`,
+        fn: "f",
+        budget: 0,
+      },
+      {
+        src: `export function f(o, k) { return o[k](); }`,
+        fn: "f",
+        budget: 0,
+      },
+      {
+        src: `export function f() { return [1, 2, 3].map((x) => x + 1); }`,
+        fn: "f",
+        budget: 2,
+      },
+      {
+        src: `export function f() { return Array.from([1, 2, 3], (x) => x + 1); }`,
+        fn: "f",
+        budget: 2,
+      },
+    ];
+    for (const tc of cases) {
+      resetEngineCaches();
+      const exports = runTranspiled(tc.src, { mode: "analyze" });
+      const args = tc.fn === "f" && tc.src.includes("o[k]") ? [anyAbs, anyAbs] : [];
+      let result: ReturnType<typeof callTranspiledExportFull> | undefined;
+      runWithCollectorScopeSync(() => {
+        withEvalRuntimeBudget({ maxSteps: tc.budget }, () => {
+          const { out, fallbacks } = collectFallbacks(() =>
+            callTranspiledExportFull(exports, tc.fn, args),
+          );
+          result = out;
+          expect(getEvalRuntimeBudgetStats()?.tripped).toBe("steps");
+          expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+        });
+      });
+      expect(result?.result.shape.k).toBe("unknown");
+    }
   });
 });
 
