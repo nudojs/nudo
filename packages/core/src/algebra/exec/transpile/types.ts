@@ -318,13 +318,15 @@ export interface FlowCtx {
    */
   yieldCatchWrites?: readonly string[];
   /**
-   * Nearest enclosing catch body replay descriptor for fallback generator
-   * `.throw()` (only emitted when the catch body is replay-safe). `fn` is a
-   * generated `(err) => { ... }` thunk; `finalCount` records how many active
-   * finalizers existed at catch entry so runtime can refuse replay when an
-   * inner try/finally must run before the catch.
+   * Active catch body replay descriptors (outer → inner) for fallback
+   * generator `.throw()`. Each entry's `fn` is a generated `(err) => { ... }`
+   * thunk (when the catch body is replay-safe); `finalCount` records how many
+   * active finalizers existed when entering that catch, so the runtime can
+   * order inner pre-catch finalizers before it and outer finalizers after it.
+   * An entry without `fn` marks an unreplayable active catch (conservative
+   * fallback if reached).
    */
-  yieldCatchReplay?: { fn?: string; finalCount: number };
+  yieldCatchReplay?: readonly { fn?: string; finalCount: number }[];
   /**
    * Root marker for a generator function body (set at the four `$gen`
    * emission sites). `transpileFnBodyStmts` consumes it once at the function
@@ -334,8 +336,14 @@ export interface FlowCtx {
   genCatchReplayRoot?: boolean;
   /** Direct terminal try keys safe for catch replay (nodeSourceKey). */
   genCatchReplayTryKeys?: ReadonlySet<string>;
-  /** Direct terminal delegate `yield*` keys (nodeSourceKey). */
+  /** Terminal-position delegate `yield*` keys (nodeSourceKey). */
   genTailSafeYieldStarKeys?: ReadonlySet<string>;
+  /**
+   * Delegate `yield*` keys whose following statements are a pure/constant
+   * continuation (literal yields / side-effect-free reads / constant return),
+   * so resuming an absorbed delegate `.throw()` stays exact.
+   */
+  genResumeSafeYieldStarKeys?: ReadonlySet<string>;
   /** 分支/循环体内深度（赋值记录 conditional 标记；inLoop 也计入） */
   conditionalFlow?: number;
   /**

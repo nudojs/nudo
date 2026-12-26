@@ -34,6 +34,7 @@ import {
   YIELD_CATCH_RETHROWS,
   YIELD_CATCH_THROWS,
   YIELD_FINALLY_THROWS,
+  YIELD_FINALLY_UNSAFE,
 } from "../../yield-bits.ts";
 import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
 
@@ -168,11 +169,14 @@ export function emitTryStatement(
       }
     });
   }
+  const finUnsafe =
+    stmt.finalizer != null && !finalizerReplaySafe(stmt.finalizer as Node);
   const finBits = stmt.finalizer
     ? YIELD_TRY_FINALLY |
       (fin!.yields ? YIELD_FINALLY_YIELDS : 0) |
       (fin!.returns ? YIELD_FINALLY_RETURNS : 0) |
-      (finalizerThrows ? YIELD_FINALLY_THROWS : 0)
+      (finalizerThrows ? YIELD_FINALLY_THROWS : 0) |
+      (finUnsafe ? YIELD_FINALLY_UNSAFE : 0)
     : 0;
   // R1a：catch 静态事实（finalizerBits 同口径：含 yield / 含 return /
   // 可能 rethrow）——描述**最近** enclosing catch 的吸收结局，故本 try
@@ -232,19 +236,30 @@ export function emitTryStatement(
     finVar !== undefined
       ? [...(opts.yieldFinalizers ?? []), finVar]
       : opts.yieldFinalizers;
-  // Replayable catch body for fallback generator `.throw()`: only direct
-  // terminal try/catch in a generator root, no outer active catch (a throw
-  // from the catch could be caught outer; conservative), and a replay-safe
-  // catch body (no yield/return/break/continue/await/var).
+  // Replayable catch body for fallback generator `.throw()`: terminal try/catch
+  // chain in a generator root, replay-safe catch body (no yield/return/break/
+  // continue/await/var), and a try block containing yields. Outer active
+  // catches are allowed: the runtime replays the chain (inner → outer) and
+  // falls back conservatively only when an unreplayable catch is reached.
   const catchReplayVar =
     stmt.handler != null &&
-    ((opts.yieldTryCtx ?? 0) & YIELD_TRY_CATCH) === 0 &&
     opts.genCatchReplayTryKeys?.has(nodeSourceKey(stmt)) === true &&
     hasLocalYield(stmt.block) &&
     finalizerReplaySafe(stmt.handler.body as Node)
       ? internalTmpName(`__nudoCatch_${tmpNo}`, opts)
       : undefined;
   const catchReplayFinalCount = activeFinals?.length ?? 0;
+  const outerCatchReplays = opts.yieldCatchReplay ?? [];
+  const catchReplayChain =
+    stmt.handler && hasLocalYield(stmt.block)
+      ? [
+          ...outerCatchReplays,
+          {
+            ...(catchReplayVar !== undefined ? { fn: catchReplayVar } : {}),
+            finalCount: catchReplayFinalCount,
+          },
+        ]
+      : outerCatchReplays;
   const innerYieldCtx =
     ((opts.yieldTryCtx ?? 0) & ~(YIELD_CATCH_RETURNS | YIELD_CATCH_YIELDS | YIELD_CATCH_RETHROWS | YIELD_CATCH_THROWS)) | finBits | catchFacts;
   const tryOpts: TranspileOptions = {
@@ -261,16 +276,7 @@ export function emitTryStatement(
     ...(activeCatchWrites !== undefined && activeCatchWrites.length > 0
       ? { yieldCatchWrites: activeCatchWrites }
       : {}),
-    ...(stmt.handler
-      ? hasLocalYield(stmt.block)
-        ? {
-            yieldCatchReplay: {
-              ...(catchReplayVar !== undefined ? { fn: catchReplayVar } : {}),
-              finalCount: catchReplayFinalCount,
-            },
-          }
-        : { yieldCatchReplay: undefined }
-      : {}),
+    ...(catchReplayChain.length > 0 ? { yieldCatchReplay: catchReplayChain } : {}),
   };
   // Bug 148：try 体是**块作用域**——其内声明的 const 在本作用域内不可再赋
   // （此前名单缺失 ⇒ 赋值直写不抛 + throws 域折 never ⇒ L2 假绿）。

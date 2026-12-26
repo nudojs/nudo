@@ -295,7 +295,7 @@ describe("fallback .throw 进 catch：安全重放与可重放 finalizer", () =>
     expect(formatAbs(r.result)).toBe("unknown  #opaque");
   });
 
-  it("内层 finalizer 先于外层 catch：顺序不可安全重放，保持 unknown", () => {
+  it("内层 finalizer 先于外层 catch：按 native 顺序重放精确 12", () => {
     const r = call(`export function f() {
       let n = 0;
       function* g() {
@@ -306,7 +306,7 @@ describe("fallback .throw 进 catch：安全重放与可重放 finalizer", () =>
       it.throw(new Error("x"));
       return n;
     }`);
-    expect(formatAbs(r.result)).toBe("unknown  #opaque");
+    expect(formatAbs(r.result)).toBe("12  #exact");
   });
 
   it("catch 写入被安全重放 finalizer 覆盖 ⇒ 精确 finalizer 写值", () => {

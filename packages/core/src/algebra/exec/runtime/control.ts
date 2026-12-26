@@ -94,12 +94,15 @@ export interface GenYieldCollector {
    */
   catchWrites: Array<readonly string[]>;
   /**
-   * Per-yield nearest replayable catch descriptor `[fn, finalCount]` (runtime
-   * fallback `.throw()`). Missing entries keep the conservative widen path.
+   * Per-yield active catch replay chain (outermost→innermost), each entry
+   * `[fn, finalCount]` (runtime fallback `.throw()`). `fn === undefined` marks
+   * an unreplayable catch; the runtime stays conservative when it is active.
    */
-  catchReplays: Array<readonly [((err: Abs) => void) | undefined, number] | undefined>;
+  catchReplays: Array<readonly (readonly [((err: Abs) => void) | undefined, number])[] | undefined>;
   /** Per-yield flag: delegate `yield*` sits in a provably terminal tail. */
   starTailSafe: boolean[];
+  /** Per-yield flag: delegate `yield*` has a pure/constant continuation. */
+  starResumeSafe: boolean[];
   /** True when collecting an async generator body (async `yield*` hint). */
   asyncMode?: boolean;
 }
@@ -159,6 +162,7 @@ export function withIsolatedYields<T>(fn: () => T): { v: T; ys: GenYieldCollecto
     catchWrites: [],
     catchReplays: [],
     starTailSafe: [],
+    starResumeSafe: [],
     asyncMode: top.asyncMode,
   };
   yieldStack[yieldStack.length - 1] = armYs;
@@ -182,6 +186,7 @@ export function mergeArmYields(armYsList: Array<GenYieldCollector | null>): void
     top.catchWrites.push(...concrete[0]!.catchWrites);
     top.catchReplays.push(...concrete[0]!.catchReplays);
     top.starTailSafe.push(...concrete[0]!.starTailSafe);
+    top.starResumeSafe.push(...concrete[0]!.starResumeSafe);
     return;
   }
   // 多臂：join 各臂 yield 序列，并标记路径敏感
@@ -199,6 +204,7 @@ export function mergeArmYields(armYsList: Array<GenYieldCollector | null>): void
     top.catchWrites.push(...ys.catchWrites);
     top.catchReplays.push(...ys.catchReplays);
     top.starTailSafe.push(...ys.starTailSafe);
+    top.starResumeSafe.push(...ys.starResumeSafe);
   }
 }
 

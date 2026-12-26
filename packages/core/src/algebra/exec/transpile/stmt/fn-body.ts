@@ -741,10 +741,12 @@ function transpileFnBodyStmtsInner(
   const declaredOuterNext = unionNameSets(varOpts.declaredOuter, shadowNames);
   let genCatchReplayTryKeys = opts.genCatchReplayTryKeys;
   let genTailSafeYieldStarKeys = opts.genTailSafeYieldStarKeys;
+  let genResumeSafeYieldStarKeys = opts.genResumeSafeYieldStarKeys;
   if (varScope) {
     if (opts.genCatchReplayRoot) {
       const tryKeys = new Set<string>();
       const starKeys = new Set<string>();
+      const resumeStarKeys = new Set<string>();
       const safeReturnArg = (arg: unknown): boolean => {
         if (arg == null) return true;
         const a = arg as {
@@ -766,37 +768,163 @@ function transpileFnBodyStmtsInner(
         }
         return false;
       };
-      const trailingSafe = (from: number): boolean => {
-        for (let j = from; j < stmts.length; j++) {
-          const s = stmts[j]! as { type?: string; argument?: unknown };
+      const constantExpr = (arg: unknown): boolean => {
+        if (arg == null) return true;
+        const a = arg as {
+          type?: string;
+          expression?: unknown;
+          argument?: unknown;
+          left?: unknown;
+          right?: unknown;
+          test?: unknown;
+          consequent?: unknown;
+          alternate?: unknown;
+          operator?: string;
+          expressions?: unknown[];
+        };
+        if (typeof a.type !== "string") return false;
+        if (a.type.endsWith("Literal")) return true;
+        if (a.type === "TemplateLiteral") {
+          return (a.expressions?.length ?? 0) === 0;
+        }
+        if (a.type === "UnaryExpression") {
+          return a.operator !== "delete" && constantExpr(a.argument);
+        }
+        if (a.type === "BinaryExpression" || a.type === "LogicalExpression") {
+          return constantExpr(a.left) && constantExpr(a.right);
+        }
+        if (a.type === "ConditionalExpression") {
+          return constantExpr(a.test) && constantExpr(a.consequent) && constantExpr(a.alternate);
+        }
+        if (a.type === "ParenthesizedExpression" || a.type === "TSAsExpression") {
+          return constantExpr(a.expression);
+        }
+        return false;
+      };
+      const pureReadExpr = (arg: unknown): boolean => {
+        if (constantExpr(arg)) return true;
+        if (arg == null || typeof arg !== "object") return false;
+        const a = arg as {
+          type?: string;
+          expression?: unknown;
+          argument?: unknown;
+          left?: unknown;
+          right?: unknown;
+          test?: unknown;
+          consequent?: unknown;
+          alternate?: unknown;
+          operator?: string;
+          expressions?: unknown[];
+        };
+        if (a.type === "Identifier") return true;
+        if (a.type === "UnaryExpression") {
+          return a.operator !== "delete" && pureReadExpr(a.argument);
+        }
+        if (a.type === "BinaryExpression" || a.type === "LogicalExpression") {
+          return pureReadExpr(a.left) && pureReadExpr(a.right);
+        }
+        if (a.type === "ConditionalExpression") {
+          return pureReadExpr(a.test) && pureReadExpr(a.consequent) && pureReadExpr(a.alternate);
+        }
+        if (a.type === "ParenthesizedExpression" || a.type === "TSAsExpression") {
+          return pureReadExpr(a.expression);
+        }
+        if (a.type === "TemplateLiteral") {
+          return (a.expressions ?? []).every(pureReadExpr);
+        }
+        if (a.type === "SequenceExpression") {
+          return (a.expressions ?? []).every(pureReadExpr);
+        }
+        return false;
+      };
+      const trailingSafe = (list: unknown[], from: number): boolean => {
+        for (let j = from; j < list.length; j++) {
+          const s = list[j]! as { type?: string; argument?: unknown };
           if (s.type === "EmptyStatement") continue;
           if (s.type === "ReturnStatement" && safeReturnArg(s.argument)) continue;
           return false;
         }
         return true;
       };
+      // Terminal tail scan: direct top-level try/catch and yield* remain the
+      // entry points, and nested try/catch blocks inside a terminal try (outer
+      // catch chains) are marked when their own continuation is terminal-safe.
+      const scanTerminalBlock = (list: unknown[]): void => {
+        for (let i = 0; i < list.length; i++) {
+          if (!trailingSafe(list, i + 1)) continue;
+          const s = list[i]! as {
+            type?: string;
+            handler?: unknown;
+            block?: unknown;
+            expression?: unknown;
+            argument?: unknown;
+          };
+          if (s.type === "BlockStatement") {
+            const body = (s as { body?: unknown }).body;
+            if (Array.isArray(body)) scanTerminalBlock(body);
+            continue;
+          }
+          if (s.type === "TryStatement") {
+            if (s.handler != null) tryKeys.add(nodeSourceKey(s));
+            const block = s.block as { body?: unknown } | undefined;
+            if (block?.body !== undefined) {
+              const body = block.body;
+              if (Array.isArray(body)) scanTerminalBlock(body);
+            }
+            continue;
+          }
+          const y =
+            s.type === "ExpressionStatement"
+              ? (s.expression as { type?: string; delegate?: boolean } | undefined)
+              : s.type === "ReturnStatement"
+                ? (s.argument as { type?: string; delegate?: boolean } | null | undefined)
+                : undefined;
+          if (y?.type === "YieldExpression" && y.delegate === true) {
+            starKeys.add(nodeSourceKey(y));
+          }
+        }
+      };
+      scanTerminalBlock(stmts);
+      const resumeSafeFrom = (from: number): boolean => {
+        for (let j = from; j < stmts.length; j++) {
+          const s = stmts[j]! as {
+            type?: string;
+            expression?: unknown;
+            argument?: unknown;
+          };
+          if (s.type === "EmptyStatement") continue;
+          if (s.type === "ReturnStatement") {
+            return constantExpr(s.argument);
+          }
+          if (s.type !== "ExpressionStatement") return false;
+          const e = s.expression as {
+            type?: string;
+            delegate?: boolean;
+            argument?: unknown;
+          } | null | undefined;
+          if (e?.type === "YieldExpression") {
+            if (e.delegate === true) return false;
+            if (!constantExpr(e.argument)) return false;
+            continue;
+          }
+          if (!pureReadExpr(e)) return false;
+        }
+        return true;
+      };
       for (let i = 0; i < stmts.length; i++) {
-        if (!trailingSafe(i + 1)) continue;
-        const s = stmts[i]! as { type?: string; handler?: unknown; expression?: unknown; argument?: unknown };
-        if (s.type === "TryStatement" && s.handler != null) {
-          tryKeys.add(nodeSourceKey(s));
-          continue;
-        }
-        const y =
-          s.type === "ExpressionStatement"
-            ? (s.expression as { type?: string; delegate?: boolean } | undefined)
-            : s.type === "ReturnStatement"
-              ? (s.argument as { type?: string; delegate?: boolean } | null | undefined)
-              : undefined;
-        if (y?.type === "YieldExpression" && y.delegate === true) {
-          starKeys.add(nodeSourceKey(y));
-        }
+        const s = stmts[i]! as { type?: string; expression?: unknown };
+        if (s.type !== "ExpressionStatement") continue;
+        const y = s.expression as { type?: string; delegate?: boolean } | null | undefined;
+        if (y?.type !== "YieldExpression" || y.delegate !== true) continue;
+        if (resumeSafeFrom(i + 1)) resumeStarKeys.add(nodeSourceKey(y));
       }
       genCatchReplayTryKeys = tryKeys.size > 0 ? tryKeys : undefined;
       genTailSafeYieldStarKeys = starKeys.size > 0 ? starKeys : undefined;
+      genResumeSafeYieldStarKeys = resumeStarKeys.size > 0 ? resumeStarKeys : undefined;
     } else {
       genCatchReplayTryKeys = undefined;
       genTailSafeYieldStarKeys = undefined;
+      genResumeSafeYieldStarKeys = undefined;
     }
   }
   const scopedOpts: TranspileOptions = {
@@ -804,6 +932,7 @@ function transpileFnBodyStmtsInner(
     genCatchReplayRoot: undefined,
     genCatchReplayTryKeys,
     genTailSafeYieldStarKeys,
+    genResumeSafeYieldStarKeys,
     constNames: computeConstScope(stmts, varOpts.constNames),
     // fork 臂内被调命名函数的自由写解析面（见 types.ts 的 scopeFns）：本层
     // 函数声明并入、形参/本层词法名遮蔽的名字从表里扣除。

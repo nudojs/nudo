@@ -410,32 +410,45 @@ export function transpileOperatorExpr(
       const catchReplay = opts.yieldCatchReplay;
       const tailSafe =
         expr.delegate && opts.genTailSafeYieldStarKeys?.has(nodeSourceKey(expr)) === true;
+      const resumeSafe =
+        expr.delegate && opts.genResumeSafeYieldStarKeys?.has(nodeSourceKey(expr)) === true;
       const hasFinals = finals !== undefined && finals.length > 0;
       const hasCatchWrites = catchWrites !== undefined && catchWrites.length > 0;
-      const hasCatchReplay = catchReplay !== undefined;
+      const hasCatchReplay = catchReplay !== undefined && catchReplay.length > 0;
       const needExtra =
-        yctx !== 0 || hasFinals || hasCatchWrites || hasCatchReplay || tailSafe;
+        yctx !== 0 ||
+        hasFinals ||
+        hasCatchWrites ||
+        hasCatchReplay ||
+        tailSafe ||
+        resumeSafe;
       let extra = "";
       if (needExtra) {
         const parts: string[] = [String(yctx)];
-        if (hasFinals || hasCatchWrites || hasCatchReplay || tailSafe) {
+        if (hasFinals || hasCatchWrites || hasCatchReplay || tailSafe || resumeSafe) {
           parts.push(hasFinals ? `[${finals.join(", ")}]` : "[]");
         }
-        if (hasCatchWrites || hasCatchReplay || tailSafe) {
+        if (hasCatchWrites || hasCatchReplay || tailSafe || resumeSafe) {
           parts.push(
             hasCatchWrites
               ? `[${catchWrites.map((n) => JSON.stringify(n)).join(", ")}]`
               : "[]",
           );
         }
-        if (hasCatchReplay || tailSafe) {
-          parts.push(
-            hasCatchReplay
-              ? `[${catchReplay.fn ?? "undefined"}, ${catchReplay.finalCount}]`
-              : "undefined",
-          );
+        if (hasCatchReplay || tailSafe || resumeSafe) {
+          const entries = hasCatchReplay
+            ? catchReplay.map((r) => `[${r.fn ?? "undefined"}, ${r.finalCount}]`)
+            : [];
+          const encoded =
+            entries.length === 0
+              ? "undefined"
+              : entries.length === 1
+                ? entries[0]!
+                : `[${entries.join(", ")}]`;
+          parts.push(encoded);
         }
-        if (tailSafe) parts.push("true");
+        if (tailSafe || resumeSafe) parts.push(tailSafe ? "true" : "false");
+        if (resumeSafe) parts.push("true");
         extra = `, ${parts.join(", ")}`;
       }
       if (expr.delegate) {

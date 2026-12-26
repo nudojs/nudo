@@ -25,6 +25,8 @@ export interface GenSuspendHooks {
   widen?: (names: readonly string[]) => void;
   /** Widen every captured outer free-write binding to `unknown`. */
   widenAll?: () => void;
+  /** Captured outer free-write binding names (same order as capture()). */
+  names?: readonly string[];
 }
 
 export interface GenSuspendFrame {

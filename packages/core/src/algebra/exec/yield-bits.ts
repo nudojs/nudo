@@ -35,3 +35,7 @@ export const YIELD_DELEGATED_GEN = 128;
 /** ABS-13：finalizer 含 `throw` 语句（abrupt completion 时可覆盖原完成——
  *  无法精确重放时至少记 may-throw，不得把可能抛出当成正常完成）。 */
 export const YIELD_FINALLY_THROWS = 256;
+/** ABS-13 扩展：活动 finalizer 中至少一个不能安全抽成 replay thunk
+ *  （含 yield/return/break/continue/await/var）。存在时 runtime 不得用
+ *  安全子集 finalizer 列表替代全部 finalizer 语义（fail-closed）。 */
+export const YIELD_FINALLY_UNSAFE = 1024;

@@ -1262,7 +1262,8 @@ export function genSuspendTail(
     `{ capture: () => { const ${memo} = new WeakMap(); return [${captures}]; }, ` +
     `restore: (${vals}) => { const ${restoreMemo} = new WeakMap(); ${restores} }, ` +
     `widen: (${widenNames}) => { ${widens} }, ` +
-    `widenAll: () => { ${widenAll} } }`
+    `widenAll: () => { ${widenAll} }, ` +
+    `names: [${names.map((n) => JSON.stringify(n)).join(", ")}] }`
   );
 }
 
