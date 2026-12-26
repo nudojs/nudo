@@ -975,7 +975,38 @@ async promise/`yield*` ×4、未启动 abrupt ×4、catch 宽化/finalizer ×4�
 的 catch+finally 用例收窄为 `true`；`gen-suspend-replay.test.ts` 捕获计数含
 `pre`（2 挂起点+终态+pre=4）。
 
-**剩余诚实边界**：catch 体不重放（写外层绑定保守 `unknown`）；委托 `.throw`
-进入内层 catch 只返回保守未知结果；`finally` 含 `yield`/`return` 维持 ABS-13
-保守口径；fallback 任意宿主调用非绑定副作用仍整体在首次消费点（未全量 CPS）；
-抽象多臂 yield 序列段号不可逐路径区分。
+**2026-12-26 第二轮剩余边界**：安全 replay 子集之外的 catch（外层 catch
+链、catch 含 `yield`/`return`/`await`、inner pre-catch finalizer）仍保守宽化；
+委托 `.throw` 仅 terminal-tail 外层完成精确，非 terminal 外层续体宽化捕获绑定；
+`finally` 含 `yield`/`return` 维持 ABS-13 保守口径；fallback 任意宿主调用非绑定
+副作用仍整体在首次消费点（未全量 CPS）；抽象多臂 yield 序列段号不可逐路径区分。
+
+---
+
+## 2026-12-26 · 安全 catch replay 与 delegate `.throw` 内层 catch
+
+**目标**：在不引入全量 CPS 的前提下，闭合 fallback generator `.throw()` 的 catch
+体副作用与 `yield*` 委托 `.throw()` 进入内层 catch 的可局部判定路径。
+
+**落地**：
+
+1. **安全 catch-body replay**：转译器为直接 terminal generator `try/catch`
+   （catch 无 `yield`/`return`/`break`/`continue`/`await`/`var`、无外层活动 catch）
+   发射 replay thunk；运行时恢复挂起点后执行 catch thunk，使 catch 写入与软
+   may-throw 在 `.throw()` 步落盘，并区分 definite catch-body throw。finalizer
+   按 pre-/post-catch 顺序拆分；已完成后生成器的重复 `.throw()` 不再重放。
+2. **delegate `.throw` 内层 catch 精度**：新增 generator `throwAt` rewind
+   registry（与 `returnAt` 同形）。`yield*` 委托 `.throw(e)` 在消费步重放真实内层
+   `.throw` 路径：内层 catch 写入/抛出可精确传播、definite throw 经外层
+   catch/finalizer 处理；terminal 匹配 `yield*` 完成折 `done: true`；非 terminal
+   或不安全续体宽化捕获绑定并保守返回 unknown。
+3. **局部元数据保持**：fork/单臂 yield 合并保留 per-yield `finals`、catch replay
+   descriptors 与 tail-safe delegate flags；新增 `widenAll` 钩子用于 delegate
+   无 replay 时保守宽化捕获。
+
+**回归**：`gen-local-timing.test.ts` 33 例（新增 13 例 catch/delegate 回归，
+更新 2 例）；生成器/转译/try/cell 定向 25 文件 / 565 tests 通过；全仓 changed
+测试无 core/generator 失败（仅既有环境敏感 service 测试失败）。
+
+**剩余边界**：见上方 2026-12-26 第二轮剩余边界；全量 fallback CPS、任意宿主
+副作用时序、`finally` 含 `yield`/`return` 仍不在当前架构内推进。

@@ -371,7 +371,7 @@ Context: [L2 — entry throws](../guides/check.md#l2--entry-throws) · [`nudo:mo
 evaluation runtime budget exceeded (steps: 4 > maxSteps=3)
 ```
 
-Runtime budgets (`EvalRuntimeBudget` / `runTranspiled` options / `NUDO_EVAL_MAX_STEPS`, `NUDO_EVAL_MAX_WRITES`, `NUDO_EVAL_MAX_ALLOCATIONS`, `NUDO_EVAL_MAX_WALL_MS`) and cooperative cancellation (`AbortSignal` / `withEvalCancelSignal`) stop evaluation at generated/runtime boundaries instead of running unbounded. The analyzer reports this warning so the unknown result is explained; the check gate treats an incomplete evaluation as fail-closed instead of a silent pass.
+Runtime budgets (`EvalRuntimeBudget` / `runTranspiled` options / `NUDO_EVAL_MAX_STEPS`, `NUDO_EVAL_MAX_WRITES`, `NUDO_EVAL_MAX_ALLOCATIONS`, `NUDO_EVAL_MAX_HEAP_BYTES`, `NUDO_EVAL_MAX_WALL_MS`) and cooperative cancellation (`AbortSignal` / `withEvalCancelSignal`) stop evaluation at generated/runtime boundaries instead of running unbounded. `maxHeapBytes` is an approximate cumulative allocation/expansion estimate, not live RSS. The analyzer reports this warning so the unknown result is explained; the check gate treats an incomplete evaluation as fail-closed instead of a silent pass.
 
 **Fix:** raise the runtime budget, simplify the analyzed code/loop, or rerun without cancelling. Budget/cancel state is fresh per evaluation scope (one store's budget does not leak into another).
 

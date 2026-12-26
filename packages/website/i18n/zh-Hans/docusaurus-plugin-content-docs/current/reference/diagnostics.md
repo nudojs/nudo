@@ -361,7 +361,7 @@ Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nud
 evaluation runtime budget exceeded (steps: 4 > maxSteps=3)
 ```
 
-运行时预算（`EvalRuntimeBudget` / `runTranspiled` 选项 / `NUDO_EVAL_MAX_STEPS`、`NUDO_EVAL_MAX_WRITES`、`NUDO_EVAL_MAX_ALLOCATIONS`、`NUDO_EVAL_MAX_WALL_MS`）与协作取消（`AbortSignal` / `withEvalCancelSignal`）在生成/运行时边界中止求值，而不是无界运行。分析器报本条 warning 解释 unknown 的成因；check 门禁把未完成的求值按 fail-closed 处理，而不是静默通过。
+运行时预算（`EvalRuntimeBudget` / `runTranspiled` 选项 / `NUDO_EVAL_MAX_STEPS`、`NUDO_EVAL_MAX_WRITES`、`NUDO_EVAL_MAX_ALLOCATIONS`、`NUDO_EVAL_MAX_HEAP_BYTES`、`NUDO_EVAL_MAX_WALL_MS`）与协作取消（`AbortSignal` / `withEvalCancelSignal`）在生成/运行时边界中止求值，而不是无界运行。`maxHeapBytes` 是累计分配/扩展估算，不是 live RSS。分析器报本条 warning 解释 unknown 的成因；check 门禁把未完成的求值按 fail-closed 处理，而不是静默通过。
 
 **修复：** 抬高运行时预算、简化被分析代码/循环，或去掉取消信号后重跑。预算/取消状态按求值作用域独立（一个 store 的预算不会泄漏到另一个）。
 

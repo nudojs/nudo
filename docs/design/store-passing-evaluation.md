@@ -1052,8 +1052,82 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   其余身份/缓存/事务内部/宿主会话表由 `scripts/heap-side-table-classifications.json`
   分类并由 `heap-side-table-audit.test.ts` 机审；`$copy`/static snapshot 仍保留给
   非 cell 化路径、小图实参和逃逸值。
-- 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、
-  multi-declarator/解构 classic `for (let …)`、解构 classic `for (var …)`、混合
-  cell/non-cell `for-of/in` 解构（整体不 cell 化；循环头发射器仍正确写回）、ESM
-  target 导出不 cell 化。生成器 fallback 全量 CPS 仍未做；本轮只补了 cell 感知的
-  快照/回放。
+- 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、模块顶层
+  `for (var …)`、混合 cell/non-cell `for-of/in` 赋值/`var` 解构（all-or-nothing 非 cell
+  路径）、自引用 header、ESM target 导出不 cell 化；生成器 fallback 全量 CPS 仍未做。
+
+## 9. 2026-12-26 当前架构剩余硬化（六个独立切片）
+
+> 全部在现有“转译 JS + Node/V8 + EvalStore + cell”架构内完成，未改经典不可变
+> store-passing 模型 A。每个切片独立提交。
+
+### 9.1 cell 剩余 lowering 与冷路径性能
+
+- **覆盖**：classic `for (let …)` multi-declarator/解构头走 per-iteration store cell +
+  局部别名（含无 `update` 的 CreatePerIterationEnvironment、init/TDZ/顺序/break/continue）；
+  classic `for (var …)` 解构头走函数级共享 cell 并在声明位按序写入；混合 cell/non-cell
+  `for-of/in` `let` 解构按绑定逐项 cell。assignment-pattern / `var` 混合组保持
+  all-or-nothing 非 cell fail-closed；模块顶层 `for (var …)`、class/function 绑定、直接
+  `eval`/`with`、自引用 header、ESM target 导出仍 fail-closed。
+- **冷性能**：`cloneAstWithMap` 只克隆 dirty 子树并共享未变只读子树（仅复制需改容器数组）；
+  父映射按 selected occurrence 路径裁剪；无 pattern 头跳过 for-left pattern 扫描；预扫减少
+  分配；cell runtime 用字面量槽 shape / 直接内部槽 / 惰性 normalize。
+  `bench-cell.mts` 同夹具对照：cold transpose off 17.4→14.6ms、on 25.0→19.2ms（on/off
+  1.44→1.31）、warm on 10.1→8.2ms、cold analyze 221.9→175.6ms、`$cellSet/$cellGet`
+  55→40ns、cell join 1025→851ns；fresh distinct-file paired cold lowering 3.64→3.15ms
+  （1.155×）。绝对数受宿主负载影响；残余为首次建索引/预扫、LRU≤8、cell 每次分配。
+
+### 9.2 残余快照 / COW 精修
+
+- `prunePendingGroups` 增加无分配快路径（仅在发现死组/需裁剪时构造新数组）；pending
+  materialize/reachability 直接迭代 record，去掉每 record 包装对象；路径复制 parent link
+  改为单父/数组紧凑形式；`mapViewChildrenOf` 写回前比较避免无变化赋值；snapshot view 叶槽
+  记录共享（排除 `open` / `lastIndex` 槽）；注入可达性遍历改 BFS。
+- 微基（`bench-snapshot.mts`）：17/33/65 节点 `$snap` 约 5.7/8.4/10.3→3.0/4.3/7.1–11.9µs；
+  500 snapshots 3.53→2.53–3.06ms；2000 snapshots 19.7→10.2–16.9ms；注入结果 path copy
+  261→134–156µs。仍保留循环 unpack、generator restore、逃逸臂值、注入模块深基线、
+  D1 宿主实参、`structuredClone` 等有意 `$copy` 边界；>32 节点调用实参惰性 COW 的
+  batch/observer 成本保留。
+
+### 9.3 EvalRuntimeBudget 覆盖与近似堆预算
+
+- 新增 `maxHeapBytes`（`EvalRuntimeBudget` / `RunTranspiledOptions.runtimeBudget` /
+  `NUDO_EVAL_MAX_HEAP_BYTES`），统计字段 `EvalRuntimeBudgetStats.heapBytes`，
+  超限 `tripped: "heap"`；在 Abs 分配（`noteHeapBorn`）和容器/集合扩展边界按估算字节
+  累计，默认无 budget 时保持零开销快路径。
+- 协作 tick 扩展到 `$new`/`$super`/super method/computed invoke、数组 HOF/`Array.from`
+  回调、iterator helper 终止循环及容器扩展循环；保留 per-scope 配置继承/收紧、latched
+  abort、cancel 与 `nudo:eval-aborted`。**诚实边界**：`maxHeapBytes` 是累计估算，不是
+  live RSS；部分 post-birth 填充和 `$copy` 内联填充可能少计；host/native 内建内部不可抢占。
+
+### 9.4 生成器 catch replay 与 delegate `.throw`
+
+- 直接 terminal generator `try/catch`（catch 无 `yield`/`return`/`break`/`continue`/
+  `await`/`var`、无外层活动 catch）发射 replay thunk；fallback `.throw()` 恢复挂起点后执行
+  catch，使写入/软 may-throw 在 `.throw()` 步落盘并区分确定抛出；finalizer 按 pre-/post-catch
+  拆分，完成后的 `.throw()` 不重复重放。
+- 新增 `throwAt` rewind registry：`yield*` 委托 `.throw(e)` 在消费步重放真实内层 `.throw`
+  路径，内层 catch 写入/抛出可精确传播；terminal 匹配折 `done:true`，非 terminal/不安全
+  continuation 宽化捕获绑定。
+- 剩余：安全 replay 子集之外仍保守宽化（外层 catch 链、catch 含 yield/return/await、inner
+  pre-catch finalizer）；delegate `.throw` 仅 terminal-tail 外层完成精确；全量 CPS 与
+  `finally` 含 `yield`/`return` 仍不做。详见 `generator-laziness.md`。
+
+### 9.5 A10 局部精度
+
+- 已闭合：`format.ts` construct-only fn 渲染 `new (...) => …`；标准 ES 全局函数值
+  （`parseInt`/`parseFloat`/`isNaN`/`isFinite`/URI/`atob`/`btoa`/`escape`/`unescape`）
+  `typeof` 映射为函数域；抽象 RegExp `exec` 返回 `null | match-array`（`m[0]` string、
+  未知 capture 槽 `string | undefined`）；TypedArray `.BYTES_PER_ELEMENT` 按家族返回精确常量。
+- 复核：`globalThis` capabilities 与 `new Set(xs)[0]` 已闭合。仍保留：`forEach` shadow /
+  maybeAbsent collection 回落快照、未建模 DOM/Node 宿主函数值注解落 `any`、未知模式
+  capture 读保守 `string | undefined`。
+
+### 9.6 验证与门禁
+
+- `vitest run --changed HEAD~6 --maxWorkers=4`：**1019 files / 13,946 passed / 1 expected
+  fail / 4 todo**（覆盖六个切片）。
+- `pnpm run lint` / `lint:tests` / `lint:hygiene`：通过（修复了 cell 冷路径缓存中
+  `parentMap` narrowing 的 lint 错误）。
+- 各切片定向回归：cell 69、snapshot/budget 44+249、generator 33（更广 25 文件/565）、
+  A10 10 文件/248；详见各提交与测试文件。
