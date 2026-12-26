@@ -246,4 +246,62 @@ describe("pending snapshot group bookkeeping", () => {
     expect(numOf(slotValue(slotValue(snaps[last]!, "t"), "v"))).toBe(last);
     expect(numOf(slotValue(targets[last]!, "v"))).toBe(555);
   });
+
+  it("write checkpoints keep all-live pending groups and their lookup maps intact", () => {
+    const root = objOf({ target: { value: objOf({ v: { value: numLit(1) } }) } });
+    const rootSlots = (root.shape as ObjShape).slots;
+    for (let i = 0; i < 20; i++) rootSlots[`s${i}`] = { value: objOf({ v: { value: numLit(i) } }) };
+    const snap = $snap(root);
+    const other = objOf({ y: { value: numLit(0) } });
+    for (let i = 0; i < 130; i++) {
+      noteHeapWrite(other);
+      setSlot((other.shape as ObjShape).slots, "y", { value: numLit(i + 1) });
+    }
+    expect(pendingSnapshotDebugForTest().groups).toBe(1);
+    const target = slotValue(root, "target");
+    noteHeapWrite(target);
+    setSlot((target.shape as ObjShape).slots, "v", { value: numLit(2) });
+    expect(numOf(slotValue(slotValue(snap, "target"), "v"))).toBe(1);
+    expect(numOf(slotValue(target, "v"))).toBe(2);
+  });
+
+  it("path-copy isolates every aliased parent path to a written target", () => {
+    const target = objOf({ x: { value: numLit(1) } });
+    const left = objOf({ target: { value: target } });
+    const right = objOf({ target: { value: target } });
+    const spec: Record<string, { value: Abs }> = {
+      left: { value: left },
+      right: { value: right },
+    };
+    for (let i = 0; i < 10; i++) spec[`f${i}`] = { value: objOf({ v: { value: numLit(i) } }) };
+    const root = objOf(spec);
+    const snap = $snap(root);
+    noteHeapWrite(target);
+    setSlot((target.shape as ObjShape).slots, "x", { value: numLit(9) });
+
+    const snapLeft = slotValue(snap, "left");
+    const snapRight = slotValue(snap, "right");
+    expect(snapLeft).not.toBe(left);
+    expect(snapRight).not.toBe(right);
+    const snapTarget = slotValue(snapLeft, "target");
+    expect(snapTarget).not.toBe(target);
+    expect(slotValue(snapRight, "target")).toBe(snapTarget);
+    expect(numOf(slotValue(snapTarget, "x"))).toBe(1);
+    expect(numOf(slotValue(target, "x"))).toBe(9);
+    expect(slotValue(snap, "f0")).toBe(spec.f0!.value);
+  });
+
+  it("leaf slot records shared by snapshot views stay isolated from lastIndex updates", () => {
+    const node = objOf({
+      stable: { value: numLit(1), readonly: true },
+      lastIndex: { value: numLit(0) },
+    });
+    const snap = $snap(node);
+    expect(slotOf(snap, "stable").readonly).toBe(true);
+    // regexp runtime mutates the lastIndex slot record in place; the snapshot
+    // must keep its own record instead of observing the later write.
+    slotOf(node, "lastIndex").value = numLit(7);
+    expect(numOf(slotValue(snap, "lastIndex"))).toBe(0);
+    expect(numOf(slotValue(node, "lastIndex"))).toBe(7);
+  });
 });

@@ -189,7 +189,8 @@ function mapViewChildrenOf(view: Abs, mapChild: (child: Abs) => Abs): void {
       for (const k in slots) {
         if (!Object.prototype.hasOwnProperty.call(slots, k)) continue;
         const slot = slots[k]!;
-        slot.value = mapChild(slot.value);
+        const mapped = mapChild(slot.value);
+        if (mapped !== slot.value) slot.value = mapped;
       }
       if (s.index) {
         s.index.key = mapChild(s.index.key);
@@ -213,7 +214,8 @@ function mapViewChildrenOf(view: Abs, mapChild: (child: Abs) => Abs): void {
         for (const k in s.slots) {
           if (!Object.prototype.hasOwnProperty.call(s.slots, k)) continue;
           const slot = s.slots[k]!;
-          slot.value = mapChild(slot.value);
+          const mapped = mapChild(slot.value);
+          if (mapped !== slot.value) slot.value = mapped;
         }
       }
       break;
@@ -265,30 +267,37 @@ function isolateChildrenOf(
   });
 }
 
-type LiveRecord = { source: Abs | undefined; snap: Abs };
-
-function liveRecordsOf(group: PendingGroup): LiveRecord[] {
-  const out: LiveRecord[] = [];
+function materializeGroup(group: PendingGroup): void {
+  const memo = group.isoMemo;
+  let anyLive = false;
   for (const rec of group.records) {
     const snap = rec.snapRef.deref();
     if (!snap) continue;
-    out.push({ source: rec.sourceRef.deref(), snap });
+    anyLive = true;
+    const source = rec.sourceRef.deref();
+    if (source) memo.set(source as object, snap);
+    group.privateNodes.add(snap as object);
   }
-  return out;
-}
-
-function materializeGroup(group: PendingGroup): void {
-  const live = liveRecordsOf(group);
-  if (live.length === 0) return;
-  const memo = group.isoMemo;
-  for (const rec of live) {
-    if (rec.source) memo.set(rec.source as object, rec.snap);
-    group.privateNodes.add(rec.snap as object);
-  }
+  if (!anyLive) return;
   const done = new WeakSet<object>();
   const created: Abs[] = [];
-  for (const rec of live) {
-    isolateChildrenOf(rec.snap, memo, group.privateNodes, done, created);
+  for (const rec of group.records) {
+    const snap = rec.snapRef.deref();
+    if (!snap) continue;
+    isolateChildrenOf(snap, memo, group.privateNodes, done, created);
+  }
+}
+
+type ParentLink = Abs | Abs[];
+
+function addParentLink(parents: Map<Abs, ParentLink>, child: Abs, parent: Abs): void {
+  const cur = parents.get(child);
+  if (cur === undefined) {
+    parents.set(child, parent);
+  } else if (Array.isArray(cur)) {
+    cur.push(parent);
+  } else if (cur !== parent) {
+    parents.set(child, [cur, parent]);
   }
 }
 
@@ -301,25 +310,22 @@ function materializeGroup(group: PendingGroup): void {
  * 目标路径复制并继续保留组。
  */
 function isolateGroupForWrite(group: PendingGroup, target: Abs): "none" | "full" | "path" {
-  const live = liveRecordsOf(group);
-  if (live.length === 0) return "none";
   const nodes = new Set<Abs>();
-  const parents = new Map<Abs, Abs[]>();
-  const stack: Abs[] = live.map((r) => r.snap);
+  const parents = new Map<Abs, ParentLink>();
+  const stack: Abs[] = [];
+  for (const rec of group.records) {
+    const snap = rec.snapRef.deref();
+    if (snap) stack.push(snap);
+  }
+  if (stack.length === 0) return "none";
   while (stack.length > 0) {
     const cur = stack.pop()!;
     if (!isAbsLike(cur) || isLeafShape(cur.shape.k)) continue;
-    const id = cur as object;
     if (nodes.has(cur)) continue;
     nodes.add(cur);
     eachMutableChild(cur, (child) => {
       if (!isAbsLike(child) || isLeafShape(child.shape.k)) return;
-      let ps = parents.get(child);
-      if (!ps) {
-        ps = [];
-        parents.set(child, ps);
-      }
-      ps.push(cur);
+      addParentLink(parents, child, cur);
       if (!nodes.has(child)) stack.push(child);
     });
   }
@@ -336,11 +342,16 @@ function isolateGroupForWrite(group: PendingGroup, target: Abs): "none" | "full"
     const cur = q.pop()!;
     const ps = parents.get(cur);
     if (!ps) continue;
-    for (const p of ps) {
-      if (!ancestors.has(p)) {
-        ancestors.add(p);
-        q.push(p);
+    if (Array.isArray(ps)) {
+      for (const p of ps) {
+        if (!ancestors.has(p)) {
+          ancestors.add(p);
+          q.push(p);
+        }
       }
+    } else if (!ancestors.has(ps)) {
+      ancestors.add(ps);
+      q.push(ps);
     }
   }
 
@@ -385,7 +396,10 @@ function isolateGroupForWrite(group: PendingGroup, target: Abs): "none" | "full"
 function reachableNodeCount(group: PendingGroup): number {
   const seen = new WeakSet<object>();
   const stack: Abs[] = [];
-  for (const rec of liveRecordsOf(group)) stack.push(rec.snap);
+  for (const rec of group.records) {
+    const snap = rec.snapRef.deref();
+    if (snap) stack.push(snap);
+  }
   let count = 0;
   while (stack.length > 0) {
     const cur = stack.pop()!;
@@ -416,28 +430,38 @@ function materializeSmallPendingSnapshots(store: EvalStore): void {
 }
 
 function prunePendingGroups(store: EvalStore): void {
-  if (store.pendingGroups.length === 0) return;
+  const groups = store.pendingGroups;
+  if (groups.length === 0) return;
   let changed = false;
-  const kept: PendingGroup[] = [];
-  for (const g of store.pendingGroups) {
-    const live: PendingRecord[] = [];
+  let kept: PendingGroup[] | undefined;
+  for (let gi = 0; gi < groups.length; gi++) {
+    const g = groups[gi]!;
+    let liveCount = 0;
+    let dead = false;
     for (const rec of g.records) {
-      if (rec.snapRef.deref() !== undefined) live.push(rec);
-      else {
-        rec.reach = undefined;
-        changed = true;
-      }
+      if (rec.snapRef.deref() !== undefined) liveCount++;
+      else dead = true;
     }
-    if (live.length > 0) {
-      if (live.length !== g.records.length) changed = true;
+    if (!dead && liveCount > 0) {
+      if (kept !== undefined) kept.push(g);
+      continue;
+    }
+    changed = true;
+    if (kept === undefined) kept = groups.slice(0, gi);
+    if (liveCount > 0) {
+      const live: PendingRecord[] = [];
+      for (const rec of g.records) {
+        if (rec.snapRef.deref() !== undefined) live.push(rec);
+        else rec.reach = undefined;
+      }
       g.records = live;
       kept.push(g);
     } else {
-      changed = true;
+      for (const rec of g.records) rec.reach = undefined;
     }
   }
   if (changed) {
-    store.pendingGroups = kept;
+    store.pendingGroups = kept ?? [];
     rebuildPendingMaps(store);
   }
 }
@@ -613,8 +637,8 @@ export function absGraphReachesInjected(a: Abs): boolean {
 function graphReachesInjected(a: Abs, targets?: ReadonlyMap<Abs, unknown>): boolean {
   const seen = new Set<object>();
   const stack: Abs[] = [a];
-  while (stack.length > 0) {
-    const cur = stack.pop()!;
+  for (let head = 0; head < stack.length; head++) {
+    const cur = stack[head]!;
     if (!isAbsLike(cur)) continue;
     const id = cur as object;
     if (seen.has(id)) continue;
@@ -884,18 +908,28 @@ function cloneSlotRecord<T extends { value: Abs }>(slot: T): T {
   return { ...slot };
 }
 
-function cloneSlotsMap(slots: Record<string, { value: Abs }>): Record<string, { value: Abs }> {
+function cloneSlotsMap(
+  slots: Record<string, { value: Abs }>,
+  shareLeafSlots: boolean,
+): Record<string, { value: Abs }> {
   const out: Record<string, { value: Abs }> = {};
   for (const k of Object.keys(slots)) {
+    const src = slots[k]!;
+    // Leaf slot records are immutable engine records (only regexp `lastIndex`
+    // is mutated in place), so snapshot views can share them like `$copy`.
+    const slot =
+      shareLeafSlots && k !== "lastIndex" && isLeafShape(src.value.shape.k)
+        ? src
+        : cloneSlotRecord(src);
     if (k === "__proto__") {
       Object.defineProperty(out, k, {
-        value: cloneSlotRecord(slots[k]!),
+        value: slot,
         enumerable: true,
         writable: true,
         configurable: true,
       });
     } else {
-      out[k] = cloneSlotRecord(slots[k]!);
+      out[k] = slot;
     }
   }
   return out;
@@ -914,7 +948,7 @@ export function cloneImmediateShape(s: Shape): Shape {
     case "obj": {
       const shape: Extract<Shape, { k: "obj" }> = {
         k: "obj",
-        slots: cloneSlotsMap(s.slots) as typeof s.slots,
+        slots: cloneSlotsMap(s.slots, s.open !== true) as typeof s.slots,
       };
       if (s.index) shape.index = { ...s.index };
       if (s.open) shape.open = true;
@@ -942,7 +976,7 @@ export function cloneImmediateShape(s: Shape): Shape {
       if (s.optionalParams) shape.optionalParams = s.optionalParams.slice();
       if (s.paramTypes) shape.paramTypes = s.paramTypes.slice();
       if (s.overloads) shape.overloads = s.overloads.map((o) => ({ ...o, paramTypes: o.paramTypes.slice() }));
-      if (s.slots) shape.slots = cloneSlotsMap(s.slots) as typeof s.slots;
+      if (s.slots) shape.slots = cloneSlotsMap(s.slots, true) as typeof s.slots;
       copyOwnSymbolDescriptors(s, shape);
       return shape;
     }
