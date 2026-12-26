@@ -4,18 +4,28 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   abs,
+  and,
   any,
   array,
+  assumeFinite,
   constraintToEntryAbs,
+  eq,
+  gt,
+  lit,
   litC,
+  ne,
+  not,
   nullable,
   num,
   number,
+  or,
+  ptypeof,
   shape,
   str,
   string,
   undefAbs,
   union,
+  v,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -718,5 +728,118 @@ describe("schema runtime — index signatures, fn, eff", () => {
     expect(
       genArgs.safeParse([{ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} }]).success,
     ).toBe(false);
+  });
+});
+
+describe("schema runtime — Abs Pred enforcement", () => {
+  it("enforces supported contract predicates on args and return", async () => {
+    const numeric = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(number().gt(0), "x") }],
+        entryAbs(number().ge(1), "return"),
+      ),
+    );
+    expect(numeric.projection.diagnostics).toEqual([]);
+    const numericArgs = schemaOf(numeric.mod, "FArgs");
+    const numericReturn = schemaOf(numeric.mod, "FReturn");
+    expect(numericArgs.safeParse([1]).success).toBe(true);
+    expect(numericArgs.safeParse([0]).success).toBe(false);
+    expect(numericArgs.safeParse([-1]).success).toBe(false);
+    expect(numericArgs.safeParse([NaN]).success).toBe(false);
+    expect(numericReturn.safeParse(1).success).toBe(true);
+    expect(numericReturn.safeParse(0).success).toBe(false);
+    expect(numericReturn.safeParse(NaN).success).toBe(false);
+
+    const patterned = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(string().startsWith("on").endsWith(".md"), "x") }],
+        entryAbs(string().startsWith("on"), "return"),
+      ),
+    );
+    expect(patterned.projection.diagnostics).toEqual([]);
+    const patternArgs = schemaOf(patterned.mod, "FArgs");
+    const patternReturn = schemaOf(patterned.mod, "FReturn");
+    expect(patternArgs.safeParse(["on.md"]).success).toBe(true);
+    expect(patternArgs.safeParse(["onX"]).success).toBe(false);
+    expect(patternArgs.safeParse(["x.md"]).success).toBe(false);
+    expect(patternArgs.safeParse([12]).success).toBe(false);
+    expect(patternReturn.safeParse("on").success).toBe(true);
+    expect(patternReturn.safeParse("off").success).toBe(false);
+
+    const lengths = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(array(number().gt(0)).min(2).max(3), "x") }],
+        entryAbs(array(number().gt(0)).min(2), "return"),
+      ),
+    );
+    expect(lengths.projection.diagnostics).toEqual([]);
+    const lengthArgs = schemaOf(lengths.mod, "FArgs");
+    const lengthReturn = schemaOf(lengths.mod, "FReturn");
+    expect(lengthArgs.safeParse([[1, 2]]).success).toBe(true);
+    expect(lengthArgs.safeParse([[1]]).success).toBe(false);
+    expect(lengthArgs.safeParse([[1, 2, 3, 4]]).success).toBe(false);
+    expect(lengthArgs.safeParse([[1, "x"]]).success).toBe(false);
+    expect(lengthArgs.safeParse([[-1, 2]]).success).toBe(false);
+    expect(lengthReturn.safeParse([1, 2]).success).toBe(true);
+    expect(lengthReturn.safeParse([1]).success).toBe(false);
+    expect(lengthReturn.safeParse([0, 2]).success).toBe(false);
+
+    const shaped = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(shape({ a: number().gt(0), b: string().startsWith("on") }), "x") }],
+        entryAbs(shape({ a: number().gt(0), b: string().startsWith("on") }), "return"),
+      ),
+    );
+    expect(shaped.projection.diagnostics).toEqual([]);
+    const shapedArgs = schemaOf(shaped.mod, "FArgs");
+    const shapedReturn = schemaOf(shaped.mod, "FReturn");
+    expect(shapedArgs.safeParse([{ a: 1, b: "on" }]).success).toBe(true);
+    expect(shapedArgs.safeParse([{ a: -1, b: "on" }]).success).toBe(false);
+    expect(shapedArgs.safeParse([{ a: 1, b: "no" }]).success).toBe(false);
+    expect(shapedArgs.safeParse([{ a: 1, b: "on", extra: true }]).success).toBe(true);
+    expect(shapedReturn.safeParse({ a: 1, b: "on" }).success).toBe(true);
+    expect(shapedReturn.safeParse({ a: 0, b: "on" }).success).toBe(false);
+  });
+
+  it("enforces and/or/not, typeof, assumeFinite, and literal edge semantics", async () => {
+    const own = v("x");
+    const combo = and(
+      ptypeof(own, "number"),
+      assumeFinite(own),
+      or(gt(own, lit(10)), not(gt(own, lit(0)))),
+    );
+    const retOwn = v("r");
+    const param = abs({ k: "prim", type: "number" }, own, combo, "exact");
+    const ret = abs({ k: "prim", type: "number" }, retOwn, eq(retOwn, lit(0)), "exact");
+    const projection = projectSchema([manualEntry(param, ret)]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadSchema(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const retSchema = schemaOf(mod, "FReturn");
+    expect(args.safeParse([11]).success).toBe(true);
+    expect(args.safeParse([0]).success).toBe(true);
+    expect(args.safeParse([5]).success).toBe(false);
+    expect(args.safeParse([NaN]).success).toBe(false);
+    expect(args.safeParse([Infinity]).success).toBe(false);
+    expect(args.safeParse(["11"]).success).toBe(false);
+    expect(retSchema.safeParse(0).success).toBe(true);
+    expect(retSchema.safeParse(-0).success).toBe(true);
+    expect(retSchema.safeParse(1).success).toBe(false);
+
+    const nanOwn = v("n");
+    const retNanOwn = v("rn");
+    const nanParam = abs({ k: "prim", type: "number" }, nanOwn, eq(nanOwn, lit(NaN)), "exact");
+    const nanRet = abs({ k: "prim", type: "number" }, retNanOwn, ne(retNanOwn, lit(NaN)), "exact");
+    const nanProjection = projectSchema([manualEntry(nanParam, nanRet, "nan")]);
+    expect(nanProjection.diagnostics).toEqual([]);
+    const nanMod = await loadSchema(nanProjection.code);
+    expect(schemaOf(nanMod, "NanArgs").safeParse([NaN]).success).toBe(true);
+    expect(schemaOf(nanMod, "NanArgs").safeParse([1]).success).toBe(false);
+    expect(schemaOf(nanMod, "NanReturn").safeParse(1).success).toBe(true);
+    expect(schemaOf(nanMod, "NanReturn").safeParse(NaN).success).toBe(false);
   });
 });

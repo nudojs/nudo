@@ -12,7 +12,7 @@
 | standard | `nudo export --format standard`；`@nudojs/standard`（`projectStandard`） | 0.x | 实验（pre-1.0；minor 可破坏） |
 | migrate | 独立 CLI `nudo-migrate`；`@nudojs/migrate` | 0.x | 可选独立工具；pre-1.0；不是 `nudo` 动词，也不属于 `--format` |
 
-三种校验器投影（guard / schema / standard）输入同一份 `EntrySemantics[]`（`resolveEntrySemantics` / `resolveEntrySemanticsForContract` + `normalizeProjectionAbs` 的共享语义决策层），支持检查与递归遍历只来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs`；各投影只实现自身输出语法，不重新决定 observed vs contract 优先级、widen、tuple 折叠、optional/nullish 或诊断策略。
+三种校验器投影（guard / schema / standard）输入同一份 `EntrySemantics[]`（`resolveEntrySemantics` / `resolveEntrySemanticsForContract` + `normalizeProjectionAbs` 的共享语义决策层），支持检查、Pred 识别与递归遍历只来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs` / `analyzeProjectionPredicate`；各投影只实现自身输出语法，不重新决定 observed vs contract 优先级、widen、tuple 折叠、optional/nullish 或诊断策略。
 
 ## 2. 校验器投影支持矩阵（guard / schema / standard 同一子集）
 
@@ -24,8 +24,9 @@
 | 字面量 | 有限 `number` / `string` / `boolean` / `bigint` 精确相等；`null` / `undefined` |
 | 声明 `any` | 无条件接受（仅语义层标记为声明 any 时；裸 any 仍诊断） |
 | `never` | 无条件拒绝 |
+| Abs `Pred`（节点级约束） | 共享 `packages/guard/src/support.ts` 识别并渲染受支持子集：`true`/`false`；`eq`/`ne`（节点自身项与字面量；`===` + NaN 同字面量、`-0 === 0`，不做 `Object.is`）；数值 `lt/le/gt/ge`（节点自身项与数字字面量，保持 JS 严格比较、NaN 不满足关系界）；`length(own) op literal`（`op` 含 `eq/ne/lt/le/gt/ge`；string/array 长度，`.min/.max/.length` 的编码）；`typeof`（own 项）；`assumeFinite`（own 项）；`startsWith`/`endsWith`；以及 `and`/`or`/`not`。参数/返回/嵌套槽均可携带（契约参数在 `contractParam` widen 后保留谓词注记）；guard/standard 内联同一 JS 表达式，schema 用同一表达式包 `.superRefine`。不支持的 Pred/项/畸形形式按共享 `unsupported` 诊断整条 entry fail-closed，绝不静默忽略。 |
 | `sum`（联合） | 任一臂通过；任一臂不支持则整个 entry fail-closed |
-| `arr` | `Array.isArray` + 逐元素校验；长度任意 |
+| `arr` | `Array.isArray` + 逐元素校验；长度任意（节点 Pred 长度界另由 Pred 行约束） |
 | 定长 `tuple` | 长度精确匹配 + 逐位校验；`holes` 固定前缀洞位要求 `!(i in v)`（显式 `undefined` / 有值拒绝），非洞位逐位校验 |
 | 带 rest 的 `tuple` | 长度下界 + 固定位逐位 + rest 段逐元素 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在、可选键缺失允许/存在时校验）；允许额外自有键（`open` 仅用于分析层键集完整性）；`__proto__` 按自有属性处理（zod 走 `z.preprocess` 剥离继承属性） |
@@ -48,7 +49,7 @@
 
 **契约层 P1.2.5 接入（2026-12-22）**：`rel(op, name)` 是 check 专用证明义务，不是运行时谓词。`resolveDtsContractFace` 把有效契约里带 `relational` 的槽（参数 / 返回 / overload 臂，按声明序）记为 `relational: ["<slot>: rel(...)"]` 并随 `EntrySemantics` 传入三面；共享 `analyzeProjectionEntry` 在 path `entry` 报 `unsupported`，整条 entry 生成 fail-closed 产物（不再静默降级为只查 `number` 域），CLI `nudo export --format guard|schema|standard` 因此 exit 1 且不落盘。dts 不变：域类型 `number` + `Contract:` JSDoc 注释（TS 无法表达数值关系）。
 
-**契约层 P1.2.8 接入（2026-12-22）**：`string().startsWith(s)` / `.endsWith(s)` 是 Pred 级字符串模式谓词（非字符串链抛错）；check 对字面量实参与字面量返回值判定前缀/后缀，蕴含规则只覆盖「更紧同类模式 / 字面量 / `eq` 字面量」，符号字符串保持 unproven；dts 发射模板字面量类型（`` `on${string}` `` / `` `${string}.md` ``，两者并存为交集），guard/schema/standard 忽略该谓词、只按 `string` 域校验（与其它 Pred 同口径）。
+**契约层 P1.2.8 接入（2026-12-22）**：`string().startsWith(s)` / `.endsWith(s)` 是 Pred 级字符串模式谓词（非字符串链抛错）；check 对字面量实参与字面量返回值判定前缀/后缀，蕴含规则只覆盖「更紧同类模式 / 字面量 / `eq` 字面量」，符号字符串保持 unproven；dts 发射模板字面量类型（`` `on${string}` `` / `` `${string}.md` ``，两者并存为交集）。guard/schema/standard 自 2026-12-27 起经共享 Pred 子集校验该谓词（非字符串拒绝；不支持的 Pred 形式整条 entry fail-closed）。
 
 **契约层 P1.2.7 接入（2026-12-22）**：`array(...).readonly()` / `tuple(...).readonly()` 在非字段位置降级为 Abs `arr`/`tuple` 的 `readonly: true`；dts 发射 `readonly T[]` / `readonly [...]`（参数/返回/嵌套位保留标记）；三面运行时校验器忽略 readonly（仍校验值域）。check 在 body 求值期对 readonly 目标（对象字段、`array()/tuple()` 只读容器）上的对象写、`delete`、下标写、`length` 写与数组 mutator 调用报 error `nudo:readonly-write`，不改变运行时结果（与 TS `readonly` 同口径）。
 
@@ -56,7 +57,7 @@
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
-`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名；未配置 `brandRegistry` 时自定义 brand 名同样 fail-closed）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、携带 check-only 关系义务（`rel` / `@nudo:contract return > x`）的 entry、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
+不支持的 Abs `Pred`（非节点自身项、未知 app 项/函数如 `.int()` 的 `eq(x % 1, 0)`、畸形 `and/or/not`/`typeof`/前缀后缀形式、非法字面量类型等）、`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名；未配置 `brandRegistry` 时自定义 brand 名同样 fail-closed）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、携带 check-only 关系义务（`rel` / `@nudo:contract return > x`）的 entry、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
 
 各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
 

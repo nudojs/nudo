@@ -5,10 +5,15 @@ import { pathToFileURL } from "node:url";
 import {
   abs,
   anyAbs,
+  app,
+  eq,
+  gt,
+  lit,
   num,
   obj,
   undefAbs,
   unknown,
+  v,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -406,5 +411,35 @@ describe("schema (zod) unsupported shapes fail closed with guard-aligned diagnos
       const mod = await loadSchema(projection.code);
       expect(mod.FArgs?.safeParse([1]).success, label).toBe(false);
     }
+  });
+});
+
+describe("schema (zod) unsupported predicates fail closed with guard-aligned diagnostics", () => {
+  it("non-own terms and unknown app terms fail closed instead of being ignored", async () => {
+    const own = v("x");
+    const badParam = abs(
+      { k: "prim", type: "number" },
+      own,
+      gt(v("other"), lit(0)),
+      "exact",
+    );
+    const retOwn = v("r");
+    const badReturn = abs(
+      { k: "prim", type: "number" },
+      retOwn,
+      eq(app("unknownFn", [retOwn]), lit(0)),
+      "exact",
+    );
+    const sem = entry(badParam, badReturn, "pred");
+    const projection = projectSchema([sem]);
+    expect(projection.diagnostics.map((d) => [d.code, d.path])).toEqual([
+      ["schema-unsupported", "args[0]"],
+      ["schema-unsupported", "return"],
+    ]);
+    expect(projection.diagnostics.every((d) => d.message.includes("predicate"))).toBe(true);
+    expectAlignedForUnsupported(sem);
+    const mod = await loadSchema(projection.code);
+    expect(mod.PredArgs?.safeParse([1]).success).toBe(false);
+    expect(mod.PredReturn?.safeParse(1).success).toBe(false);
   });
 });

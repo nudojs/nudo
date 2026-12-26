@@ -12,7 +12,16 @@
  * happened in `resolveEntrySemantics`. Renderers must not fork or widen it.
  */
 import { isDeclaredAnyAbs, normalizeProjectionTupleHoles } from "@nudojs/service/emit";
-import type { Abs, LiteralValue, PrimName } from "@nudojs/core";
+import {
+  TYPEOF_NAMES,
+  termEquals,
+  type Abs,
+  type LiteralValue,
+  type Pred,
+  type PrimName,
+  type Term,
+  type TypeofName,
+} from "@nudojs/core";
 import type { GuardDiagnostic, GuardDiagnosticCode } from "./types.ts";
 import type { EntrySemantics } from "./types.ts";
 
@@ -185,7 +194,389 @@ export type ProjectionVisitors<R> = {
   fn: (a: Abs) => R;
   brand: (a: Abs, name: string) => R;
   eff: (a: Abs, kind: "promise" | "generator") => R;
+  /**
+   * Wrap a rendered shape with its node-level predicate check. `predicate` is
+   * the renderer-neutral canonical predicate produced by
+   * `analyzeProjectionPredicate`; the visitor must not re-interpret `a.pred`.
+   */
+  pred: (a: Abs, base: R, predicate: ProjectionPredicate) => R;
 };
+
+export type ProjectionCompareOp = "lt" | "le" | "gt" | "ge";
+
+/**
+ * Renderer-neutral validated predicate subset. Recognition (own-term / literal
+ * anchoring, malformed forms, unsupported app terms) lives only in
+ * `analyzeProjectionPredicate`; guard/schema/standard only render this tree.
+ */
+export type ProjectionPredicate =
+  | { op: "true" }
+  | { op: "false" }
+  | { op: "eq"; value: LiteralValue }
+  | { op: "ne"; value: LiteralValue }
+  | { op: ProjectionCompareOp; bound: number }
+  | {
+      op: "length";
+      cmp: ProjectionCompareOp | "eq" | "ne";
+      bound: number;
+    }
+  | { op: "typeof"; type: TypeofName }
+  | { op: "assumeFinite" }
+  | { op: "startsWith"; prefix: string }
+  | { op: "endsWith"; suffix: string }
+  | { op: "and" | "or"; args: readonly ProjectionPredicate[] }
+  | { op: "not"; arg: ProjectionPredicate };
+
+export type ProjectionPredicateAnalysis =
+  | { ok: true; predicate: ProjectionPredicate | undefined }
+  | { ok: false; message: string };
+
+function isOwnTerm(t: Term, own: Term | undefined): boolean {
+  return own !== undefined && termEquals(t, own);
+}
+
+function isOwnLength(t: Term, own: Term | undefined): boolean {
+  return (
+    own !== undefined &&
+    t.op === "app" &&
+    t.fn === "length" &&
+    t.args.length === 1 &&
+    termEquals(t.args[0]!, own)
+  );
+}
+
+function flipCompareOp(op: ProjectionCompareOp): ProjectionCompareOp {
+  switch (op) {
+    case "lt":
+      return "gt";
+    case "le":
+      return "ge";
+    case "gt":
+      return "lt";
+    case "ge":
+      return "le";
+  }
+}
+
+function analyzePredNode(
+  p: Pred,
+  own: Term | undefined,
+  depth: number,
+  seen: Set<Pred>,
+): ProjectionPredicateAnalysis {
+  if (depth > GUARD_MAX_DEPTH) {
+    return {
+      ok: false,
+      message: `predicate nesting exceeds guard v1 depth limit (${GUARD_MAX_DEPTH})`,
+    };
+  }
+  if (p === null || typeof p !== "object") {
+    return { ok: false, message: "malformed predicate is not supported by guard v1" };
+  }
+  if (seen.has(p)) {
+    return { ok: false, message: "cyclic predicate is not supported by guard v1" };
+  }
+  seen.add(p);
+  try {
+    switch (p.op) {
+      case "true":
+        return { ok: true, predicate: { op: "true" } };
+      case "false":
+        return { ok: true, predicate: { op: "false" } };
+      case "eq":
+      case "ne": {
+        const value = matchPredLiteral(p, own);
+        if (value !== undefined) return { ok: true, predicate: { op: p.op, value: value.value } };
+        const len = matchLengthCompare(p, own);
+        if (len !== undefined && (len.cmp === "eq" || len.cmp === "ne")) {
+          return {
+            ok: true,
+            predicate: { op: "length", cmp: len.cmp, bound: len.bound },
+          };
+        }
+        return {
+          ok: false,
+          message: `predicate ${p.op} must compare the node's own term (or its length) with a literal and is not supported by guard v1`,
+        };
+      }
+      case "lt":
+      case "le":
+      case "gt":
+      case "ge": {
+        const bound = matchValueBound(p, own);
+        if (bound !== undefined) {
+          return { ok: true, predicate: { op: bound.cmp, bound: bound.bound } };
+        }
+        const len = matchLengthCompare(p, own);
+        if (len !== undefined) {
+          return { ok: true, predicate: { op: "length", cmp: len.cmp, bound: len.bound } };
+        }
+        return {
+          ok: false,
+          message: `predicate ${p.op} must compare the node's own term (or its length) with a numeric literal and is not supported by guard v1`,
+        };
+      }
+      case "typeof": {
+        if (!isOwnTerm(p.t, own)) {
+          return {
+            ok: false,
+            message: "predicate typeof must target the node's own term and is not supported by guard v1",
+          };
+        }
+        if (!TYPEOF_NAMES.includes(p.type)) {
+          return { ok: false, message: "malformed typeof predicate is not supported by guard v1" };
+        }
+        return { ok: true, predicate: { op: "typeof", type: p.type } };
+      }
+      case "assumeFinite": {
+        if (!isOwnTerm(p.t, own)) {
+          return {
+            ok: false,
+            message: "predicate assumeFinite must target the node's own term and is not supported by guard v1",
+          };
+        }
+        return { ok: true, predicate: { op: "assumeFinite" } };
+      }
+      case "startsWith":
+      case "endsWith": {
+        if (!isOwnTerm(p.t, own)) {
+          return {
+            ok: false,
+            message: `predicate ${p.op} must target the node's own term and is not supported by guard v1`,
+          };
+        }
+        const part = p.op === "startsWith" ? p.prefix : p.suffix;
+        if (typeof part !== "string") {
+          return {
+            ok: false,
+            message: `malformed ${p.op} predicate is not supported by guard v1`,
+          };
+        }
+        return p.op === "startsWith"
+          ? { ok: true, predicate: { op: "startsWith", prefix: part } }
+          : { ok: true, predicate: { op: "endsWith", suffix: part } };
+      }
+      case "and":
+      case "or": {
+        if (!Array.isArray(p.args) || p.args.length === 0) {
+          return {
+            ok: false,
+            message: `malformed ${p.op} predicate is not supported by guard v1`,
+          };
+        }
+        const args: ProjectionPredicate[] = [];
+        for (const child of p.args) {
+          const analyzed = analyzePredNode(child, own, depth + 1, seen);
+          if (!analyzed.ok) return analyzed;
+          if (analyzed.predicate !== undefined) args.push(analyzed.predicate);
+        }
+        return { ok: true, predicate: { op: p.op, args } };
+      }
+      case "not": {
+        if (p.arg === null || typeof p.arg !== "object") {
+          return { ok: false, message: "malformed not predicate is not supported by guard v1" };
+        }
+        const analyzed = analyzePredNode(p.arg, own, depth + 1, seen);
+        if (!analyzed.ok) return analyzed;
+        if (analyzed.predicate === undefined) {
+          return { ok: false, message: "malformed not predicate is not supported by guard v1" };
+        }
+        return { ok: true, predicate: { op: "not", arg: analyzed.predicate } };
+      }
+      default:
+        return {
+          ok: false,
+          message: `predicate operator "${String((p as { op?: unknown }).op)}" is not supported by guard v1`,
+        };
+    }
+  } finally {
+    seen.delete(p);
+  }
+}
+
+type MatchedLiteral = { value: LiteralValue };
+
+function isValidLiteralValue(value: unknown): value is LiteralValue {
+  return (
+    value === null ||
+    value === undefined ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint"
+  );
+}
+
+function sameLiteralValue(a: LiteralValue, b: LiteralValue): boolean {
+  if (a === b) return true;
+  return (
+    typeof a === "number" &&
+    typeof b === "number" &&
+    Number.isNaN(a) &&
+    Number.isNaN(b)
+  );
+}
+
+function matchPredLiteral(
+  p: Extract<Pred, { op: "eq" | "ne" }>,
+  own: Term | undefined,
+): MatchedLiteral | undefined {
+  // Sum arms for literal nullish values carry the parent-term predicate
+  // (`eq(other, lit(null))`) while their own `term` is the literal; the arm
+  // checker evaluates the same runtime value, so the literal comparison is
+  // still value-anchored.
+  if (own?.op === "lit") {
+    if (
+      p.a.op === "var" &&
+      p.b.op === "lit" &&
+      isValidLiteralValue(p.b.value) &&
+      sameLiteralValue(own.value, p.b.value)
+    ) {
+      return { value: p.b.value };
+    }
+    if (
+      p.b.op === "var" &&
+      p.a.op === "lit" &&
+      isValidLiteralValue(p.a.value) &&
+      sameLiteralValue(own.value, p.a.value)
+    ) {
+      return { value: p.a.value };
+    }
+  }
+  if (isOwnTerm(p.a, own) && p.b.op === "lit" && isValidLiteralValue(p.b.value)) {
+    return { value: p.b.value };
+  }
+  if (isOwnTerm(p.b, own) && p.a.op === "lit" && isValidLiteralValue(p.a.value)) {
+    return { value: p.a.value };
+  }
+  return undefined;
+}
+
+type MatchedLength = {
+  cmp: ProjectionCompareOp | "eq" | "ne";
+  bound: number;
+};
+
+function matchLengthCompare(
+  p: Extract<Pred, { op: "eq" | "ne" | "lt" | "le" | "gt" | "ge" }>,
+  own: Term | undefined,
+): MatchedLength | undefined {
+  const resolve = (term: Term, literal: Term, cmp: ProjectionCompareOp | "eq" | "ne") => {
+    if (!isOwnLength(term, own) || literal.op !== "lit" || typeof literal.value !== "number") {
+      return undefined;
+    }
+    return { cmp, bound: literal.value };
+  };
+  const direct = resolve(p.a, p.b, p.op);
+  if (direct !== undefined) return direct;
+  if (p.op === "eq" || p.op === "ne") return resolve(p.b, p.a, p.op);
+  return resolve(p.b, p.a, flipCompareOp(p.op));
+}
+
+function matchValueBound(
+  p: Extract<Pred, { op: "lt" | "le" | "gt" | "ge" }>,
+  own: Term | undefined,
+): { cmp: ProjectionCompareOp; bound: number } | undefined {
+  if (isOwnTerm(p.a, own) && p.b.op === "lit" && typeof p.b.value === "number") {
+    return { cmp: p.op, bound: p.b.value };
+  }
+  if (isOwnTerm(p.b, own) && p.a.op === "lit" && typeof p.a.value === "number") {
+    return { cmp: flipCompareOp(p.op), bound: p.a.value };
+  }
+  return undefined;
+}
+
+/**
+ * Canonical predicate recognition for one Abs node. Returns `predicate:
+ * undefined` when the node has no predicate; any non-added/malformed/unsupported
+ * form is an error (never silently ignored).
+ */
+export function analyzeProjectionPredicate(a: Abs): ProjectionPredicateAnalysis {
+  if (a.pred === undefined) return { ok: true, predicate: undefined };
+  return analyzePredNode(a.pred, a.term, 0, new Set());
+}
+
+function jsLiteral(value: LiteralValue): string {
+  if (value === undefined) return "undefined";
+  if (value === null) return "null";
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return "NaN";
+    if (value === Infinity) return "Infinity";
+    if (value === -Infinity) return "-Infinity";
+    return String(value);
+  }
+  if (typeof value === "bigint") return `${String(value)}n`;
+  if (typeof value === "boolean") return String(value);
+  return JSON.stringify(value);
+}
+
+function jsCompareOp(op: ProjectionCompareOp | "eq" | "ne"): string {
+  switch (op) {
+    case "lt":
+      return "<";
+    case "le":
+      return "<=";
+    case "gt":
+      return ">";
+    case "ge":
+      return ">=";
+    case "eq":
+      return "===";
+    case "ne":
+      return "!==";
+  }
+}
+
+function eqLiteralJs(valueExpr: string, value: LiteralValue): string {
+  if (typeof value === "number" && Number.isNaN(value)) {
+    return `Number.isNaN(${valueExpr})`;
+  }
+  return `(${valueExpr} === ${jsLiteral(value)})`;
+}
+
+/**
+ * Shared JS expression rendering for the canonical predicate tree. Guard and
+ * standard inline it; schema uses it inside zod `.superRefine` so every face
+ * evaluates NaN / -0 / strict relational / prefix-suffix / length semantics
+ * identically.
+ */
+export function projectionPredicateJs(
+  predicate: ProjectionPredicate,
+  valueExpr: string,
+): string {
+  const v = valueExpr;
+  switch (predicate.op) {
+    case "true":
+      return "true";
+    case "false":
+      return "false";
+    case "eq":
+      return eqLiteralJs(v, predicate.value);
+    case "ne":
+      return `!(${eqLiteralJs(v, predicate.value)})`;
+    case "lt":
+    case "le":
+    case "gt":
+    case "ge":
+      return `(typeof ${v} === "number" && ${v} ${jsCompareOp(predicate.op)} ${jsLiteral(predicate.bound)})`;
+    case "length":
+      return `((typeof ${v} === "string" || Array.isArray(${v})) && ${v}.length ${jsCompareOp(predicate.cmp)} ${jsLiteral(predicate.bound)})`;
+    case "typeof":
+      return `(typeof ${v} === ${JSON.stringify(predicate.type)})`;
+    case "assumeFinite":
+      return `Number.isFinite(${v})`;
+    case "startsWith":
+      return `(typeof ${v} === "string" && ${v}.startsWith(${JSON.stringify(predicate.prefix)}))`;
+    case "endsWith":
+      return `(typeof ${v} === "string" && ${v}.endsWith(${JSON.stringify(predicate.suffix)}))`;
+    case "and":
+      return `(${predicate.args.map((arg) => projectionPredicateJs(arg, v)).join(" && ")})`;
+    case "or":
+      return `(${predicate.args.map((arg) => projectionPredicateJs(arg, v)).join(" || ")})`;
+    case "not":
+      return `!(${projectionPredicateJs(predicate.arg, v)})`;
+  }
+}
 
 function push(
   ctx: ProjectionSupportContext,
@@ -230,6 +621,15 @@ function walkNode<R>(
     push(ctx, "unsupported", path, "cyclic type shape is not supported by guard v1");
     return undefined;
   }
+  const predAnalysis = analyzeProjectionPredicate(a);
+  if (!predAnalysis.ok) {
+    push(ctx, "unsupported", path, predAnalysis.message);
+    return undefined;
+  }
+  const predicate = predAnalysis.predicate;
+  const withPredicate = (base: R): R =>
+    predicate === undefined ? base : visitors.pred(a, base, predicate);
+
   if (a.term?.op === "lit") {
     if (!literalMatchesPrimShape(a)) {
       push(
@@ -240,15 +640,19 @@ function walkNode<R>(
       );
       return undefined;
     }
-    return visitors.lit(a, a.term.value);
+    return withPredicate(visitors.lit(a, a.term.value));
   }
 
   seen.add(a);
   try {
     const shape = a.shape;
+    let base: R | undefined;
     switch (shape.k) {
       case "any":
-        if (isDeclaredAnyAbs(a)) return visitors.any(a);
+        if (isDeclaredAnyAbs(a)) {
+          base = visitors.any(a);
+          break;
+        }
         push(
           ctx,
           "unsupported",
@@ -260,12 +664,16 @@ function walkNode<R>(
         push(ctx, "unsupported", path, "unknown (no inference evidence) is not supported by guard v1");
         return undefined;
       case "never":
-        return visitors.never(a);
+        base = visitors.never(a);
+        break;
       case "prim":
-        return visitors.prim(a, shape.type);
+        base = visitors.prim(a, shape.type);
+        break;
       case "arr": {
         const element = walkNode(shape.element, `${path}[]`, ctx, visitors, seen, depth + 1);
-        return element === undefined ? undefined : visitors.arr(a, element);
+        if (element === undefined) return undefined;
+        base = visitors.arr(a, element);
+        break;
       }
       case "tuple": {
         const holes = normalizeProjectionTupleHoles(shape.holes, shape.elements.length);
@@ -288,7 +696,8 @@ function walkNode<R>(
           else rest = rendered;
         }
         if (!ok) return undefined;
-        return visitors.tuple(a, elements, rest, shape.rest !== undefined, holes);
+        base = visitors.tuple(a, elements, rest, shape.rest !== undefined, holes);
+        break;
       }
       case "sum": {
         if (shape.members.length === 0) {
@@ -303,7 +712,8 @@ function walkNode<R>(
           else members.push(rendered);
         });
         if (!ok) return undefined;
-        return visitors.sum(a, members);
+        base = visitors.sum(a, members);
+        break;
       }
       case "obj": {
         if (shape.view !== undefined) {
@@ -345,15 +755,17 @@ function walkNode<R>(
           else slots.push({ key, optional: slot.optional === true, value });
         }
         if (!ok) return undefined;
-        return visitors.obj(a, slots, {
+        base = visitors.obj(a, slots, {
           open: shape.open === true,
           ...(index !== undefined ? { index } : {}),
         });
+        break;
       }
       case "fn":
         // Function shapes are validated as callable containers only; parameter
         // and return types are not enforced at runtime.
-        return visitors.fn(a);
+        base = visitors.fn(a);
+        break;
       case "brand":
         if (shape.ctor === true) {
           push(ctx, "unsupported", path, `branded shape "${shape.name}" (constructor value) is not supported by guard v1`);
@@ -363,12 +775,14 @@ function walkNode<R>(
           push(ctx, "unsupported", path, `branded shape "${shape.name}" is not supported by guard v1`);
           return undefined;
         }
-        return visitors.brand(a, shape.name);
+        base = visitors.brand(a, shape.name);
+        break;
       case "eff":
         if (shape.eff === "promise" || shape.eff === "generator") {
           // Effect shapes are validated as containers only (Promise brand /
           // generator protocol); inner element types are not inspected.
-          return visitors.eff(a, shape.eff);
+          base = visitors.eff(a, shape.eff);
+          break;
         }
         push(
           ctx,
@@ -384,6 +798,7 @@ function walkNode<R>(
         return undefined;
       }
     }
+    return withPredicate(base);
   } finally {
     seen.delete(a);
   }
@@ -411,6 +826,7 @@ const SUPPORT_VISITORS: ProjectionVisitors<boolean> = {
   fn: () => true,
   brand: () => true,
   eff: () => true,
+  pred: (_a, base) => base,
 };
 
 /**

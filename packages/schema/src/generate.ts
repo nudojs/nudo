@@ -13,6 +13,7 @@ import {
   analyzeProjectionEntry,
   isSupportedProjectionBrand,
   projectionBrandRegistryImport,
+  projectionPredicateJs,
   walkProjectionAbs,
   type ProjectionObjMeta,
   type ProjectionObjSlot,
@@ -174,6 +175,11 @@ function makeRenderState(brandRegistry: boolean): RenderState {
       return kind === "promise"
         ? `z.custom((v) => __isBrand(v, "Promise"))`
         : `z.custom((v) => __isGenerator(v))`;
+    },
+    pred: (_a, base, predicate) => {
+      if (predicate.op === "true") return base;
+      const expr = projectionPredicateJs(predicate, "v");
+      return `${base}.superRefine((v, ctx) => { if (!(${expr})) { ctx.addIssue({ code: "custom", message: "value does not satisfy predicate" }); } })`;
     },
   };
   return state;

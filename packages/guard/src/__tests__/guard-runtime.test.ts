@@ -1,17 +1,27 @@
 import { describe, it, expect } from "vitest";
 import {
   abs,
+  and,
+  assumeFinite,
   constraintToEntryAbs,
+  eq,
+  gt,
+  lit,
   litC,
+  ne,
+  not,
   nullable,
   num,
   number,
+  or,
+  ptypeof,
   shape,
   str,
   string,
   undefAbs,
   union,
   array,
+  v,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -587,5 +597,110 @@ describe("guard runtime — index signatures, fn, eff", () => {
     expect(mod.isGen(function* () {})).toBe(false);
     expect(mod.isGen({})).toBe(false);
     expect(mod.isGen({ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} })).toBe(false);
+  });
+});
+
+describe("guard runtime — Abs Pred enforcement", () => {
+  it("enforces supported contract predicates on args and return", async () => {
+    const numeric = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(number().gt(0), "x") }],
+        entryAbs(number().ge(1), "return"),
+      ),
+    );
+    expect(numeric.projection.diagnostics).toEqual([]);
+    expect(numeric.mod.isF(1)).toBe(true);
+    expect(numeric.mod.isF(0)).toBe(false);
+    expect(numeric.mod.isF(-1)).toBe(false);
+    expect(numeric.mod.isF(NaN)).toBe(false);
+    expect(numeric.mod.isFReturn(1)).toBe(true);
+    expect(numeric.mod.isFReturn(0)).toBe(false);
+    expect(numeric.mod.isFReturn(NaN)).toBe(false);
+    expect(numeric.mod.validateF(-1)).toMatchObject({ ok: false, path: "args[0]" });
+    expect(numeric.mod.validateFReturn(0)).toMatchObject({ ok: false, path: "return" });
+
+    const patterned = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(string().startsWith("on").endsWith(".md"), "x") }],
+        entryAbs(string().startsWith("on"), "return"),
+      ),
+    );
+    expect(patterned.projection.diagnostics).toEqual([]);
+    expect(patterned.mod.isF("on.md")).toBe(true);
+    expect(patterned.mod.isF("onX")).toBe(false);
+    expect(patterned.mod.isF("x.md")).toBe(false);
+    expect(patterned.mod.isF(12)).toBe(false);
+    expect(patterned.mod.isFReturn("on")).toBe(true);
+    expect(patterned.mod.isFReturn("off")).toBe(false);
+
+    const lengths = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(array(number().gt(0)).min(2).max(3), "x") }],
+        entryAbs(array(number().gt(0)).min(2), "return"),
+      ),
+    );
+    expect(lengths.projection.diagnostics).toEqual([]);
+    expect(lengths.mod.isF([1, 2])).toBe(true);
+    expect(lengths.mod.isF([1])).toBe(false);
+    expect(lengths.mod.isF([1, 2, 3, 4])).toBe(false);
+    expect(lengths.mod.isF([1, "x"])).toBe(false);
+    expect(lengths.mod.isF([-1, 2])).toBe(false);
+    expect(lengths.mod.isFReturn([1, 2])).toBe(true);
+    expect(lengths.mod.isFReturn([1])).toBe(false);
+    expect(lengths.mod.isFReturn([0, 2])).toBe(false);
+
+    const shaped = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(shape({ a: number().gt(0), b: string().startsWith("on") }), "x") }],
+        entryAbs(shape({ a: number().gt(0), b: string().startsWith("on") }), "return"),
+      ),
+    );
+    expect(shaped.projection.diagnostics).toEqual([]);
+    expect(shaped.mod.isF({ a: 1, b: "on" })).toBe(true);
+    expect(shaped.mod.isF({ a: -1, b: "on" })).toBe(false);
+    expect(shaped.mod.isF({ a: 1, b: "no" })).toBe(false);
+    expect(shaped.mod.isF({ a: 1, b: "on", extra: true })).toBe(true);
+    expect(shaped.mod.isFReturn({ a: 1, b: "on" })).toBe(true);
+    expect(shaped.mod.isFReturn({ a: 0, b: "on" })).toBe(false);
+  });
+
+  it("enforces and/or/not, typeof, assumeFinite, and literal edge semantics", async () => {
+    const own = v("x");
+    const combo = and(
+      ptypeof(own, "number"),
+      assumeFinite(own),
+      or(gt(own, lit(10)), not(gt(own, lit(0)))),
+    );
+    const retOwn = v("r");
+    const param = abs({ k: "prim", type: "number" }, own, combo, "exact");
+    const ret = abs({ k: "prim", type: "number" }, retOwn, eq(retOwn, lit(0)), "exact");
+    const projection = projectGuard([manualEntry(param, ret)]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadGuard(projection.code);
+    expect(mod.isF(11)).toBe(true);
+    expect(mod.isF(0)).toBe(true);
+    expect(mod.isF(5)).toBe(false);
+    expect(mod.isF(NaN)).toBe(false);
+    expect(mod.isF(Infinity)).toBe(false);
+    expect(mod.isF("11")).toBe(false);
+    expect(mod.isFReturn(0)).toBe(true);
+    expect(mod.isFReturn(-0)).toBe(true);
+    expect(mod.isFReturn(1)).toBe(false);
+
+    const nanOwn = v("n");
+    const retNanOwn = v("rn");
+    const nanParam = abs({ k: "prim", type: "number" }, nanOwn, eq(nanOwn, lit(NaN)), "exact");
+    const nanRet = abs({ k: "prim", type: "number" }, retNanOwn, ne(retNanOwn, lit(NaN)), "exact");
+    const nanProjection = projectGuard([manualEntry(nanParam, nanRet, "nan")]);
+    expect(nanProjection.diagnostics).toEqual([]);
+    const nanMod = await loadGuard(nanProjection.code);
+    expect(nanMod.isNan(NaN)).toBe(true);
+    expect(nanMod.isNan(1)).toBe(false);
+    expect(nanMod.isNanReturn(1)).toBe(true);
+    expect(nanMod.isNanReturn(NaN)).toBe(false);
   });
 });

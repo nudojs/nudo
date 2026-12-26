@@ -352,7 +352,7 @@ Sidecars are real JS modules: they may import builders from `@nudojs/core` and c
 | `.gt(n)` `.ge(n)` `.lt(n)` `.le(n)` `.int()` | numeric bounds (chained) | `number().gt(0).int()` |
 | `.min(n)` `.max(n)` | length bounds — `length(s)` pred (strings/arrays) | `string().min(1)` |
 | `.length(n)` | length equality bound (`length(s) = n`) | `string().length(3)` |
-| `.startsWith(s)` `.endsWith(s)` | string prefix/suffix predicate (check decides literals and tighter patterns; dts emits template literal types like `` `on${string}` ``; runtime validators ignore the predicate and check only the `string` domain) | `string().startsWith("on")` |
+| `.startsWith(s)` `.endsWith(s)` | string prefix/suffix predicate (check decides literals and tighter patterns; dts emits template literal types like `` `on${string}` ``; guard/schema/standard enforce the predicate via the shared runtime Pred subset and fail closed on unsupported forms) | `string().startsWith("on")` |
 | `.shift(n)` | translate every constant bound by `+n` | `positive.shift(1)` |
 | `and(...cs)` | scalar conjunction (top-level function, not a chained method) | `and(positive, number().lt(10))` |
 | `partial(c)` / `pick(c, keys)` / `omit(c, keys)` | shape utilities | `partial(user)` |

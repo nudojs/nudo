@@ -47,6 +47,7 @@
 | 字面量 | 有限 number / string / boolean / bigint 精确相等；`null` / `undefined` 字面量精判 |
 | 声明 `any` | 无条件接受（仅在语义层标记为声明 any 时；裸 any 会诊断） |
 | `never` | 无条件拒绝 |
+| Abs `Pred`（节点级约束） | 经共享 `analyzeProjectionPredicate` / `projectionPredicateJs` 识别并执行受支持子集：`true`/`false`、`eq`/`ne`（own 项与字面量，`===`+NaN 同字面量、`-0 === 0`）、数值 `lt/le/gt/ge`（own 项与数字字面量，NaN 不满足关系界）、`length(own) op literal`（string/array）、`typeof`/`assumeFinite`（own 项）、`startsWith`/`endsWith`、`and`/`or`/`not`；参数/返回/嵌套槽生效 |
 | `sum`（联合） | 任一臂通过；任一臂不支持则整个 entry fail-closed |
 | `arr` | `Array.isArray` + 逐元素校验；长度任意 |
 | 定长 `tuple` | `Array.isArray` + `length === elements.length` + 逐位校验；`holes` 固定前缀洞位要求 `!(i in v)`（显式 `undefined` / 有值拒绝），非洞位逐位校验 |
@@ -74,6 +75,7 @@
 | `signatureKind: "hof"`（泛型/HOF 主签名） | generic/HOF signature unsupported |
 | 畸形 rest 绑定（非 `array` / 非末位 / 可选 rest） | malformed rest parameter unsupported |
 | 字面量与 prim shape 不匹配 | malformed literal shape |
+| 不支持的 Abs `Pred`（非 own 项、未知 app 函数/项、畸形形式等） | unsupported predicate（与 schema/standard 同源诊断，整条 entry fail-closed） |
 | 空 entry 名 | `guard-invalid-entry` |
 
 **Fail-closed 规则**：unsupported entry 仍按导出名生成 `validate/is/assert`（及返回版），但 `is*` 恒 `false`、`validate*` 返回 `ok: false` 并携带诊断原因、`assert*` 直接抛 `TypeError`；不会生成部分校验器，也不会静默“通过”。`includeReturn: false` 只跳过返回域的检查与返回校验函数，不改变参数域。
