@@ -1218,7 +1218,14 @@ function emitVariableDeclaration(
       lines.push(`${pad}${declKw} ${d.id.name} = ${init};`);
       // 顶层绑定表（checkSource varAbs / scanLiteralCalls 实参解析）
       if (depth === 0) {
-        if (cellDeclMeta.__nudoCellSourceName !== undefined) {
+        const headerSource = (
+          d.id as unknown as { __nudoCellHeaderSource?: string }
+        ).__nudoCellHeaderSource;
+        if (headerSource !== undefined) {
+          lines.push(
+            `${pad}$recordBinding(${JSON.stringify(headerSource)}, $cellGet(${d.id.name}));`,
+          );
+        } else if (cellDeclMeta.__nudoCellSourceName !== undefined) {
           lines.push(
             `${pad}$recordBinding(${JSON.stringify(cellDeclMeta.__nudoCellSourceName)}, $cellGet(${d.id.name}));`,
           );

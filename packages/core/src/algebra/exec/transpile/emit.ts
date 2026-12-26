@@ -172,7 +172,7 @@ export function emitStmtWritebackRebinds(
 }
 
 /** Phase 4 cell 原型：解构绑定标识符上的 cell 标记（由 cell-prototype 设置）。 */
-export type CellBindMarker = { cell: string; mode: "decl" | "set" };
+export type CellBindMarker = { cell: string; mode: "decl" | "set" | "let" };
 
 /** 读取绑定标识符上的 cell 标记（无标记 → undefined）。 */
 export function cellBindMarkerOf(node: Node | undefined): CellBindMarker | undefined {
@@ -253,6 +253,8 @@ export function emitDestructure(
     if (marker !== undefined) {
       if (marker.mode === "decl") {
         out.push(`${pad}const ${marker.cell} = $cellNew(${valueSrc});`);
+      } else if (marker.mode === "let") {
+        out.push(`${pad}let ${marker.cell} = $cellNew(${valueSrc});`);
       } else {
         out.push(`${pad}$cellSet(${marker.cell}, ${valueSrc});`);
       }

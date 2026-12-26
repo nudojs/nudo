@@ -69,6 +69,17 @@ function isConstantTrueTest(test: Node | null | undefined): boolean {
   return false;
 }
 
+type CellForHeaderAlias = { local: string; store: string };
+
+/** Multi-declarator / destructured classic `for (let …)` header cell aliases:
+ *  outer store cells shadowed into per-invocation locals inside each thunk. */
+function cellForHeaderAliasesOf(stmt: ForStatement): readonly CellForHeaderAlias[] {
+  return (
+    (stmt as unknown as { __nudoCellForHeaderAliases?: CellForHeaderAlias[] })
+      .__nudoCellForHeaderAliases ?? []
+  );
+}
+
 /** Bug 98：for-in 接收者重读是否无副作用——标识符 / 非计算成员链
  *  （o、o.sub、o.a.b）。其余形态（调用、计算键、三元/短路等）经
  *  emitTranspileExpression 可能含求值副作用，重读会重复副作用 →
@@ -554,17 +565,45 @@ function emitForStatementInner(
     // 绑定（条件与体读到合成计数器而非用户绑定 ⇒ 自信错值）。实际名经
     // 分配器；无碰撞时逐字不变。
     const forState = internalTmpName("__n", opts);
-    const stepSrc = updateSrc
-      ? `(${forState}) => { ${updateSrc}; return $add(${forState}, $lit(1)); }`
-      : `(${forState}) => $add(${forState}, $lit(1))`;
+    const cellHeaderAliases = cellForHeaderAliasesOf(stmt);
+    const aliasPad = indent(depth + 2);
+    const aliasDecls = cellHeaderAliases.map(
+      (a) => `${aliasPad}const ${a.local} = ${a.store};`,
+    );
+    const copyDecls = cellHeaderAliases.map(
+      (a) => `${aliasPad}${a.store} = $cellNew($cellGet(${a.store}));`,
+    );
+    const stepSrc =
+      cellHeaderAliases.length > 0
+        ? [
+            `(${forState}) => {`,
+            ...copyDecls,
+            ...aliasDecls,
+            ...(updateSrc ? [`${aliasPad}${updateSrc};`] : []),
+            `${aliasPad}return $add(${forState}, $lit(1));`,
+            `${indent(depth + 1)}}`,
+          ].join("\n")
+        : updateSrc
+          ? `(${forState}) => { ${updateSrc}; return $add(${forState}, $lit(1)); }`
+          : `(${forState}) => $add(${forState}, $lit(1))`;
+    const testArrow =
+      cellHeaderAliases.length > 0
+        ? [
+            `${indent(depth + 1)}(${forState}) => {`,
+            ...aliasDecls,
+            `${aliasPad}return ${testSrc};`,
+            `${indent(depth + 1)}},`,
+          ].join("\n")
+        : `${indent(depth + 1)}(${forState}) => ${testSrc},`;
     return [
       initSrc,
       `${pad}// for (fallback: non-declaration init) → $for (bounded unroll, max=${max})`,
       `${pad}$for(`,
       `${indent(depth + 1)}$lit(0),`,
-      `${indent(depth + 1)}(${forState}) => ${testSrc},`,
+      testArrow,
       `${indent(depth + 1)}${stepSrc},`,
       `${indent(depth + 1)}(${forState}) => {`,
+      ...aliasDecls,
       bodyNarrowed,
       `${indent(depth + 1)}  return ${forState};`,
       `${indent(depth + 1)}},`,

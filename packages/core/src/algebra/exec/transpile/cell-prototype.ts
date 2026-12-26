@@ -12,18 +12,23 @@
  *   同样逐项 `$cellSet`，保持求值顺序/default/rest/计算键语义；
  * - 块/循环体里的 `let` 每次进入块重新执行 `$cellNew`；`for (let x of/in …)`
  *   简单与解构头在循环体入口/解构绑定位按轮新建 cell；
- * - 经典 `for (let i = init; test; update) body`：保留 loop-stmt 的 let 头状态
- *   线程，状态值改为当轮 cell；每轮 update 前复制新 cell（含无 update 的
- *   CreatePerIterationEnvironment 语义），闭包/continue/update 时序与原生一致；
- * - 函数内 `for (var ...)`（经典简单/多声明符 init 与 `for-of/in` 简单/全 cell
- *   解构头）：var 是函数级共享 cell（无逐轮 clone），初始化/迭代值在声明点或
- *   循环体入口写入；模块顶层 `for (var ...)` 保持 legacy 提升口径；
+ * - 经典 `for (let i = init; test; update) body`：单简单声明符保留 loop-stmt
+ *   的 let 头状态线程，状态值改为当轮 cell；每轮 update 前复制新 cell（含
+ *   无 update 的 CreatePerIterationEnvironment 语义），闭包/continue/update
+ *   时序与原生一致；多声明符/解构经典 `for (let …)` 头走 fallback 路径：头
+ *   绑定以块级 store cell 初始化，test/update/body thunk 各自在入口把 store
+ *   别名为局部 `const` cell（闭包捕获当轮 cell 身份），update 前按 store 复制
+ *   新 cell（无 update 也复制），初始化顺序 / TDZ / 解构默认值沿用发射器；
+ * - 函数内 `for (var ...)`（经典简单/多声明符/解构 init 与 `for-of/in` 简单/
+ *   全 cell 解构头）：var 是函数级共享 cell（无逐轮 clone），初始化/迭代值在
+ *   声明点/解构绑定位或循环体入口写入；解构与简单声明符混合时保持原求值
+ *   顺序；模块顶层 `for (var ...)` 保持 legacy 提升口径（fail-closed）；
  * - 简单与解构 `catch (e)` 参数在 catch 入口/绑定位建当次 catch 的 cell；
  * - 模块级解构/简单 `let`/`var` 的顶层 `$recordBinding` 按源名读 `$cellGet`；
  * - 文件内任意直接 `eval` / `with` ⇒ 整文件不降级；导出的模块级绑定保持
- *   原样；多声明符/解构经典 `for (let …)`、解构经典 `for (var …)`、混合非
- *   cell 的 `for-of/in` 解构（循环头发射器仍写回解构目标）、`delete`、
- *   class/function 绑定等未覆盖绑定继续走既有 fork-callee fail-closed。
+ *   原样；混合选中/未选中目标的 `for-of/in` 赋值/解构模式保持 all-or-nothing
+ *   非 cell 路径（显式 fail-closed）、`delete`、class/function 绑定等未覆盖
+ *   绑定继续走既有 fork-callee fail-closed。
  *
  * 覆盖按**绑定粒度**判定：同一 owner 里某个绑定不可安全改写，只跳过该绑定，
  * 其余满足条件的绑定仍可 cell 化；未改写绑定继续走既有 fork-callee fail-closed。
@@ -525,7 +530,12 @@ type CandidateMeta = {
   catchClause?: Node;
   /** `for (var …)` head bindings: function-scoped shared cells (no per-iteration clone). */
   forVarHead?: "forStatement" | "forOfIn";
+  /** Multi-declarator / destructured classic `for (let …)` header cells: header
+   *  stores live in the pre-loop declaration and thunks bind per-iteration locals. */
+  forLetHeader?: boolean;
 };
+
+type SelectedCell = CandidateMeta & { cellName: string; storeName?: string };
 
 function functionMetaOf(
   idx: BindingIndex,
@@ -797,21 +807,18 @@ function isEligibleCandidate(
     const declHolder = parentMap.get(declarator as unknown as Node);
     const varDecl = declHolder?.parent as VariableDeclaration | undefined;
     if (!varDecl || varDecl.type !== "VariableDeclaration") return undefined;
-    if (
-      varDecl.kind !== "let" ||
-      !Array.isArray(varDecl.declarations) ||
-      varDecl.declarations.length !== 1 ||
-      varDecl.declarations[0] !== declarator
-    ) {
-      return undefined;
-    }
+    if (varDecl.kind !== "let" || !Array.isArray(varDecl.declarations)) return undefined;
+    if (declarator.id == null || !isAstNode(declarator.id as Node)) return undefined;
     const varParent = parentMap.get(varDecl as unknown as Node);
     const loopStmt = varParent?.parent;
     if (!loopStmt) return undefined;
+    const singleDeclarator =
+      varDecl.declarations.length === 1 && varDecl.declarations[0] === declarator;
     if (
       (loopStmt.type === "ForOfStatement" || loopStmt.type === "ForInStatement") &&
-      varParent.key === "left"
+      varParent?.key === "left"
     ) {
+      if (!singleDeclarator) return undefined;
       const bodyRaw = (loopStmt as unknown as { body?: unknown }).body;
       if (!isAstNode(bodyRaw)) return undefined;
       for (const occ of occurrences) {
@@ -835,11 +842,12 @@ function isEligibleCandidate(
         loopBody: bodyRaw,
       };
     }
-    if (loopStmt.type === "ForStatement" && varParent.key === "init") {
+    if (loopStmt.type === "ForStatement" && varParent?.key === "init") {
+      if (!varDecl.declarations.includes(declarator)) return undefined;
       const initExpr = (declarator as unknown as { init?: unknown }).init;
-      // 经典 `for (let i = init; test; update)`：头绑定的 cell 由循环状态
-      // 线程在每轮传递（初始化建 cell、update 前复制新 cell），因此初始化
-      // 表达式自身不得引用该绑定（TDZ/初始化期闭包不在 thunk 作用域内）。
+      // 经典 `for (let i = init; test; update)`：头绑定不能在自己的声明符
+      // 初始化式里被引用（TDZ / 初始化期闭包）；其余头声明符初始化式与
+      // test/update/body 内出现都在循环作用域内合法。
       for (const occ of occurrences) {
         if (occ.binding !== undefined) continue;
         if (isNodeInsideSubtree(occ.node, declarator as unknown as Node, parentMap)) {
@@ -848,7 +856,8 @@ function isEligibleCandidate(
         if (!isNodeInsideSubtree(occ.node, loopStmt, parentMap)) return undefined;
       }
       if (initExpr !== undefined && initExpr !== null && !isAstNode(initExpr)) return undefined;
-      if (declarator.id !== declaration) return undefined;
+      const isHeader = !singleDeclarator || declarator.id !== declaration;
+      if (declarator.id !== declaration && !initExpr) return undefined;
       const owner = nearestOwnerScope(idx, info.scopeUid);
       if (owner === undefined) return undefined;
       const fn = functionMetaOf(idx, owner, fnMetaCache);
@@ -861,7 +870,8 @@ function isEligibleCandidate(
         declarationStart: info.declarationStart,
         ownerBody: fn.body ?? loopStmt,
         declarationNode: declaration,
-        patternDecl: false,
+        patternDecl: declarator.id !== declaration,
+        ...(isHeader ? { forLetHeader: true } : {}),
         loopStatement: loopStmt as Node,
         loopBody: (loopStmt as unknown as { body?: Node }).body,
       };
@@ -966,10 +976,10 @@ function isEligibleCandidate(
     };
   }
   if (isClassicForVarHead) {
-    // 经典 `for (var i = init; …)`：var 是函数级共享绑定（无 TDZ/无逐轮
-    // clone）；只支持简单标识符声明符，解构 var 经典头保持 fail-closed。
+    // 经典 `for (var i = init; …)` / `for (var { x } = init; …)`：var 是
+    // 函数级共享绑定（无 TDZ/无逐轮 clone）；解构声明符在初值位置逐项写入
+    // 共享 cell（`$cellSet`），与简单声明符混合时保留初始化求值顺序。
     if (fn.isModule) return undefined;
-    if (variableDeclarator.id !== declaration) return undefined;
     for (const occ of occurrences) {
       if (occ.binding !== undefined) continue;
       const use = classifyReferenceUse(occ, parentMap);
@@ -983,7 +993,7 @@ function isEligibleCandidate(
       declarationStart: info.declarationStart,
       ownerBody: fn.body,
       declarationNode: declaration,
-      patternDecl: false,
+      patternDecl,
       forVarHead: "forStatement",
       loopStatement: declContainer as Node,
       loopBody: (declContainer as unknown as { body?: Node }).body,
@@ -1386,6 +1396,17 @@ function allocCellName(bindingName: string, used: Set<string>): string {
   return candidate;
 }
 
+function allocHeaderStoreName(bindingName: string, used: Set<string>): string {
+  const base = `${CELL_VAR_PREFIX}Store_${bindingName}`;
+  let candidate = base;
+  let k = 1;
+  while (used.has(candidate)) {
+    candidate = `${base}_${k++}`;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
 /** 克隆 AST 同时建立 orig → clone 节点映射（O(n) 单遍：省掉独立映射遍历）。 */
 function cloneAstWithMap(node: Node, out: WeakMap<Node, Node>): Node {
   const cloned = { ...node } as unknown as Node;
@@ -1470,10 +1491,18 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     usedNames.add(name);
     return name;
   };
-  const selected: Array<CandidateMeta & { cellName: string }> = [];
+  const selected: SelectedCell[] = [];
   for (const candidate of candidates) {
     const cellName = allocCellName(candidate.name, usedNames);
-    selected.push({ ...candidate, cellName });
+    const storeName =
+      candidate.kind === "forLet" && candidate.forLetHeader
+        ? allocHeaderStoreName(candidate.name, usedNames)
+        : undefined;
+    selected.push({
+      ...candidate,
+      cellName,
+      ...(storeName !== undefined ? { storeName } : {}),
+    });
   }
 
   const exportedSourceNames = collectModuleExportedBindingNames(
@@ -1490,11 +1519,11 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   const origToClone = new WeakMap<Node, Node>();
   const cloned = cloneAstWithMap(file as unknown as Node, origToClone) as unknown as File;
 
-  const cellBySymbol = new Map<SymbolId, CandidateMeta & { cellName: string }>();
+  const cellBySymbol = new Map<SymbolId, SelectedCell>();
   for (const c of selected) cellBySymbol.set(c.id, c);
 
   const refCellByNode = new Map<Node, string>();
-  const bindMarkerByNode = new Map<Node, { cell: string; mode: "decl" | "set" }>();
+  const bindMarkerByNode = new Map<Node, { cell: string; mode: "decl" | "set" | "let" }>();
   const forLoopRewrites = new Set<Node>();
   for (const occ of idx.occurrences) {
     if (occ.symbolId === undefined) continue;
@@ -1513,20 +1542,34 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
         (cell.kind === "let" ||
           cell.kind === "var" ||
           cell.kind === "loopOf" ||
+          cell.kind === "forLet" ||
           cell.kind === "catch")
       ) {
+        const mode =
+          cell.kind === "var"
+            ? "set"
+            : cell.kind === "forLet"
+              ? "let"
+              : "decl";
         bindMarkerByNode.set(mapped, {
-          cell: cell.cellName,
-          mode: cell.kind === "var" ? "set" : "decl",
+          cell: cell.kind === "forLet" ? cell.storeName! : cell.cellName,
+          mode,
         });
       }
       continue;
     }
     const use = classifyReferenceUse(occ, parentMap);
+    let targetCellName = cell.cellName;
+    if (cell.kind === "forLet" && cell.forLetHeader) {
+      const loopInit = (cell.loopStatement as { init?: unknown } | undefined)?.init;
+      if (isAstNode(loopInit) && isNodeInsideSubtree(occ.node, loopInit, parentMap)) {
+        targetCellName = cell.storeName!;
+      }
+    }
     if (use === "destructureAssign") {
-      bindMarkerByNode.set(mapped, { cell: cell.cellName, mode: "set" });
+      bindMarkerByNode.set(mapped, { cell: targetCellName, mode: "set" });
     } else {
-      refCellByNode.set(mapped, cell.cellName);
+      refCellByNode.set(mapped, targetCellName);
     }
     if (use === "assign" || use === "destructureAssign") {
       const loop = forLeftStatementOf(occ.node, parentMap);
@@ -1537,15 +1580,43 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     }
   }
 
-  const declaratorCell = new Map<Node, CandidateMeta & { cellName: string }>();
+  const declaratorCell = new Map<Node, SelectedCell>();
   for (const c of selected) {
     if (c.kind !== "let" && c.kind !== "var" && c.kind !== "forLet") continue;
     if (c.patternDecl) continue;
+    if (c.kind === "forLet" && c.forLetHeader) continue;
     if (c.kind === "var" && c.forVarHead === "forOfIn") continue;
     const decl = idx.declarationInits.get(c.id);
     if (decl === undefined) continue;
     const mapped = origToClone.get(decl as unknown as Node);
     if (mapped !== undefined) declaratorCell.set(mapped, c);
+  }
+
+  // Multi-declarator / destructured classic `for (let …)`: simple declarator
+  // cells become block-level store cells (`let __store = $cellNew(init)`);
+  // test/update/body thunks bind per-iteration local aliases.
+  const forHeaderSimpleDecl = new Map<Node, SelectedCell>();
+  const forHeaderAliasesByLoop = new Map<
+    Node,
+    Array<{ local: string; store: string }>
+  >();
+  for (const c of selected) {
+    if (c.kind !== "forLet" || !c.forLetHeader || c.loopStatement === undefined) {
+      continue;
+    }
+    const loopClone = origToClone.get(c.loopStatement);
+    if (loopClone === undefined) continue;
+    let aliases = forHeaderAliasesByLoop.get(loopClone);
+    if (aliases === undefined) {
+      aliases = [];
+      forHeaderAliasesByLoop.set(loopClone, aliases);
+    }
+    aliases.push({ local: c.cellName, store: c.storeName! });
+    if (c.patternDecl) continue;
+    const decl = idx.declarationInits.get(c.id);
+    if (decl === undefined) continue;
+    const mapped = origToClone.get(decl as unknown as Node);
+    if (mapped !== undefined) forHeaderSimpleDecl.set(mapped, c);
   }
 
   // `for (var … of/in …)` headers: one rewrite per loop (simple id or the whole
@@ -1687,7 +1758,45 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
 
     if (node.type === "VariableDeclaration") {
       const declaration = node as VariableDeclaration;
-      // 经典 `for (let i = init; …)` 头：保留 loop-stmt 的 let 头状态线程形态，
+      // 多声明符 / 解构经典 `for (let …)` 头：简单声明符改成块级 store
+      // cell（`let __nudoCellStore_x = $cellNew(init)`）；解构头由 bind 标记
+      // 在逐项绑定位置发射 store cell；非 cell 声明符与初始化顺序保持原样。
+      if (declaration.declarations.some((d) => forHeaderSimpleDecl.has(d as unknown as Node))) {
+        const nextDecls = declaration.declarations.map((rawDecl) => {
+          const decl = rawDecl as unknown as VariableDeclarator;
+          const cell = forHeaderSimpleDecl.get(decl as unknown as Node);
+          if (cell === undefined) {
+            const id =
+              decl.id != null ? (transformNode(decl.id as Node) as Node) : decl.id;
+            const init =
+              decl.init != null ? (transformNode(decl.init as Node) as Node) : decl.init;
+            return {
+              ...decl,
+              ...(id !== undefined ? { id } : {}),
+              ...(decl.init != null ? { init } : {}),
+            } as VariableDeclarator;
+          }
+          const init =
+            decl.init != null ? (transformNode(decl.init as Node) as Node) : undefined;
+          const call = makeCellOpCall(
+            "$cellNew",
+            init ? [init] : [],
+            (decl as unknown as { loc?: unknown }).loc,
+          );
+          const storeId = makeIdentifier(
+            cell.storeName!,
+            (decl.id as unknown as { loc?: unknown })?.loc,
+          );
+          (storeId as unknown as { __nudoCellHeaderSource?: string }).__nudoCellHeaderSource =
+            cell.name;
+          return { ...decl, id: storeId, init: call } as VariableDeclarator;
+        });
+        return {
+          ...declaration,
+          declarations: nextDecls,
+        } as unknown as Node;
+      }
+      // 经典 `for (let i = init; …)` 头：保留 loop-stmt 的 let 头状态线程形态,
       // 仅把声明符改写为 `let __nudoCell_i = $cellNew(init)`（每轮新 cell 由
       // 状态线程在 update 前复制；见 transform 后的 update sequence 包装）。
       if (declaration.declarations.length === 1) {
@@ -2122,12 +2231,20 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
 
   transformNode(cloned as unknown as Node);
 
+  // Attach per-loop header cell aliases for the fallback for-statement emitter:
+  // test/update/body thunks alias outer stores into per-invocation locals and
+  // the step thunk copies fresh cells before running update.
+  for (const [loopClone, aliases] of forHeaderAliasesByLoop) {
+    (loopClone as unknown as { __nudoCellForHeaderAliases?: Array<{ local: string; store: string }> })
+      .__nudoCellForHeaderAliases = aliases;
+  }
+
   // 经典 for (let i = init; test; update)：状态线程传递 cell；每轮 update 前
   // 按规范 CreatePerIterationEnvironment 复制新 cell（拷贝当前值），使体内
   // 闭包保留当轮 cell，update 的写/闭包落在下一轮 cell 上。无 update 的
   // 循环同样需要复制（下轮 test/body 进入新环境）。
   for (const c of selected) {
-    if (c.kind !== "forLet" || c.loopStatement === undefined) continue;
+    if (c.kind !== "forLet" || c.forLetHeader || c.loopStatement === undefined) continue;
     const loopClone = origToClone.get(c.loopStatement) as
       | { update?: unknown }
       | undefined;
@@ -2229,9 +2346,14 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     body.body.splice(insertAt, 0, ...statements);
   }
 
+  const generatedNames = new Set<string>();
+  for (const c of selected) {
+    generatedNames.add(c.cellName);
+    if (c.storeName !== undefined) generatedNames.add(c.storeName);
+  }
   return {
     file: cloned,
-    generatedNames: new Set(selected.map((c) => c.cellName)),
+    generatedNames,
     exportCells,
     changed: true,
   };

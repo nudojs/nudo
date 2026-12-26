@@ -443,28 +443,40 @@ describe("cell prototype: captured mutable let", () => {
   });
 
   it("unsupported captured bindings keep the old non-cell path", () => {
-    const multiForHeader = `export function f() {
-      let out = 0;
-      for (let i = 0, j = 0; i < 2; i++, j++) {
-        const get = () => i + j;
-        if (i === 1) out = get();
-      }
-      return out;
-    }`;
-    const destructuredClassicForHeader = `export function f() {
-      let out = 0;
-      for (let { x } = { x: 0 }; x < 2; x++) {
-        const get = () => x;
-        if (x === 1) out = get();
-      }
-      return out;
-    }`;
     const paramDefaultBackRef = `export function f(a, b = a) {
       function set() { a = 2; }
       set();
       return b;
     }`;
-    for (const src of [multiForHeader, destructuredClassicForHeader, paramDefaultBackRef]) {
+    const moduleTopForVar = `for (var n = 0; n < 2; n++) {}
+    export function f(c) {
+      function set() { n = 5; }
+      if (c) set();
+      return n;
+    }`;
+    const moduleTopForOfVar = `for (var m of [1, 2]) {}
+    export function f(c) {
+      function set() { m = 5; }
+      if (c) set();
+      return m;
+    }`;
+    const selfInitHeader = `export function f() {
+      const get = () => i;
+      for (let i = i; i < 2; i++) { get(); }
+      return get();
+    }`;
+    const selfDefaultPattern = `export function f() {
+      const get = () => x;
+      for (let { x = x } = {}; x < 2; x++) { get(); }
+      return get();
+    }`;
+    for (const src of [
+      paramDefaultBackRef,
+      moduleTopForVar,
+      moduleTopForOfVar,
+      selfInitHeader,
+      selfDefaultPattern,
+    ]) {
       const code = transpileSource(src, { filename: "/t/cell.js", cellPrototype: true });
       expect(code).not.toMatch(/\$cellNew\(/);
       expect(code).not.toMatch(/\$cellGet\(/);
