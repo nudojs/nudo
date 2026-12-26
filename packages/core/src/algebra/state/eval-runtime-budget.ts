@@ -115,6 +115,12 @@ export type EvalRuntimeBudgetStats = {
   maxHeapBytes: number | null;
   maxWallMs: number | null;
   tripped: EvalRuntimeAbortKind | null;
+  /** Details of the first trip for this scope (null until tripped). */
+  trippedLimit: number | null;
+  trippedObserved: number | null;
+  trippedReason: string | null;
+  /** Whether a boundary handled the abort and latched it for this scope. */
+  latched: boolean;
   signalAborted: boolean;
 };
 
@@ -245,7 +251,7 @@ export function createEvalRuntimeBudgetState(
     return null;
   }
   const startedAt = Date.now();
-  return {
+  const state: EvalRuntimeBudgetState = {
     maxSteps,
     maxWrites,
     maxAllocations,
@@ -263,12 +269,27 @@ export function createEvalRuntimeBudgetState(
     latched: false,
     attached: false,
   };
+  seedEvalRuntimeAbortIfDue(state);
+  return state;
 }
 
 /**
  * Clone the *configuration* (limits + signal) into a fresh state with zero
  * counters. Used when a new collector scope inherits a budget configured on the
  * outer/fallback store: budgets are fresh per scope, never shared counters.
+ *
+ * Conservative propagation policy:
+ * - Parent -> child: an already tripped/latched source scope seeds the child
+ *   with the same abort details (fresh Error object so per-scope diagnostics
+ *   dedup independently) and a latched flag. An already-aborted signal or
+ *   expired wall deadline also seeds the child abort. Counters still start at 0;
+ *   the child never mutates the parent state.
+ * - Child -> parent: a trip in a cloned child scope does NOT latch the parent
+ *   or sibling scopes. A new scope is an evaluation boundary (fresh counters,
+ *   isolated state); propagating upward would leak stale cancellation across
+ *   independent/interleaved analyses. Nested scopes that share one EvalStore
+ *   (idempotent runWithCollectorScope / tightenEvalRuntimeBudgetState) already
+ *   share tripped + latched state, so a child trip there does latch the parent.
  */
 export function cloneEvalRuntimeBudgetConfigState(
   source: EvalRuntimeBudgetState,
@@ -281,7 +302,7 @@ export function cloneEvalRuntimeBudgetConfigState(
     source.maxWallMs !== null;
   if (!hasLimit && source.signal === null) return null;
   const startedAt = Date.now();
-  return {
+  const state: EvalRuntimeBudgetState = {
     maxSteps: source.maxSteps,
     maxWrites: source.maxWrites,
     maxAllocations: source.maxAllocations,
@@ -299,6 +320,33 @@ export function cloneEvalRuntimeBudgetConfigState(
     latched: false,
     attached: false,
   };
+  const sourceError = source.error;
+  if (source.tripped !== null && sourceError !== null) {
+    const details: EvalRuntimeAbortDetails = {};
+    if (sourceError.limit !== undefined) details.limit = sourceError.limit;
+    if (sourceError.observed !== undefined) details.observed = sourceError.observed;
+    if (sourceError.reason !== undefined) details.reason = sourceError.reason;
+    recordEvalRuntimeTrip(state, sourceError.kind, details);
+  } else {
+    // Parent aborted-but-not-yet-tripped: seed from the parent's live signal
+    // or already-expired wall deadline (child wall deadline is fresh, so it
+    // may not be due yet).
+    const sourceSignal = source.signal;
+    const now = Date.now();
+    if (sourceSignal !== null && isSignalAborted(sourceSignal)) {
+      const reason = signalReasonString(sourceSignal);
+      recordEvalRuntimeTrip(state, "cancel", reason === undefined ? {} : { reason });
+    } else if (source.deadlineAt !== null && now >= source.deadlineAt) {
+      recordEvalRuntimeTrip(state, "wall", {
+        ...(source.maxWallMs === null ? {} : { limit: source.maxWallMs }),
+        observed: Math.max(0, now - source.startedAt),
+      });
+    } else {
+      seedEvalRuntimeAbortIfDue(state);
+    }
+  }
+  if (source.latched && state.error !== null) state.latched = true;
+  return state;
 }
 
 /**
@@ -390,6 +438,37 @@ function abortMessage(
   }
 }
 
+function recordEvalRuntimeTrip(
+  state: EvalRuntimeBudgetState,
+  kind: EvalRuntimeAbortKind,
+  details: EvalRuntimeAbortDetails,
+): EvalRuntimeAbortError {
+  const error = new EvalRuntimeAbortError(kind, abortMessage(kind, details), details);
+  state.tripped = kind;
+  state.error = error;
+  return error;
+}
+
+/** Seed an abort before any boundary has run (already-aborted signal / expired
+ * wall budget at scope creation). Observability only: boundaries still throw
+ * and latch the recorded error on first touch. */
+function seedEvalRuntimeAbortIfDue(state: EvalRuntimeBudgetState): void {
+  if (state.error !== null || state.tripped !== null) return;
+  const signal = state.signal;
+  if (signal !== null && isSignalAborted(signal)) {
+    const reason = signalReasonString(signal);
+    recordEvalRuntimeTrip(state, "cancel", reason === undefined ? {} : { reason });
+    return;
+  }
+  const now = Date.now();
+  if (state.deadlineAt !== null && now >= state.deadlineAt) {
+    recordEvalRuntimeTrip(state, "wall", {
+      ...(state.maxWallMs === null ? {} : { limit: state.maxWallMs }),
+      observed: Math.max(0, now - state.startedAt),
+    });
+  }
+}
+
 /** Record + throw the dedicated sentinel (same error object on every retry). */
 export function tripEvalRuntimeBudget(
   state: EvalRuntimeBudgetState,
@@ -397,10 +476,7 @@ export function tripEvalRuntimeBudget(
   details: EvalRuntimeAbortDetails = {},
 ): never {
   if (state.error !== null) throw state.error;
-  const error = new EvalRuntimeAbortError(kind, abortMessage(kind, details), details);
-  state.tripped = kind;
-  state.error = error;
-  throw error;
+  throw recordEvalRuntimeTrip(state, kind, details);
 }
 
 /** Throwing abort check: previously tripped, signal aborted, or wall deadline. */
@@ -411,10 +487,14 @@ export function checkEvalRuntimeBudgetAbort(state: EvalRuntimeBudgetState): void
     const reason = signalReasonString(signal);
     tripEvalRuntimeBudget(state, "cancel", reason === undefined ? {} : { reason });
   }
-  if (state.deadlineAt !== null && Date.now() >= state.deadlineAt) {
-    tripEvalRuntimeBudget(state, "wall", {
-      ...(state.maxWallMs === null ? {} : { limit: state.maxWallMs }),
-    });
+  if (state.deadlineAt !== null) {
+    const now = Date.now();
+    if (now >= state.deadlineAt) {
+      tripEvalRuntimeBudget(state, "wall", {
+        ...(state.maxWallMs === null ? {} : { limit: state.maxWallMs }),
+        observed: Math.max(0, now - state.startedAt),
+      });
+    }
   }
 }
 
@@ -480,6 +560,7 @@ export function chargeEvalRuntimeHeap(
 export function evalRuntimeBudgetStatsOf(
   state: EvalRuntimeBudgetState,
 ): EvalRuntimeBudgetStats {
+  const error = state.error;
   return {
     steps: state.steps,
     writes: state.writes,
@@ -492,6 +573,10 @@ export function evalRuntimeBudgetStatsOf(
     maxHeapBytes: state.maxHeapBytes,
     maxWallMs: state.maxWallMs,
     tripped: state.tripped,
+    trippedLimit: error?.limit ?? null,
+    trippedObserved: error?.observed ?? null,
+    trippedReason: error?.reason ?? null,
+    latched: state.latched,
     signalAborted: isSignalAborted(state.signal),
   };
 }

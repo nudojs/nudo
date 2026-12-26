@@ -7,7 +7,7 @@
 import type { Abs } from "./abs.ts";
 import { currentEvalStore } from "./state/eval-store.ts";
 import { activeEvalRuntimeBudgetCount } from "./state/eval-runtime-budget.ts";
-import { runtimeWriteBoundary } from "./state/eval-runtime-guard.ts";
+import { runtimeStepBoundary, runtimeWriteBoundary } from "./state/eval-runtime-guard.ts";
 import { noteHeapBytes } from "./state/heap-birth.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
 import { objOf, joinAbs, joinValuesFold } from "./objects.ts";
@@ -1089,6 +1089,7 @@ export function ctorArgDefinitelyInvalid(
   // tuple/arr/sum/字符串字面量/Set/Map 拷贝）
   const fromEls = elementsFrom(iterable).els;
   for (const el of fromEls) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     if (name === "WeakSet") {
       const wk = classifyCanBeHeldWeakly(el);
       if (wk.k === "def") return true;
@@ -1126,6 +1127,7 @@ export function ctorArgDefinitelyInvalid(
   // 携带元素域代表；基数未知（空容器合法），仅在非空臂可能非法时记 may。
   if (fromEls.length === 0 && iterable.shape.k === "obj" && iterable.facets?.genElements) {
     for (const el of iterable.facets.genElements) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       if (name === "WeakSet") {
         if (classifyCanBeHeldWeakly(el).k !== "ok") {
           recordMayThrow({
@@ -1181,7 +1183,10 @@ function initWeakMapTable(table: MapTable, iterable: Abs | undefined): void {
     return;
   }
   for (const el of from.els) {
-    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
+    if (activeEvalRuntimeBudgetCount !== 0) {
+      runtimeStepBoundary();
+      noteHeapBytes(32);
+    }
     const keyInfo = weakMapEntryKey(el);
     const value = weakMapEntryValue(el);
     if (keyInfo.keyUnknown) {
@@ -1224,7 +1229,10 @@ export function makeMapAbs(iterable?: Abs): Abs {
   // BUG-230：抽象/未知可迭代的条目表只是代表 ⇒ 基数未知（size/has 不折确定值）
   if (!from.exact) table.cardinalityUnknown = true;
   for (const el of from.els) {
-    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
+    if (activeEvalRuntimeBudgetCount !== 0) {
+      runtimeStepBoundary();
+      noteHeapBytes(32);
+    }
     // Map 构造接收 entry 元组 [k, v] 时拆开；否则整段作 value、key 未建模。
     // Bug 8：一元/零元组也是合法条目（缺省键/值 ≡ undefined——native
     // new Map([["a"]]).size === new Map([[]]).size === 1），此前 ≥2 元组
@@ -1279,7 +1287,10 @@ export function makeSetAbs(iterable?: Abs): Abs {
   // BUG-230：代表元素只定元素类型；基数未知 ⇒ size/has 不得折确定值
   if (!from.exact) table.cardinalityUnknown = true;
   for (const el of from.els) {
-    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
+    if (activeEvalRuntimeBudgetCount !== 0) {
+      runtimeStepBoundary();
+      noteHeapBytes(32);
+    }
     const lk = litKeyOf(el);
     if (isLitKey(lk)) {
       if (seen.has(lk)) continue;

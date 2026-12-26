@@ -393,6 +393,7 @@ function makeLazyIterator(
     noteIterTouch(iterRef);
     if (peekLazyOpaque()) return;
     while (!drained && tail === undefined && pending.length < n) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const s = pull();
       if (s.k === "value") {
         pending.push(s.value);
@@ -834,6 +835,7 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
               skipped = true;
               // 跳过 limit 个元素（原生惰性跳过；源先耗尽 ⇒ done）
               for (let k = 0; k < limit; k++) {
+                if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
                 const s = pullSrc();
                 if (s.k === "done") return s;
                 if (s.k === "maybe") return { k: "maybe", value: unknown };

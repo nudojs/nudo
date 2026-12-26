@@ -94,7 +94,10 @@ function installOnStore(
     };
   }
   // Existing budget in this scope: tighten limits/signals for the duration,
-  // share counters and tripped state so an inner call cannot relax an outer cap.
+  // share counters and tripped/latched state so an inner call cannot relax an
+  // outer cap. Restore only reverts limits/deadline/signal: a trip in this
+  // nested child remains latched on the shared scope state, while a new
+  // collector scope cloned from it never flows its own trips back up.
   return tightenEvalRuntimeBudgetState(prev, cfg);
 }
 
@@ -190,17 +193,17 @@ export function isEvalRuntimeAborted(): boolean {
   return state !== null && evalRuntimeBudgetAborted(state);
 }
 
+function clearRuntimeBudgetOnStore(store: BudgetStore): void {
+  const state = store.runtimeBudget;
+  if (state === null) return;
+  detachEvalRuntimeBudgetState(state);
+  store.runtimeBudget = null;
+}
+
 /** Test helper: clear runtime budget/cancel state on the current and fallback stores. */
 export function resetEvalRuntimeBudgetForTest(): void {
-  const current = currentEvalStore();
-  if (current.runtimeBudget !== null) {
-    detachEvalRuntimeBudgetState(current.runtimeBudget);
-    current.runtimeBudget = null;
-  }
-  if (fallbackEvalStore.runtimeBudget !== null) {
-    detachEvalRuntimeBudgetState(fallbackEvalStore.runtimeBudget);
-    fallbackEvalStore.runtimeBudget = null;
-  }
+  clearRuntimeBudgetOnStore(currentEvalStore());
+  clearRuntimeBudgetOnStore(fallbackEvalStore);
 }
 
 // --- scoped abort observation (service diagnostics) -------------------------

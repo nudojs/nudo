@@ -173,11 +173,15 @@ const storeSlot = createScopedStateSlot<EvalStore>({
   init: () => fallbackEvalStore,
   initScope: (fallback) => {
     const store = createEvalStore();
-    // Budget/cancel: inherit config from an outer/fallback store when present
-    // (fresh counters per scope), otherwise pick up host env-configured limits.
+    // Budget/cancel: inherit config from the outer store when a parent frame
+    // carried one (nested new scope), else from the fallback store (budget
+    // installed outside any collector scope). Counters are fresh; an already
+    // tripped/latched parent is propagated by the clone (see
+    // cloneEvalRuntimeBudgetConfigState) while child trips never flow upward.
+    const outer = currentEvalStore().runtimeBudget ?? fallback.runtimeBudget;
     const budget =
-      fallback.runtimeBudget !== null
-        ? cloneEvalRuntimeBudgetConfigState(fallback.runtimeBudget)
+      outer !== null
+        ? cloneEvalRuntimeBudgetConfigState(outer)
         : createEvalRuntimeBudgetStateFromEnv();
     if (budget !== null) {
       attachEvalRuntimeBudgetState(budget);
@@ -186,6 +190,10 @@ const storeSlot = createScopedStateSlot<EvalStore>({
     return store;
   },
   publish: (scopeStore) => {
+    // Scope close is the single cleanup point for cloned env/inherited budget
+    // state: detach from the active-store counter and drop the reference even
+    // when the body threw/rejected. resetEvalRuntimeBudgetForTest uses the same
+    // detach discipline (attached flag keeps double-detach a no-op).
     if (scopeStore.runtimeBudget !== null) {
       detachEvalRuntimeBudgetState(scopeStore.runtimeBudget);
       scopeStore.runtimeBudget = null;
