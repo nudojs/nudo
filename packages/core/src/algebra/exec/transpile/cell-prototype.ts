@@ -34,8 +34,9 @@
  * 其余满足条件的绑定仍可 cell 化；未改写绑定继续走既有 fork-callee fail-closed。
  *
  * 性能：先做单遍预扫（direct eval/with 检查 + 声明深度/写点名预筛，无候选
- * 直接返回），在原 File 上建可缓存的轻量/按名字过滤绑定索引；仅命中候选后
- * 才 clone 并做 orig→clone 映射，避免在 clone 上重建完整 SemanticIndex。
+ * 直接返回），在原 File 上建可缓存的按名字过滤绑定索引；父映射只记录候选
+ * 出现位及其祖先链；仅命中候选后才按 dirty 闭包 clone/transform（未改动
+ * 子树与源 AST 共享、只读），避免在 clone 上重建完整 SemanticIndex。
  */
 import type {
   BinaryExpression,
@@ -115,8 +116,37 @@ function isFunctionBlock(node: Node | undefined): boolean {
   return node !== undefined && FUNCTION_BLOCK_TYPES.has(node.type);
 }
 
-function buildParentMap(root: Node): WeakMap<Node, ParentInfo> {
+function rangeHasStart(starts: readonly number[], start: number, end: number): boolean {
+  let lo = 0;
+  let hi = starts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (starts[mid]! < start) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < starts.length && starts[lo]! < end;
+}
+
+function buildParentMap(root: Node, targets?: readonly Node[]): WeakMap<Node, ParentInfo> {
   const out = new WeakMap<Node, ParentInfo>();
+  let starts: number[] | undefined;
+  if (targets !== undefined) {
+    if (targets.length === 0) return out;
+    let ok = true;
+    const arr = new Array<number>(targets.length);
+    for (let i = 0; i < targets.length; i++) {
+      const start = (targets[i] as unknown as { start?: unknown }).start;
+      if (typeof start !== "number") {
+        ok = false;
+        break;
+      }
+      arr[i] = start;
+    }
+    if (ok) {
+      arr.sort((a, b) => a - b);
+      starts = arr;
+    }
+  }
   const stack: Node[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
@@ -130,10 +160,24 @@ function buildParentMap(root: Node): WeakMap<Node, ParentInfo> {
       if (Array.isArray(child)) {
         for (const item of child) {
           if (!isAstNode(item)) continue;
+          if (starts !== undefined) {
+            const s = (item as unknown as { start?: unknown }).start;
+            const e = (item as unknown as { end?: unknown }).end;
+            if (typeof s === "number" && typeof e === "number" && !rangeHasStart(starts, s, e)) {
+              continue;
+            }
+          }
           out.set(item, { parent: node, key });
           stack.push(item);
         }
       } else if (isAstNode(child)) {
+        if (starts !== undefined) {
+          const s = (child as unknown as { start?: unknown }).start;
+          const e = (child as unknown as { end?: unknown }).end;
+          if (typeof s === "number" && typeof e === "number" && !rangeHasStart(starts, s, e)) {
+            continue;
+          }
+        }
         out.set(child, { parent: node, key });
         stack.push(child);
       }
@@ -223,6 +267,8 @@ type PrescanResult = {
   unavailable: boolean;
   possible: boolean;
   interestingNames: ReadonlySet<string>;
+  /** 文件内存在非声明式 `for (pattern of/in …)` 左值（需要模式组过滤）。 */
+  hasForLeftPattern: boolean;
   /** 源文本里出现过的标识符词形（仅 possible 时构建；用于分配 cell 名避让）。 */
   allIdentNames?: ReadonlySet<string>;
 };
@@ -234,10 +280,12 @@ function prescan(file: Node): PrescanResult {
   if (cached !== undefined) return cached;
   /** name → 声明时的最浅函数嵌套深度（模块顶层为 0） */
   const declaredMinDepth = new Map<string, number>();
-  /** name → 标识符出现的最深函数嵌套深度 */
-  const identMaxDepth = new Map<string, number>();
+  /** 标识符出现序（与深度并行数组；扫描结束再只对声明名求最大深度）。 */
+  const identNames: string[] = [];
+  const identDepths: number[] = [];
   /** 语法上可能被写入的名字（赋值/更新/for-in·of 左值）：只读捕获无需 cell。 */
   const writeNames = new Set<string>();
+  let hasForLeftPattern = false;
   const tmp: string[] = [];
   const empty = new Set<string>();
   const noteWritePattern = (node: unknown): void => {
@@ -258,6 +306,7 @@ function prescan(file: Node): PrescanResult {
       unavailable: true,
       possible: false,
       interestingNames: empty,
+      hasForLeftPattern: false,
     };
     prescanCache.set(file, result);
     return result;
@@ -291,16 +340,17 @@ function prescan(file: Node): PrescanResult {
             }
           }
         } else {
+          if (left.type !== "Identifier") hasForLeftPattern = true;
           noteWritePattern(left);
         }
       }
     }
     if (node.type === "Identifier") {
-      const name = (node as Identifier).name;
-      const prev = identMaxDepth.get(name);
-      if (prev === undefined || fnDepth > prev) identMaxDepth.set(name, fnDepth);
+      identNames.push((node as Identifier).name);
+      identDepths.push(fnDepth);
     }
-    if (isFunctionBlock(node)) {
+    const fnBlock = isFunctionBlock(node);
+    if (fnBlock) {
       const params = (node as unknown as { params?: unknown[] }).params;
       if (Array.isArray(params)) {
         for (const p of params) {
@@ -337,7 +387,7 @@ function prescan(file: Node): PrescanResult {
       | readonly string[]
       | undefined;
     if (keys === undefined) continue;
-    const nextDepth = isFunctionBlock(node) ? fnDepth + 1 : fnDepth;
+    const nextDepth = fnBlock ? fnDepth + 1 : fnDepth;
     const record = node as unknown as Record<string, unknown>;
     for (const key of keys) {
       const child = record[key];
@@ -354,9 +404,17 @@ function prescan(file: Node): PrescanResult {
       }
     }
   }
+  const maxDepthByName = new Map<string, number>();
+  for (let i = 0; i < identNames.length; i++) {
+    const name = identNames[i]!;
+    if (!declaredMinDepth.has(name)) continue;
+    const depth = identDepths[i]!;
+    const prev = maxDepthByName.get(name);
+    if (prev === undefined || depth > prev) maxDepthByName.set(name, depth);
+  }
   const interestingNames = new Set<string>();
   for (const [name, minDepth] of declaredMinDepth) {
-    const maxDepth = identMaxDepth.get(name);
+    const maxDepth = maxDepthByName.get(name);
     if (maxDepth !== undefined && maxDepth > minDepth && writeNames.has(name)) {
       interestingNames.add(name);
     }
@@ -365,8 +423,9 @@ function prescan(file: Node): PrescanResult {
     unavailable: false,
     possible: interestingNames.size > 0,
     interestingNames,
+    hasForLeftPattern,
     ...(interestingNames.size > 0
-      ? { allIdentNames: new Set(identMaxDepth.keys()) }
+      ? { allIdentNames: new Set(identNames) }
       : {}),
   };
   prescanCache.set(file, result);
@@ -1225,11 +1284,6 @@ function filterForVarHeaderPatternCandidates(
   idx: BindingIndex,
 ): CandidateMeta[] {
   if (candidates.length === 0) return candidates;
-  const active = new Set<SymbolId>(candidates.map((c) => c.id));
-  const nodeSymbol = new Map<Node, SymbolId>();
-  for (const occ of idx.occurrences) {
-    if (occ.symbolId !== undefined) nodeSymbol.set(occ.node, occ.symbolId);
-  }
   const groups = new Map<Node, CandidateMeta[]>();
   for (const c of candidates) {
     if (c.kind !== "var" || c.forVarHead !== "forOfIn" || c.loopStatement === undefined) {
@@ -1243,6 +1297,11 @@ function filterForVarHeaderPatternCandidates(
     list.push(c);
   }
   if (groups.size === 0) return candidates;
+  const active = new Set<SymbolId>(candidates.map((c) => c.id));
+  const nodeSymbol = new Map<Node, SymbolId>();
+  for (const occ of idx.occurrences) {
+    if (occ.symbolId !== undefined) nodeSymbol.set(occ.node, occ.symbolId);
+  }
   const drop = new Set<SymbolId>();
   for (const [loopStmt, list] of groups) {
     const left = (loopStmt as unknown as { left?: Node }).left;
@@ -1274,6 +1333,7 @@ function collectCellCandidates(
   idx: BindingIndex,
   parentMap: WeakMap<Node, ParentInfo>,
   opts: TranspileOptions,
+  hasForLeftPattern: boolean,
 ): CandidateMeta[] {
   const occurrencesBySymbol = new Map<SymbolId, NameOccurrence[]>();
   for (const occ of idx.occurrences) {
@@ -1322,7 +1382,9 @@ function collectCellCandidates(
     if (candidate !== undefined) candidates.push(candidate);
   }
   return filterForVarHeaderPatternCandidates(
-    filterForLeftPatternCandidates(candidates, idx, parentMap),
+    hasForLeftPattern
+      ? filterForLeftPatternCandidates(candidates, idx, parentMap)
+      : candidates,
     idx,
   );
 }
@@ -1407,8 +1469,18 @@ function allocHeaderStoreName(bindingName: string, used: Set<string>): string {
   return candidate;
 }
 
-/** 克隆 AST 同时建立 orig → clone 节点映射（O(n) 单遍：省掉独立映射遍历）。 */
-function cloneAstWithMap(node: Node, out: WeakMap<Node, Node>): Node {
+/**
+ * 克隆 AST 同时建立 orig → clone 节点映射；只克隆 dirty 子树（含全部祖先），
+ * 未受影响子树与源 AST 共享（transform 只改 dirty clone，发射器只读）。
+ * dirty 节点的数组 child 浅拷贝，允许 handler 原地 splice / unshift 而不
+ * 污染 parse-source 缓存树。
+ */
+function cloneAstWithMap(
+  node: Node,
+  out: WeakMap<Node, Node>,
+  dirty: ReadonlySet<Node>,
+  copyArrays: ReadonlySet<Node>,
+): Node {
   const cloned = { ...node } as unknown as Node;
   out.set(node, cloned);
   const keys = VISITOR_KEYS[node.type as keyof typeof VISITOR_KEYS] as
@@ -1417,17 +1489,21 @@ function cloneAstWithMap(node: Node, out: WeakMap<Node, Node>): Node {
   if (keys === undefined) return cloned;
   const src = node as unknown as Record<string, unknown>;
   const dst = cloned as unknown as Record<string, unknown>;
+  const mustCopyArray = copyArrays.has(node);
   for (const key of keys) {
     const value = src[key];
     if (Array.isArray(value)) {
-      const next: unknown[] = new Array(value.length);
+      let next: unknown[] | undefined = mustCopyArray ? value.slice() : undefined;
       for (let i = 0; i < value.length; i++) {
         const item = value[i];
-        next[i] = isAstNode(item) ? cloneAstWithMap(item, out) : item;
+        if (isAstNode(item) && dirty.has(item)) {
+          if (next === undefined) next = value.slice();
+          next[i] = cloneAstWithMap(item, out, dirty, copyArrays);
+        }
       }
-      dst[key] = next;
-    } else if (isAstNode(value)) {
-      dst[key] = cloneAstWithMap(value, out);
+      if (next !== undefined) dst[key] = next;
+    } else if (isAstNode(value) && dirty.has(value)) {
+      dst[key] = cloneAstWithMap(value, out, dirty, copyArrays);
     }
   }
   return cloned;
@@ -1451,16 +1527,19 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   // 选择阶段纯读，若无候选连 clone 都不做。父映射 / 候选选择同样按 File
   // 缓存（两者只依赖 AST，候选依赖有效 target），热转译同源复用。
   const idx = buildBindingIndex(file, pre.interestingNames);
-  let parentMap = parentMapCache.get(file);
-  if (parentMap === undefined) {
-    parentMap = buildParentMap(file);
-    parentMapCache.set(file, parentMap);
-  }
+  const cachedParentMap = parentMapCache.get(file);
+  const parentMap =
+    cachedParentMap ??
+    buildParentMap(
+      file,
+      idx.occurrences.map((occ) => occ.node),
+    );
+  if (cachedParentMap === undefined) parentMapCache.set(file, parentMap);
   const targetKey = opts.target ?? "";
   let byTarget = candidateCache.get(file);
   let candidates = byTarget?.get(targetKey);
   if (candidates === undefined) {
-    candidates = collectCellCandidates(idx, parentMap, opts);
+    candidates = collectCellCandidates(idx, parentMap, opts, pre.hasForLeftPattern);
     if (byTarget === undefined) {
       byTarget = new Map();
       candidateCache.set(file, byTarget);
@@ -1505,22 +1584,81 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     });
   }
 
-  const exportedSourceNames = collectModuleExportedBindingNames(
-    file.program as unknown as Node,
-  );
+  let exportedSourceNames: Set<string> | undefined;
   const exportCells = new Map<string, string>();
   for (const c of selected) {
     if (c.kind !== "let" && c.kind !== "var") continue;
     if (c.moduleTopLevel !== true) continue;
+    exportedSourceNames ??= collectModuleExportedBindingNames(
+      file.program as unknown as Node,
+    );
     if (!exportedSourceNames.has(c.name)) continue;
     exportCells.set(c.name, c.cellName);
   }
 
-  const origToClone = new WeakMap<Node, Node>();
-  const cloned = cloneAstWithMap(file as unknown as Node, origToClone) as unknown as File;
-
   const cellBySymbol = new Map<SymbolId, SelectedCell>();
   for (const c of selected) cellBySymbol.set(c.id, c);
+
+  // Compute the original-node dirty closure before cloning: selected binding
+  // occurrences, their ancestors, and every container/site the lowering mutates
+  // (hoisted owner bodies, loop/catch bodies). Only this closure is cloned and
+  // traversed by transformNode; untouched subtrees are shared read-only.
+  const dirtyOrigNodes = new Set<Node>();
+  const copyArrayOrigNodes = new Set<Node>();
+  copyArrayOrigNodes.add(file.program as unknown as Node);
+  const markDirtyBody = (body: unknown): void => {
+    if (!isAstNode(body)) return;
+    if (body.type === "BlockStatement" || body.type === "Program") {
+      copyArrayOrigNodes.add(body);
+    }
+    markDirtyOrig(body);
+  };
+  function markDirtyOrig(orig: Node): void {
+    let cur: Node | undefined = orig;
+    while (cur !== undefined) {
+      if (dirtyOrigNodes.has(cur)) break;
+      dirtyOrigNodes.add(cur);
+      if (cur.type === "ForOfStatement" || cur.type === "ForInStatement") {
+        markDirtyBody((cur as unknown as { body?: unknown }).body);
+      } else if (cur.type === "CatchClause") {
+        markDirtyBody((cur as unknown as { body?: unknown }).body);
+      }
+      cur = parentMap.get(cur)?.parent;
+    }
+  }
+  markDirtyOrig(file.program as unknown as Node);
+  for (const occ of idx.occurrences) {
+    if (occ.symbolId === undefined) continue;
+    if (!cellBySymbol.has(occ.symbolId)) continue;
+    markDirtyOrig(occ.node);
+  }
+  for (const c of selected) {
+    markDirtyOrig(c.declarationNode);
+    if (c.kind === "param" || c.kind === "var") markDirtyBody(c.ownerBody);
+    else markDirtyOrig(c.ownerBody);
+    if (c.loopStatement !== undefined) {
+      markDirtyOrig(c.loopStatement);
+      markDirtyBody((c.loopStatement as unknown as { body?: unknown }).body);
+    }
+    if (c.loopBody !== undefined) markDirtyBody(c.loopBody);
+    if (c.catchClause !== undefined) {
+      markDirtyOrig(c.catchClause);
+      markDirtyBody((c.catchClause as unknown as { body?: unknown }).body);
+    }
+  }
+
+  const origToClone = new WeakMap<Node, Node>();
+  const cloned = cloneAstWithMap(
+    file as unknown as Node,
+    origToClone,
+    dirtyOrigNodes,
+    copyArrayOrigNodes,
+  ) as unknown as File;
+  const dirtyCloneNodes = new Set<Node>();
+  for (const orig of dirtyOrigNodes) {
+    const clone = origToClone.get(orig);
+    if (clone !== undefined) dirtyCloneNodes.add(clone);
+  }
 
   const refCellByNode = new Map<Node, string>();
   const bindMarkerByNode = new Map<Node, { cell: string; mode: "decl" | "set" | "let" }>();
@@ -1709,6 +1847,19 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   const transformNode = (node: Node): Node | Node[] => {
     const record = node as unknown as Record<string, unknown>;
     if (record.__nudoCellOp !== undefined) return node;
+
+    if (node.type === "Identifier") {
+      const marker = bindMarkerByNode.get(node);
+      if (marker !== undefined) {
+        (node as unknown as { __nudoCellBind?: unknown }).__nudoCellBind = marker;
+        return node;
+      }
+      const cellName = refCellByNode.get(node);
+      if (cellName !== undefined) {
+        return makeCellOpCall("$cellGet", [makeIdentifier(cellName)], node.loc) as unknown as Node;
+      }
+      return node;
+    }
 
     if (node.type === "ExportNamedDeclaration") {
       const stmt = node as unknown as {
@@ -2003,78 +2154,80 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       }
     }
 
-    const forVarHeader = forVarHeaders.get(node);
-    if (
-      (node.type === "ForOfStatement" || node.type === "ForInStatement") &&
-      (forLoopRewrites.has(node) || forVarHeader !== undefined)
-    ) {
-      // `for (x of xs)` / `for ({a: x} of xs)` existing bindings, or
-      // `for (var x of xs)` / `for (var {a} of xs)` function-scoped cells:
-      // keep a fresh per-iteration temp as the loop binding and perform the
-      // target assignment at the start of the body. Existing bindings write
-      // through the shared cell; var header declarations are hoisted cells
-      // (shared across iterations, unlike per-iteration `let` headers).
-      const loop = node as unknown as { left?: Node; body?: Node };
-      const left = loop.left;
-      const body = loop.body;
-      let target: Node | undefined;
-      if (forVarHeader !== undefined) {
-        if (
-          isAstNode(left) &&
-          left.type === "VariableDeclaration" &&
-          isAstNode(forVarHeader.target)
-        ) {
-          target = forVarHeader.target;
+    if (node.type === "ForOfStatement" || node.type === "ForInStatement") {
+      const forVarHeader = forVarHeaders.get(node);
+      if (forLoopRewrites.has(node) || forVarHeader !== undefined) {
+        // `for (x of xs)` / `for ({a: x} of xs)` existing bindings, or
+        // `for (var x of xs)` / `for (var {a} of xs)` function-scoped cells:
+        // keep a fresh per-iteration temp as the loop binding and perform the
+        // target assignment at the start of the body. Existing bindings write
+        // through the shared cell; var header declarations are hoisted cells
+        // (shared across iterations, unlike per-iteration `let` headers).
+        const loop = node as unknown as { left?: Node; body?: Node };
+        const left = loop.left;
+        const body = loop.body;
+        let target: Node | undefined;
+        if (forVarHeader !== undefined) {
+          if (
+            isAstNode(left) &&
+            left.type === "VariableDeclaration" &&
+            isAstNode(forVarHeader.target)
+          ) {
+            target = forVarHeader.target;
+          }
+        } else if (isAstNode(left) && left.type !== "VariableDeclaration") {
+          target = left;
         }
-      } else if (isAstNode(left) && left.type !== "VariableDeclaration") {
-        target = left;
-      }
-      if (target !== undefined && isAstNode(body)) {
-        const tempName = allocLoopTempName();
-        const assignNode = {
-          type: "AssignmentExpression",
-          operator: "=",
-          left: target,
-          right: makeIdentifier(tempName),
-        } as unknown as Node;
-        copyNodeMeta(assignNode, left);
-        const transformedAssign = transformNode(assignNode);
-        const assignStmt = makeExpressionStatement(
-          Array.isArray(transformedAssign) ? transformedAssign[0] : transformedAssign,
-          left,
-        );
-        const newLeft = {
-          type: "VariableDeclaration",
-          kind: "let",
-          declarations: [
-            {
-              type: "VariableDeclarator",
-              id: makeIdentifier(tempName),
-              init: null,
-            },
-          ],
-        } as unknown as Node;
-        copyNodeMeta(newLeft, left);
-        loop.left = newLeft;
-        if (body.type === "BlockStatement") {
-          const block = body as unknown as { body?: unknown[] };
-          if (Array.isArray(block.body)) {
-            block.body.unshift(assignStmt);
+        if (target !== undefined && isAstNode(body)) {
+          const tempName = allocLoopTempName();
+          const assignNode = {
+            type: "AssignmentExpression",
+            operator: "=",
+            left: target,
+            right: makeIdentifier(tempName),
+          } as unknown as Node;
+          copyNodeMeta(assignNode, left);
+          const transformedAssign = transformNode(assignNode);
+          const assignStmt = makeExpressionStatement(
+            Array.isArray(transformedAssign) ? transformedAssign[0] : transformedAssign,
+            left,
+          );
+          const newLeft = {
+            type: "VariableDeclaration",
+            kind: "let",
+            declarations: [
+              {
+                type: "VariableDeclarator",
+                id: makeIdentifier(tempName),
+                init: null,
+              },
+            ],
+          } as unknown as Node;
+          copyNodeMeta(newLeft, left);
+          loop.left = newLeft;
+          if (body.type === "BlockStatement") {
+            const block = body as unknown as { body?: unknown[] };
+            if (Array.isArray(block.body)) {
+              block.body.unshift(assignStmt);
+            } else {
+              const wrapped = {
+                type: "BlockStatement",
+                body: [assignStmt, body],
+                directives: [],
+              } as unknown as Node;
+              dirtyCloneNodes.add(wrapped);
+              loop.body = wrapped;
+            }
           } else {
-            loop.body = {
+            const wrapped = {
               type: "BlockStatement",
               body: [assignStmt, body],
               directives: [],
             } as unknown as Node;
+            copyNodeMeta(wrapped, body);
+            dirtyCloneNodes.add(wrapped);
+            loop.body = wrapped;
           }
-        } else {
-          const wrapped = {
-            type: "BlockStatement",
-            body: [assignStmt, body],
-            directives: [],
-          } as unknown as Node;
-          copyNodeMeta(wrapped, body);
-          loop.body = wrapped;
         }
       }
     }
@@ -2175,19 +2328,6 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       }
     }
 
-    if (node.type === "Identifier") {
-      const marker = bindMarkerByNode.get(node);
-      if (marker !== undefined) {
-        (node as unknown as { __nudoCellBind?: unknown }).__nudoCellBind = marker;
-        return node;
-      }
-      const cellName = refCellByNode.get(node);
-      if (cellName !== undefined) {
-        return makeCellOpCall("$cellGet", [makeIdentifier(cellName)], node.loc) as unknown as Node;
-      }
-      return node;
-    }
-
     const keys = VISITOR_KEYS[node.type as keyof typeof VISITOR_KEYS] as
       | readonly string[]
       | undefined;
@@ -2196,18 +2336,27 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       for (const childKey of keys) {
         const child = obj[childKey];
         if (Array.isArray(child)) {
-          const next: unknown[] = [];
-          for (const item of child) {
-            if (!isAstNode(item)) {
-              next.push(item);
+          let next: unknown[] | undefined;
+          for (let i = 0; i < child.length; i++) {
+            const item = child[i];
+            if (!isAstNode(item) || !dirtyCloneNodes.has(item)) {
+              if (next !== undefined) next.push(item);
               continue;
             }
             const transformed = transformNode(item);
-            if (Array.isArray(transformed)) next.push(...transformed);
-            else next.push(transformed);
+            if (Array.isArray(transformed)) {
+              if (next === undefined) next = child.slice(0, i);
+              for (const t of transformed) next.push(t);
+            } else if (transformed !== item) {
+              if (next === undefined) next = child.slice(0, i);
+              next.push(transformed);
+            } else if (next !== undefined) {
+              next.push(item);
+            }
           }
-          obj[childKey] = next;
+          if (next !== undefined) obj[childKey] = next;
         } else if (isAstNode(child)) {
+          if (!dirtyCloneNodes.has(child)) continue;
           const transformed = transformNode(child);
           if (Array.isArray(transformed)) {
             if (transformed.length === 1) obj[childKey] = transformed[0];
@@ -2220,7 +2369,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
               copyNodeMeta(block, child);
               obj[childKey] = block;
             }
-          } else {
+          } else if (transformed !== child) {
             obj[childKey] = transformed;
           }
         }

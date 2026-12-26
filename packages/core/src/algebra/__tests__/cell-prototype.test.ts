@@ -1227,4 +1227,34 @@ export function inc() { count += 1; return count; }`;
       else process.env.NUDO_CELL_PROTOTYPE = prev;
     }
   });
+
+  it("cold/warm lowering and target/userIdents cache-key transitions stay byte-identical", () => {
+    const src = `export let x = 0;
+    export function f(c) {
+      let out = 0;
+      for (let i = 0, j = 1; i < 2; i++, j++) {
+        const get = () => i + j;
+        if (c) x = x + get();
+        out += get();
+      }
+      return out;
+    }`;
+    const opts = { filename: "/t/cache-parity.js", cellPrototype: true };
+    const first = transpileSource(src, opts);
+    const warm = transpileSource(src, opts);
+    const host = transpileSource(src, { ...opts, target: "host" });
+    const afterHost = transpileSource(src, opts);
+    const shifted = transpileSource(src, {
+      ...opts,
+      userIdents: new Set(["__nudoCell_i"]),
+    });
+    const afterShifted = transpileSource(src, opts);
+    expect(warm).toBe(first);
+    expect(afterHost).toBe(first);
+    expect(afterShifted).toBe(first);
+    expect(host).not.toBe(first);
+    expect(host).toContain("__nudoCell_x");
+    expect(first).toContain("__nudoCell_i");
+    expect(shifted).toContain("__nudoCell_i_1");
+  });
 });

@@ -14,7 +14,6 @@
  */
 import type { Abs } from "../../abs.ts";
 import { abs, isAbsLike, unknown } from "../../abs.ts";
-import { getSlot, setSlot } from "../../objects.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
 import { undef } from "../../state/lit-abs.ts";
 import { asAbsVal } from "../../state/runtime-state.ts";
@@ -34,10 +33,10 @@ const CELL_VALUE_KEY = "@@nudo.cell.value";
  *   cell 仍带 `internal` 槽，不参与用户枚举。
  */
 
-/** 读 cell 当前值。 */
+/** 读 cell 当前值。内部槽键固定（非 `__proto__`），直接自有属性读即可。 */
 export function $cellGet(cell: Abs): Abs {
   if (!isAbsLike(cell) || cell.shape.k !== "obj") return unknown;
-  const slot = getSlot(cell.shape.slots, CELL_VALUE_KEY);
+  const slot = cell.shape.slots[CELL_VALUE_KEY];
   return slot === undefined ? unknown : slot.value;
 }
 
@@ -48,18 +47,23 @@ export function $cellSet(cell: Abs, value: Abs): Abs {
   const next = normalizeCellValue(value, unknown);
   if (!isAbsLike(cell) || cell.shape.k !== "obj") return next;
   noteHeapWrite(cell);
-  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: next, internal: true, cell: true });
+  cell.shape.slots[CELL_VALUE_KEY] = { value: next, internal: true, cell: true };
   return next;
 }
 
 /** 新分配稳定 cell（初值缺省为 `undefined`）。`abs()` 同时登记 heap birth。 */
 export function $cellNew(init?: Abs): Abs {
-  const value = init === undefined ? undef() : normalizeCellValue(init, undef());
+  const value =
+    init === undefined
+      ? undef()
+      : isAbsLike(init)
+        ? (init as Abs)
+        : normalizeCellValue(init, undef());
   return abs(
     {
       k: "obj",
       slots: {
-        [CELL_VALUE_KEY]: { value, internal: true, cell: true },
+        "@@nudo.cell.value": { value, internal: true, cell: true },
       },
     },
     undefined,
@@ -83,12 +87,12 @@ function normalizeCellValue(value: unknown, fallback: Abs): Abs {
 
 function postUpdateCell(cell: Abs, increment: boolean): Abs {
   if (!isAbsLike(cell) || cell.shape.k !== "obj") return unknown;
-  const slot = getSlot(cell.shape.slots, CELL_VALUE_KEY);
+  const slot = cell.shape.slots[CELL_VALUE_KEY];
   if (slot === undefined) return unknown;
   const oldNumeric = $toNumeric(slot.value);
   const next = increment ? $updateAdd(oldNumeric) : $updateSub(oldNumeric);
   noteHeapWrite(cell);
-  setSlot(cell.shape.slots, CELL_VALUE_KEY, { value: next, internal: true, cell: true });
+  cell.shape.slots[CELL_VALUE_KEY] = { value: next, internal: true, cell: true };
   return oldNumeric;
 }
 
