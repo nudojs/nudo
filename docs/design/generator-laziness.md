@@ -1010,3 +1010,28 @@ async promise/`yield*` ×4、未启动 abrupt ×4、catch 宽化/finalizer ×4�
 
 **剩余边界**：见上方 2026-12-26 第二轮剩余边界；全量 fallback CPS、任意宿主
 副作用时序、`finally` 含 `yield`/`return` 仍不在当前架构内推进。
+
+---
+
+## 2026-12-27 · 外层 catch 链、inner pre-catch finalizer 与纯常量非 terminal delegate 续体
+
+**落地**：
+
+1. **外层 catch 链 replay**：安全 replay 扩到 nested `try/catch` 链，按 inner→outer 顺序
+   重放；内层 catch 吸收跳过外层，替换错误与 `done: true` 精确。
+2. **inner pre-catch finalizer**：被重放 catch 的 try 内 finalizer 在 catch body 前按 native
+   顺序执行；finalizer throw 替换注入错误；outer finalizer 在 catch 后执行。
+3. **`YIELD_FINALLY_UNSAFE` guard**：活动 finalizer 含 `yield`/`return`/`break`/`continue`/
+   `await`/`var` 时禁止部分 replay。
+4. **delegate `.throw` 非 terminal 续体**：内层 replay-safe catch 吸收 `.throw()` 后，纯/常量
+   外层续体（常量 literal yield、纯读、常量 return）在已收集的外层 yield 精确 resume；
+   active outer terminal finalizer 按 native 顺序 replay；捕获名重叠保守拒绝。
+5. **async generator 路径**同口径覆盖。
+
+**回归**：新增 `exec-generator-local-replay.test.ts`（21 例）；17 个生成器测试文件 311 例通过，
+相邻 transpile/try 5 文件 240 例通过。
+
+**剩余边界**：catch 含 `yield`/`return`/`await` 或任何不安全活动 catch 保守宽化；catch 链/
+非 terminal 续体含 post-try 写仍为 `unknown #opaque`；delegate 外层续体写绑定（即使常量赋值）、
+读取内层写绑定、捕获名重叠或 unsafe finalizer 保守；`finally` 含 `yield`/`return`、任意宿主
+调用非绑定副作用时序（全量 CPS）、host generator `liveState` 仍 fail-closed。

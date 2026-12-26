@@ -1053,8 +1053,8 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   分类并由 `heap-side-table-audit.test.ts` 机审；`$copy`/static snapshot 仍保留给
   非 cell 化路径、小图实参和逃逸值。
 - 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、模块顶层
-  `for (var …)`、混合 cell/non-cell `for-of/in` 赋值/`var` 解构（all-or-nothing 非 cell
-  路径）、自引用 header、ESM target 导出不 cell 化；生成器 fallback 全量 CPS 仍未做。
+  `for (var …)`、自引用 header、ESM target 导出不 cell 化（混合 cell/non-cell
+  `for-of/in` 赋值/`var` 解构已由 §10.1 按目标逐项 cell）；生成器 fallback 全量 CPS 仍未做。
 
 ## 9. 2026-12-26 当前架构剩余硬化（六个独立切片）
 
@@ -1067,8 +1067,8 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   局部别名（含无 `update` 的 CreatePerIterationEnvironment、init/TDZ/顺序/break/continue）；
   classic `for (var …)` 解构头走函数级共享 cell 并在声明位按序写入；混合 cell/non-cell
   `for-of/in` `let` 解构按绑定逐项 cell。assignment-pattern / `var` 混合组保持
-  all-or-nothing 非 cell fail-closed；模块顶层 `for (var …)`、class/function 绑定、直接
-  `eval`/`with`、自引用 header、ESM target 导出仍 fail-closed。
+  all-or-nothing 非 cell fail-closed（2026-12-27 §10.1 已补逐目标 cell）；模块顶层
+  `for (var …)`、class/function 绑定、直接 `eval`/`with`、自引用 header、ESM target 导出仍 fail-closed。
 - **冷性能**：`cloneAstWithMap` 只克隆 dirty 子树并共享未变只读子树（仅复制需改容器数组）；
   父映射按 selected occurrence 路径裁剪；无 pattern 头跳过 for-left pattern 扫描；预扫减少
   分配；cell runtime 用字面量槽 shape / 直接内部槽 / 惰性 normalize。
@@ -1087,7 +1087,7 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   500 snapshots 3.53→2.53–3.06ms；2000 snapshots 19.7→10.2–16.9ms；注入结果 path copy
   261→134–156µs。仍保留循环 unpack、generator restore、逃逸臂值、注入模块深基线、
   D1 宿主实参、`structuredClone` 等有意 `$copy` 边界；>32 节点调用实参惰性 COW 的
-  batch/observer 成本保留。
+  batch/observer 成本保留（2026-12-27 §10.2 已合并 per-store batch 并缓存 reach）。
 
 ### 9.3 EvalRuntimeBudget 覆盖与近似堆预算
 
@@ -1097,8 +1097,9 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   累计，默认无 budget 时保持零开销快路径。
 - 协作 tick 扩展到 `$new`/`$super`/super method/computed invoke、数组 HOF/`Array.from`
   回调、iterator helper 终止循环及容器扩展循环；保留 per-scope 配置继承/收紧、latched
-  abort、cancel 与 `nudo:eval-aborted`。**诚实边界**：`maxHeapBytes` 是累计估算，不是
-  live RSS；部分 post-birth 填充和 `$copy` 内联填充可能少计；host/native 内建内部不可抢占。
+  abort、cancel 与 `nudo:eval-aborted`（2026-12-27 §10.3 补跨 scope 传播/诊断字段与 tick）。
+  **诚实边界**：`maxHeapBytes` 是累计估算，不是 live RSS；部分 post-birth 填充和 `$copy`
+  内联填充可能少计；host/native 内建内部不可抢占。
 
 ### 9.4 生成器 catch replay 与 delegate `.throw`
 
@@ -1109,9 +1110,10 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 - 新增 `throwAt` rewind registry：`yield*` 委托 `.throw(e)` 在消费步重放真实内层 `.throw`
   路径，内层 catch 写入/抛出可精确传播；terminal 匹配折 `done:true`，非 terminal/不安全
   continuation 宽化捕获绑定。
-- 剩余：安全 replay 子集之外仍保守宽化（外层 catch 链、catch 含 yield/return/await、inner
-  pre-catch finalizer）；delegate `.throw` 仅 terminal-tail 外层完成精确；全量 CPS 与
-  `finally` 含 `yield`/`return` 仍不做。详见 `generator-laziness.md`。
+- 剩余：安全 replay 子集之外仍保守宽化（2026-12-27 §10.4 已扩外层 catch 链与 inner
+  pre-catch finalizer；剩余 catch 含 yield/return/await 与不安全活动 catch）；delegate
+  `.throw` 非 terminal 续体现扩到纯/常量外层（写绑定/捕获名重叠/unsafe finalizer 仍保守）；
+  全量 CPS 与 `finally` 含 `yield`/`return` 仍不做。详见 `generator-laziness.md`。
 
 ### 9.5 A10 局部精度
 
@@ -1131,3 +1133,70 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   `parentMap` narrowing 的 lint 错误）。
 - 各切片定向回归：cell 69、snapshot/budget 44+249、generator 33（更广 25 文件/565）、
   A10 10 文件/248；详见各提交与测试文件。
+
+## 10. 2026-12-27 当前架构残余硬化第二轮（四个独立切片）
+
+> 全部在现有“转译 JS + Node/V8 + EvalStore + cell”架构内完成，不引入经典不可变
+> store-passing 模型 A 或全量 CPS。A10 仍未排期（无采用证据）。
+
+### 10.1 cell 混合模式补齐
+
+- 混合 cell/non-cell 的 `for-of/in` 赋值模式（对象/数组/嵌套模式）：合格捕获可变目标逐项
+  `$cellSet`，非 cell 标识符保持普通赋值，成员表达式走既有写回；保持解构顺序/default/rest/
+  计算键、闭包、`for-in`/`for-of` 语义；循环体包内层 block 防止体内词法声明遮蔽头部非 cell
+  目标/默认表达式。非 cell 目标/成员根通过 `__nudoCellForLeftRoots` 传入 pack/unpack 集合。
+- 混合 cell/non-cell 的 `for-of/in` `var` 解构头：合格目标函数级共享 cell，其余目标合成
+  hoist `var` 避免自由变量；默认/rest/计算键/嵌套/body shadowing 保持。
+- 仍 fail-closed：直接 `eval`/`with`、class/function 绑定、自引用 classic `for` header、
+  模块顶层 `for (var …)`（legacy 模块 var hoist）、简单非模式成员头 `for (o.x of …)`、
+  未知 LVal 形状。
+
+### 10.2 快照 / COW overflow 与实参摊还
+
+- pending 溢出组迁入有界 store overflow list（硬上限 9216，创建期摊还批量淘汰而非首写整图
+  物化）；overflow 快照仍 lazy/path-copy。
+- 新增单调 pending change log + per-target negative write cache、同源视图 children reach
+  共享（带子列表校验，patched group 回落精确遍历）。
+- 大图调用实参惰性快照合并 per collector scope/store batch，按组跟踪而非每 view WeakRef
+  batch；跨 store write observer 使用 per-group/shared reach cache 和 checked-target cache；
+  同 store 写使缓存失效，无 collector 地区仍零开销。
+- 微基（`bench-snapshot.mts`）：500×41 快照创建 3.7→2.89ms、首写 3.84→1.25ms、后续写
+  54.4→0.52µs；2000×41 首写 42.2→4.75ms；调用 50 calls 4.13→1.43ms、200 calls 11.7→4.8ms。
+  残余见 limitations 行：必要 `$copy` 路径保留，硬上限 9216 外仍 amortized 全量物化。
+
+### 10.3 EvalRuntimeBudget 传播与诊断
+
+- 新 collector scope 继承父已 trip/latched 的 abort（fresh Error，同 kind/limit/observed/reason）、
+  已 abort signal 或过期 wall deadline；子 scope trip 不回传父/兄弟；共享同一 EvalStore 的嵌套
+  scope 仍共享 tripped/latched。outer/inner signal 组合保持 live；already-aborted signal
+  seed `tripped:"cancel"` with reason。
+- `EvalRuntimeBudgetStats` 新增 `trippedLimit`/`trippedObserved`/`trippedReason`/`latched`
+  （additive；不改变 `EvalRuntimeBudget` shape）。
+- 清理覆盖 sync throw/async rejection/export+module options restore；async scope 优先继承
+  outer frame store budget。
+- tick 补齐 `copyWithin`、array-like push/unshift/splice/delete/sealed 扫描、
+  `validateJoinElements`、`Array.from` array-like slot、iterator ensure/drop、collection
+  ctor/validation expansion（均以 active count 守卫保持默认零开销）。
+- 诚实边界同 §9.3：协作式、native/host 内建不可抢占、heap 是累计估算非 live RSS。
+
+### 10.4 生成器局部 replay / delegate 续体
+
+- 安全 replay 扩到外层 catch 链：inner→outer 顺序、写入/替换错误精确、内层 catch 吸收跳过
+  外层 catch；inner pre-catch finalizer 在 catch body 前按 native 顺序执行（finalizer throw
+  替换注入错误），outer finalizer 在 catch 后执行。
+- 新增 `YIELD_FINALLY_UNSAFE` guard：活动 finalizer 含 yield/return/break/continue/await/var
+  时禁止部分 replay。
+- delegate `.throw` 非 terminal 外层续体：内层 replay-safe catch 吸收 `.throw()` 后，纯/常量
+  外层续体（常量 yield、纯读、常量 return）可精确 resume；active outer terminal finalizer
+  按 native 顺序 replay；捕获名重叠保守拒绝。
+- async generator 路径同口径覆盖。
+- 仍保守：catch 含 yield/return/await 或不安全活动 catch；post-try 写；delegate 外层写绑定
+  （即使常量赋值）/捕获名重叠/unsafe finalizer；`finally` 含 yield/return；任意宿主副作用
+  时间轴/全量 CPS；host generator `liveState`。
+
+### 10.5 验证
+
+- 集成后 `npx vitest run --changed HEAD~4 --maxWorkers=4`：**1019 files / 13,995 passed /
+  1 expected fail / 4 todo**。
+- 定向：cell `cell-for-left` + `cell-prototype` 83；budget core/service 34 + array/iterator/
+  collection 234；snapshot/COW 5 files 59；generator 17 files 311 + 5 files 240。
