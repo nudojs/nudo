@@ -25,6 +25,7 @@ import {
   resolveEffectiveContract,
   resolveEffectiveContractWithDiags,
 } from "../contract/session.ts";
+import { loaderNeedsPackageSourceForSpec } from "../load-guard.ts";
 import { hashSource } from "../key/hash-source.ts";
 import { loadModuleId } from "../key/memo-identity.ts";
 import { extractFn } from "../generalize.ts";
@@ -376,7 +377,8 @@ export function attachCrossModuleContractFaces(
           depSource === undefined &&
           !spec.startsWith(".") &&
           !spec.startsWith("/") &&
-          !spec.startsWith("node:")
+          !spec.startsWith("node:") &&
+          loaderNeedsPackageSourceForSpec(loadModule, spec, fromFile)
         ) {
           const ext = (loadModule as unknown as {
             loadExternalModule?: (spec: string, fromFile: string) => string | undefined;

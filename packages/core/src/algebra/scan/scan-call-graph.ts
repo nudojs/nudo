@@ -9,7 +9,7 @@ import { parseSource as parse } from "../parse-source.ts";
 import { foldRequireSpecArg } from "../exec/transpile.ts";
 import { resolveDepPath } from "../key/load-deps-fp.ts";
 import { VISITOR_KEYS } from "./ast-keys.ts";
-import { guardLoadModule } from "../load-guard.ts";
+import { guardLoadModule, loaderNeedsPackageSourceForSpec } from "../load-guard.ts";
 import { hasLocalNamedExport } from "./scan-named-exports.ts";
 import { getFileFact, topLevelBindings } from "./file-facts.ts";
 
@@ -1301,7 +1301,8 @@ export function collectCallResolvers(
         externalLoad &&
         !spec.startsWith(".") &&
         !spec.startsWith("/") &&
-        !spec.startsWith("node:")
+        !spec.startsWith("node:") &&
+        loaderNeedsPackageSourceForSpec(load, spec, from)
       ) {
         try {
           hit = externalLoad(spec, from);

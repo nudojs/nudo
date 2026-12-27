@@ -1078,15 +1078,26 @@ function resolveNpmNudoDetailedUncached(
       };
     }
     // 仍保留 exports.nudo 模式回退（scan 已覆盖精确子路径；此处兜底 picks 已有的 pattern/exports 逻辑）
-    const legacyHit = resolveNudoInPkgDir(pkgDir, rawSub === "" ? "." : rawSub, mode);
-    if (legacyHit) {
+    const legacy = resolveNudoInPkgDirWithError(pkgDir, rawSub === "" ? "." : rawSub, mode);
+    if (legacy.path) {
       return {
-        path: legacyHit,
+        path: legacy.path,
         source: "exports.nudo",
         pkgName: scan.pkgName ?? pkgName,
         pkgDir,
         subpath,
         manifestPath,
+      };
+    }
+    if (legacy.error) {
+      return {
+        path: null,
+        source: null,
+        pkgName: scan.pkgName ?? pkgName,
+        pkgDir,
+        subpath,
+        manifestPath,
+        error: legacy.error,
       };
     }
   }
@@ -1106,11 +1117,11 @@ export function resolveNpmNudo(
 }
 
 /** 包目录内的 nudo 侧车条件解析（legacy exports.nudo；保留 pattern 支持）。 */
-function resolveNudoInPkgDir(
+function resolveNudoInPkgDirWithError(
   pkgDir: string,
   subpath: string,
   mode?: NpmLoadMode,
-): string | null {
+): { path?: string; error?: { message: string; path?: string } } {
   const pkgJsonPath = join(pkgDir, "package.json");
   let pkg: Record<string, unknown>;
   try {
@@ -1118,21 +1129,31 @@ function resolveNudoInPkgDir(
   } catch (e) {
     // 读失败分流：ENOENT（未安装）安静 miss；EACCES/EIO 可见后按 miss
     warnPkgJsonReadError(pkgJsonPath, e);
-    return null;
+    return {};
   }
 
   try {
     const exportsField = pkg.exports;
-    if (exportsField === undefined || exportsField === null) return null;
+    if (exportsField === undefined || exportsField === null) return {};
 
     const entry = findExportsEntry(exportsField, subpath);
-    if (!entry) return null;
+    if (!entry) return {};
 
     const tryTarget = makeTryTarget(pkgDir, entry.substitution);
-    return pickNudoExport(entry.target, tryTarget, mode);
+    const hit = pickNudoExport(entry.target, tryTarget, mode);
+    if (hit) return { path: hit };
+    if (hasNudoCondition(entry.target)) {
+      return {
+        error: {
+          message: `package contract exports.nudo target for ${JSON.stringify(subpath === "." ? "." : `./${subpath}`)} is missing or invalid`,
+          path: pkgJsonPath,
+        },
+      };
+    }
+    return {};
   } catch {
     // ignore parse errors
   }
 
-  return null;
+  return {};
 }
