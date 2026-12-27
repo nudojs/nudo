@@ -19,9 +19,10 @@ import { getHostGlobalFnCall } from "./hooks.ts";
 import { markKnownEmptyInstanceCtor } from "./class-registry.ts";
 import { currentAssumePremises, currentInvariantSpecs, withAssumePremises, withInvariantSpecs } from "./phi.ts";
 import {
+  enterLoopExitScope,
   isNudoReturn,
+  leaveLoopExitScope,
   pushThrowExit,
-  runWithLoopExits,
   takeLoopExits,
   takeThrowExits,
 } from "./exit-stacks.ts";
@@ -268,27 +269,26 @@ export function wrapFunctionBoundary<A extends unknown[], R>(
   return wrapped;
 }
 
+function joinBoundaryLoopExits(normal: Abs): Abs {
+  const frameExits = takeLoopExits();
+  return frameExits.length ? frameExits.reduce((acc, x) => joinAbs(acc, x), normal) : normal;
+}
+
 function boundaryBody<T>(body: () => T): T {
   let forwarded: Abs[] = [];
+  const prevScope = enterLoopExitScope();
   try {
-    return runWithLoopExits(() => {
-      // callee 帧内 fork/loop 早退 ret 值（settleForkArms 入 exits 通道）在
-      // 本边界与正常返回值 join —— 此前直接丢弃会错定（fall-through 值独占）。
-      const joinFrameExits = (normal: Abs): Abs => {
-        const frameExits = takeLoopExits();
-        return frameExits.length ? frameExits.reduce((acc, x) => joinAbs(acc, x), normal) : normal;
-      };
-      try {
-        const r = body();
-        forwarded = takeThrowExits();
-        return joinFrameExits(r as unknown as Abs) as unknown as T;
-      } catch (e) {
-        forwarded = takeThrowExits();
-        if (isNudoReturn(e)) return joinFrameExits(e.absValue) as unknown as T;
-        throw e;
-      }
-    });
+    try {
+      const r = body();
+      forwarded = takeThrowExits();
+      return joinBoundaryLoopExits(r as unknown as Abs) as unknown as T;
+    } catch (e) {
+      forwarded = takeThrowExits();
+      if (isNudoReturn(e)) return joinBoundaryLoopExits(e.absValue) as unknown as T;
+      throw e;
+    }
   } finally {
+    leaveLoopExitScope(prevScope);
     // finally：NudoThrow 冒泡时也先转发兄弟 may-throw（全臂 throw 时
     // 兄弟 throws 与硬抛载荷一并由外层 joinThrowExits 考虑）。
     for (const x of forwarded) pushThrowExit(x);

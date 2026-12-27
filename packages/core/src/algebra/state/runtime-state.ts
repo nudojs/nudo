@@ -48,6 +48,7 @@ export {
   currentExecPhi,
   currentInvariantSpecs,
   phi,
+  swapExecPhi,
   withAssumePremises,
   withExecPhi,
   withInvariantSpecs,
@@ -466,6 +467,14 @@ export function withAbstractForkArm<T>(fn: () => T): T {
   } finally {
     store.loopSignalFromAbstractArm = prev;
   }
+}
+
+/** 无回调切换 abstract-fork-arm 标志，返回旧值（调用方 try/finally 还原）。 */
+export function swapAbstractForkArm(flag: boolean): boolean {
+  const store = currentEvalStore();
+  const prev = store.loopSignalFromAbstractArm;
+  store.loopSignalFromAbstractArm = flag;
+  return prev;
 }
 
 export class NudoLoopSignal {

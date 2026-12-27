@@ -77,8 +77,10 @@ export const tryMarksAls = new ExitAls<number[]>("tryMarks");
 /** 每个 try 是否仍有未消化的 soft may-throw 帧（digest/release 幂等） */
 export const softFrameActiveAls = new ExitAls<boolean[]>("softFrameActive");
 
-/** 函数求值作用域：收集抽象分支上的 early-return / throw 值；try 标记栈同边界 */
-export function runWithLoopExits<T>(body: () => T): T {
+export type LoopExitScope = ExitScope;
+
+/** 进入新的函数求值作用域，返回旧作用域（调用方 try/finally leave）。 */
+export function enterLoopExitScope(): LoopExitScope | undefined {
   const prev = currentExitScope;
   currentExitScope = {
     loopExits: [],
@@ -86,10 +88,20 @@ export function runWithLoopExits<T>(body: () => T): T {
     tryMarks: [],
     softFrameActive: [],
   };
+  return prev;
+}
+
+export function leaveLoopExitScope(prev: LoopExitScope | undefined): void {
+  currentExitScope = prev;
+}
+
+/** 函数求值作用域：收集抽象分支上的 early-return / throw 值；try 标记栈同边界 */
+export function runWithLoopExits<T>(body: () => T): T {
+  const prev = enterLoopExitScope();
   try {
     return body();
   } finally {
-    currentExitScope = prev;
+    leaveLoopExitScope(prev);
   }
 }
 

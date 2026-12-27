@@ -8,7 +8,12 @@ import {
 } from "../../collector-scope.ts";
 import { bumpEvalForkBudget, noteLoopTruncation } from "../../call-budget.ts";
 import { activeEvalRuntimeBudgetCount, isEvalRuntimeAbort } from "../../state/eval-runtime-budget.ts";
-import { runWithEvalRuntimeEvaluation, runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
+import {
+  enterEvalRuntimeEvaluation,
+  exitEvalRuntimeEvaluation,
+  runWithEvalRuntimeEvaluation,
+  runtimeStepBoundary,
+} from "../../state/eval-runtime-guard.ts";
 import type { Abs } from "../../abs.ts";
 import { abs, confJoin, litValue, never, unknown } from "../../abs.ts";
 import "../../term.ts";
@@ -22,7 +27,7 @@ import {
   unknownKeyMapWriteCount,
 } from "../../collections.ts";
 import { joinAbs, objOf } from "../../objects.ts";
-import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit, throwExitsAls, throwExitsMark } from "../../state/runtime-state.ts";
+import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, swapExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, swapAbstractForkArm, withAbstractForkArm, loopExitsAls, pushThrowExit, throwExitsAls, throwExitsMark } from "../../state/runtime-state.ts";
 import { $arr } from "./containers/arr-make.ts";
 import { $copy } from "./containers/obj.ts";
 import {
@@ -347,7 +352,48 @@ export function boundedPhi(p: Phi, q: Phi): Phi {
 }
 
 export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs {
-  return runWithEvalRuntimeEvaluation(() => $forkInner(test, consequent, alternate));
+  enterEvalRuntimeEvaluation();
+  try {
+    return $forkInner(test, consequent, alternate);
+  } finally {
+    exitEvalRuntimeEvaluation();
+  }
+}
+
+/** Fork arm under Φ + abstract-arm flag + optional isolated yield collector.
+ * Direct enter/exit avoids per-arm closures on the hot $fork path. */
+function runForkArmWithScopes(
+  armPhi: Phi,
+  isolateYields: boolean,
+  arm: () => Abs,
+): { v: ForkArm; ys: GenYieldCollector | null } {
+  const prevPhi = swapExecPhi(armPhi);
+  const prevAbstract = swapAbstractForkArm(true);
+  try {
+    if (!isolateYields) return { v: runForkArm(arm), ys: null };
+    const yieldStack = yieldStackSlot.get();
+    const top = yieldStack[yieldStack.length - 1];
+    if (!top) return { v: runForkArm(arm), ys: null };
+    const armYs: GenYieldCollector = {
+      els: [],
+      ctxs: [],
+      finals: [],
+      catchWrites: [],
+      catchReplays: [],
+      starTailSafe: [],
+      starResumeSafe: [],
+      asyncMode: top.asyncMode,
+    };
+    yieldStack[yieldStack.length - 1] = armYs;
+    try {
+      return { v: runForkArm(arm), ys: armYs };
+    } finally {
+      yieldStack[yieldStack.length - 1] = top;
+    }
+  } finally {
+    swapAbstractForkArm(prevAbstract);
+    swapExecPhi(prevPhi);
+  }
 }
 
 function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs {
@@ -376,13 +422,6 @@ function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Ab
   const phiTrue = tCons ? boundedPhi(p, tCons) : p;
   // 假臂 Φ 惰性：隐式 else 不跑 body，用不到 ¬test
   let phiFalse: Phi | undefined;
-  const falsePhi = (): Phi => {
-    if (phiFalse === undefined) {
-      const tNeg = falseConstraint(testAbs);
-      phiFalse = tNeg ? boundedPhi(p, tNeg) : p;
-    }
-    return phiFalse;
-  };
 
   const exits = loopExitsAls.getStore();
   const isolateYields = yieldCollectorDepth > 0;
@@ -404,25 +443,12 @@ function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Ab
     try {
       // 抽象双臂：臂内 break/continue 信号标记 abstract（兄弟臂未执行，
       // 循环捕获点据此宽化循环携带绑定，Bug 47/48）
-      if (isolateYields) {
-        const r = withExecPhi(phiTrue, () =>
-          withIsolatedYields(() => withAbstractForkArm(() => runForkArm(consequent))),
-        );
-        a = copyEscapedForkArm(r.v, throwMarkA);
-        armYsList.push(r.ys);
-        armAFallsThrough = r.v.kind === "val";
-        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
-          markIterArmTerminated(r.v.kind);
-        }
-      } else {
-        const rv = withExecPhi(phiTrue, () =>
-          withAbstractForkArm(() => runForkArm(consequent)),
-        );
-        a = copyEscapedForkArm(rv, throwMarkA);
-        armAFallsThrough = rv.kind === "val";
-        if (rv.kind === "ret" || rv.kind === "throw" || rv.kind === "loop") {
-          markIterArmTerminated(rv.kind);
-        }
+      const r = runForkArmWithScopes(phiTrue, isolateYields, consequent);
+      a = copyEscapedForkArm(r.v, throwMarkA);
+      armYsList.push(r.ys);
+      armAFallsThrough = r.v.kind === "val";
+      if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+        markIterArmTerminated(r.v.kind);
       }
     } finally {
       if (!armAFallsThrough) markIterArmTerminated();
@@ -443,25 +469,16 @@ function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Ab
       const throwMarkB = throwExitsMark();
       let armBFallsThrough = false;
       try {
-        if (isolateYields) {
-          const r = withExecPhi(falsePhi(), () =>
-            withIsolatedYields(() => withAbstractForkArm(() => runForkArm(alternate))),
-          );
-          b = copyEscapedForkArm(r.v, throwMarkB);
-          armYsList.push(r.ys);
-          armBFallsThrough = r.v.kind === "val";
-          if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
-            markIterArmTerminated(r.v.kind);
-          }
-        } else {
-          const rv = withExecPhi(falsePhi(), () =>
-            withAbstractForkArm(() => runForkArm(alternate)),
-          );
-          b = copyEscapedForkArm(rv, throwMarkB);
-          armBFallsThrough = rv.kind === "val";
-          if (rv.kind === "ret" || rv.kind === "throw" || rv.kind === "loop") {
-            markIterArmTerminated(rv.kind);
-          }
+        if (phiFalse === undefined) {
+          const tNeg = falseConstraint(testAbs);
+          phiFalse = tNeg ? boundedPhi(p, tNeg) : p;
+        }
+        const r = runForkArmWithScopes(phiFalse, isolateYields, alternate);
+        b = copyEscapedForkArm(r.v, throwMarkB);
+        armYsList.push(r.ys);
+        armBFallsThrough = r.v.kind === "val";
+        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+          markIterArmTerminated(r.v.kind);
         }
       } finally {
         if (!armBFallsThrough) markIterArmTerminated();

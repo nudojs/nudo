@@ -41,6 +41,14 @@ let evaluationDepth = 0;
 
 /** Mark user/generated evaluation execution (loops/calls/writes/allocations
  * charge budgets only inside this window; analyzer host bookkeeping does not). */
+export function enterEvalRuntimeEvaluation(): void {
+  evaluationDepth++;
+}
+
+export function exitEvalRuntimeEvaluation(): void {
+  if (evaluationDepth > 0) evaluationDepth--;
+}
+
 export function runWithEvalRuntimeEvaluation<R>(body: () => R): R {
   evaluationDepth++;
   try {
