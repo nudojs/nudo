@@ -107,6 +107,7 @@
     "packages/core/src/algebra/generalize/class-entry.ts:bodyNameRefCountCache": "cache",
     "packages/core/src/algebra/generalize/class-entry.ts:bodyAnyRefCache": "cache",
     "packages/core/src/algebra/generalize/class-entry.ts:fnValueGraphCache": "cache",
+    "packages/core/src/algebra/generalize/class-instance-projection.ts:projectionInfoCache": "cache",
     "packages/core/src/algebra/generalize/class-members.ts:moduleLiteralConstsCache": "cache",
     "packages/core/src/algebra/generalize/extract.ts:extractFnCache": "cache",
     "packages/core/src/algebra/generalize/isolation.ts:moduleStateScanCache": "cache",
