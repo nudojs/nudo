@@ -76,7 +76,7 @@ import {
  * 提到 1024 以覆盖全量扫描工作集，这里保持原值即可）。
  */
 const MAX_EVAL_RUN_MEMO = 256;
-import { instanceForMethodBridge } from "../bridge-instance.ts";
+import { instanceStatesForMethodBridge, staticStatesForMethodBridge } from "../bridge-instance.ts";
 import { resolveExportSlotCall } from "../contract/export-slot.ts";
 import { OBJECT_PROTO_NAMES } from "../object-proto-names.ts";
 /** 节点跨度 / 装载期判定共用 `fn-fp.ts` 的勘测（`nodeSpan`）与推迟面清单。 */
@@ -504,38 +504,47 @@ export function evalThrowsOutcome(
         // 实例方法此前永远拿不到 throws 证据。
         const isStatic =
           explicitStatic || classMethodIsStatic(file, clsName, methodName) !== false;
+        const allStates = (states: Abs[], run: (state: Abs) => Abs): TranspiledCallResult => {
+          const results = states.map((state) => invokeAsThrows(() => run(state), phi));
+          return results.reduce<TranspiledCallResult>(
+            (acc, r) => ({
+              result: joinAbs(acc.result, r.result),
+              throws: joinAbs(acc.throws, r.throws),
+            }),
+            { result: never, throws: never },
+          );
+        };
         if (!isStatic) {
+          const isGetter = classMemberIsGetter(file, clsName, methodName);
           const read = (inst: Abs): Abs =>
-            classMemberIsGetter(file, clsName, methodName)
-              ? $get(inst, methodName)
-              : $invoke(inst, methodName, args);
+            isGetter ? $get(inst, methodName) : $invoke(inst, methodName, args);
           return {
             kind: "analyzed",
-            result: invokeAsThrows(() => {
-              // Bug 1070：构造器在独立 may-throw 会话里跑 ⇒ 软效果/硬抛
-              // 不归因给方法；构造器抛 ⇒ 共享桥退裸实例（Bug 1096）。
-              const inst = instanceForMethodBridge(
+            result: allStates(
+              instanceStatesForMethodBridge(
                 clsAbs,
                 clsName,
                 ctorArgs(file, clsName),
+                // Bug 1070：构造器在独立 may-throw 会话里跑 ⇒ 软效果/硬抛
+                // 不归因给方法；构造器抛 ⇒ 共享桥退裸实例（Bug 1096）。
                 runWithMayThrowSession,
                 // BUG-259：抽象方法桩——模板方法在虚构实例上 `this.m()` 时
                 // 返回声明域，不记假 `nudo:entry-may-throw`（与值域同口径）。
                 { file, source },
-              );
-              return read(inst);
-            }, phi),
+                methodName,
+              ),
+              read,
+            ),
           };
         }
+        const isStaticGetter = classMemberIsGetter(file, clsName, methodName, explicitStatic);
         return {
           kind: "analyzed",
-          result: invokeAsThrows(
-            () =>
+          result: allStates(
+            staticStatesForMethodBridge(clsAbs, clsName, { file, source }, methodName),
+            (state) =>
               // getter 入口：返回位是读属性的结果（与值域桥同口径），不是调用
-              classMemberIsGetter(file, clsName, methodName, explicitStatic)
-                ? $get(clsAbs, methodName)
-                : $staticInvoke(clsAbs, methodName, args),
-            phi,
+              isStaticGetter ? $get(state, methodName) : $staticInvoke(state, methodName, args),
           ),
         };
       }

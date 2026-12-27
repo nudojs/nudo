@@ -94,6 +94,52 @@ export class SubE extends BaseE { constructor(x = 0) { super(x); } n() { return 
     }));
 });
 
+describe("类方法见证计入其他成员对实例字段的变异", () => {
+  const CLS = `export class Command {
+  constructor() {
+    this.commands = [];
+    this._optionValues = {};
+    this._helpCommand = undefined;
+  }
+  opts() { return this._optionValues; }
+  getOptionValue(key) { return this._optionValues[key]; }
+  setOptionValueWithSource(key, value) { this._optionValues[key] = value; }
+  addCommand(cmd) { this.commands.push(cmd); }
+  _findCommand(name) {
+    if (!name) return undefined;
+    return this.commands.find((cmd) => cmd._name === name);
+  }
+  _getHelpCommand() {
+    if (this._helpCommand === undefined) { this.helpCommand(); }
+    return this._helpCommand;
+  }
+  helpCommand(h) { this._helpCommand = h; }
+}
+`;
+
+  it("动态键写 / push / 直接赋值后的字段不再折构造器初值的 exact 结果", () =>
+    withTmpProject("nudo-class-mutation-", (dir) => {
+      const file = writeTmpFile(dir, "cmd.js", CLS);
+      const opts = combinedOf(file, "Command.opts");
+      expect(opts).toBeDefined();
+      expect(formatShape(opts!)).not.toBe("{}");
+      expect(formatShape(opts!)).not.toBe("Record<string, never>");
+      expect(formatShape(opts!)).toContain("[k:");
+
+      const getOpt = combinedOf(file, "Command.getOptionValue");
+      expect(getOpt).toBeDefined();
+      expect(formatShape(getOpt!)).not.toBe("undefined");
+
+      const find = combinedOf(file, "Command._findCommand");
+      expect(find).toBeDefined();
+      expect(formatShape(find!)).not.toBe("undefined");
+
+      const help = combinedOf(file, "Command._getHelpCommand");
+      expect(help).toBeDefined();
+      expect(formatShape(help!)).not.toBe("null");
+    }));
+});
+
 describe("无返回 / `return undefined` 的类方法见证是 undefined（不按求值失败回落）", () => {
   const CLS = `export class Z {
   noRet() {}

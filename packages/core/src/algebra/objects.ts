@@ -849,8 +849,38 @@ export function joinObjects(a: Abs, b: Abs): Abs {
   // zod 四面按「运行时是数组」的判据校验一个可能是普通对象的值 ⇒ 假红）。
   const view =
     a.shape.view === "array" && b.shape.view === "array" ? ("array" as const) : undefined;
+  const open = a.shape.open === true || b.shape.open === true;
+  const ia = a.shape.index;
+  const ib = b.shape.index;
+  let index: ObjShape["index"];
+  if (ia || ib) {
+    if (ia && ib) {
+      index = {
+        key: joinAbs(ia.key, ib.key),
+        value: joinAbs(ia.value, ib.value),
+        ...(ia.fromWrite === true || ib.fromWrite === true ? { fromWrite: true } : {}),
+      };
+    } else {
+      const present = (ia ?? ib)!;
+      const missing = ia ? b : a;
+      const missingValue = missing.shape.open === true ? unknown : joinMissingIndexAbs();
+      index = {
+        key: present.key,
+        value: joinAbs(present.value, missingValue),
+        fromWrite: true,
+      };
+    }
+    conf = confJoin(conf, index.key.conf);
+    conf = confJoin(conf, index.value.conf);
+  }
   const joined: Abs = {
-    shape: { k: "obj", slots, ...(view !== undefined ? { view } : {}) },
+    shape: {
+      k: "obj",
+      slots,
+      ...(index !== undefined ? { index } : {}),
+      ...(open ? { open: true } : {}),
+      ...(view !== undefined ? { view } : {}),
+    },
     conf,
   };
   noteHeapBorn(joined);
@@ -858,6 +888,17 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     for (const [k, def] of sameDefs) registerObjAccessor(joined, k, def.get ?? null, def.set ?? null);
   }
   return joined;
+}
+
+let joinMissingIndexAbsCache: Abs | undefined;
+/** join 两侧对象只有一侧带索引签名时，缺席侧的任意键读为 undefined。 */
+function joinMissingIndexAbs(): Abs {
+  return (joinMissingIndexAbsCache ??= abs(
+    { k: "unknown" },
+    { op: "lit", value: undefined },
+    undefined,
+    "exact",
+  ));
 }
 
 /** join 时求 getter 读域：与 $get 同口径、以原臂为接收者调用闭包。

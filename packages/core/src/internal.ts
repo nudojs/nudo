@@ -148,6 +148,11 @@ export {
   // 的本地名归一到导出名（engine machinery——产品面走 localNamedExports）
   exportedNameOfLocal
 } from "./algebra/contract/contract.ts";
+// 类方法/静态方法见证的候选状态（fresh 构造态 + 其他成员变异后状态）
+export {
+  classWitnessStates,
+} from "./algebra/generalize/class-instance-projection.ts";
+
 // Analysis-scoped contract resolution session: core check/scan/generalize share
 // one cache per analysis; hosts doing multi-file analysis can reuse the same
 // API instead of re-resolving effectiveContract per file/function.

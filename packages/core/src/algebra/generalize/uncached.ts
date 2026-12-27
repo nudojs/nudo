@@ -15,7 +15,7 @@ import { extractFnBudget } from "../refine.ts";
 import type { LoadDepsFingerprint } from "../key/load-deps-fp.ts";
 import type { AbsModuleExports } from "../abs-modules.ts";
 import { defaultLeakBudget, type LeakBudget } from "../diagnostics/leak.ts";
-import { instanceForMethodBridge } from "../bridge-instance.ts";
+import { instanceStatesForMethodBridge, staticStatesForMethodBridge } from "../bridge-instance.ts";
 import type { RunTranspiledOptions } from "../exec/run.ts";
 import { callTranspiledExportFull, noteEvalFallback } from "../exec/run.ts";
 import { withEvalBudgetOverride, runEvalCallBudgetTrial } from "../exec/calls.ts";
@@ -577,37 +577,69 @@ export function generalizeFromAstUncached(
             // getter 入口的返回位是读属性的结果：`$get`（实例桥按构造器形参域造
             // 接收者，与类方法桥同口径），不是 `$invoke`。
             const isGetter = classMemberIsGetter(fileAst, clsName ?? "", methodName ?? "", explicitStatic);
+            const dispatchStates = (states: Abs[], run: (state: Abs) => Abs): Abs | undefined => {
+              let out: Abs | undefined;
+              let lastThrow: unknown;
+              for (const state of states) {
+                try {
+                  const r = withExecPhi(phi, () => run(state));
+                  out = out === undefined ? r : joinAbs(out, r);
+                } catch (e) {
+                  if (isNudoThrow(e)) {
+                    lastThrow = e;
+                    continue;
+                  }
+                  throw e;
+                }
+              }
+              if (out === undefined && lastThrow !== undefined) throw lastThrow;
+              return out;
+            };
+            const classCtx = {
+              // BUG-259：抽象方法桩（模板方法里的 `this.abstractHook()`）
+              file: fileAst,
+              source,
+            };
             if (isStatic) {
               try {
-                return withExecPhi(phi, () => (isGetter
-                  ? $get(clsAbs as Abs, methodName ?? "")
-                  : $staticInvoke(clsAbs as Abs, methodName ?? "", args)));
+                const states = staticStatesForMethodBridge(
+                  clsAbs as Abs,
+                  clsName ?? "",
+                  classCtx,
+                  methodName ?? "",
+                );
+                const r = dispatchStates(states, (state) =>
+                  isGetter ? $get(state, methodName ?? "") : $staticInvoke(state, methodName ?? "", args),
+                );
+                if (r !== undefined) return r;
               } catch (e) {
                 if (isNudoThrow(e)) return never;
                 throw e;
               }
-            }
-            const inst = instanceForMethodBridge(
-              clsAbs as Abs,
-              clsName ?? "",
-              // BUG-020：构造实参按构造器形参注解构造（注解即域）——一律 any
-              // 会让构造器写入的实例槽失去域，方法体读 `this.x` 退 any。
-              ctorParamAbsArgs(fileAst, clsName ?? ""),
-              undefined,
-              // BUG-259：抽象方法桩（模板方法里的 `this.abstractHook()`）
-              { file: fileAst, source },
-            );
-            try {
-              return withExecPhi(phi, () => (isGetter
-                ? $get(inst, methodName ?? "")
-                : $invoke(inst, methodName ?? "", args)));
-            } catch (e) {
-              // Bug 379：方法体**必抛** ⇒ 返回位 never（与顶层导出同口径：
-              // callTranspiledExportFull 对 NudoThrow 折 result=never）。
-              // 此前落进外层 catch ⇒ 签名退 unknown + 误导的 nudo:opaque-result
-              // （把「方法必抛」谎报成「推断失败」）。
-              if (isNudoThrow(e)) return never;
-              throw e;
+            } else {
+              const states = instanceStatesForMethodBridge(
+                clsAbs as Abs,
+                clsName ?? "",
+                // BUG-020：构造实参按构造器形参注解构造（注解即域）——一律 any
+                // 会让构造器写入的实例槽失去域，方法体读 `this.x` 退 any。
+                ctorParamAbsArgs(fileAst, clsName ?? ""),
+                undefined,
+                classCtx,
+                methodName ?? "",
+              );
+              try {
+                const r = dispatchStates(states, (state) =>
+                  isGetter ? $get(state, methodName ?? "") : $invoke(state, methodName ?? "", args),
+                );
+                if (r !== undefined) return r;
+              } catch (e) {
+                // Bug 379：方法体**必抛** ⇒ 返回位 never（与顶层导出同口径：
+                // callTranspiledExportFull 对 NudoThrow 折 result=never）。
+                // 此前落进外层 catch ⇒ 签名退 unknown + 误导的 nudo:opaque-result
+                // （把「方法必抛」谎报成「推断失败」）。
+                if (isNudoThrow(e)) return never;
+                throw e;
+              }
             }
           }
           return undefined;
