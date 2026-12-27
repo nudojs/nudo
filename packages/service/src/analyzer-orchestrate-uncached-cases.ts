@@ -1222,10 +1222,11 @@ function evalClassMethodWitness(
     }
   };
   const fileAst = parseSource(source);
-  const dispatchStates = (states: Abs[]): Abs | undefined => {
+  const dispatchStates = (witness: { states: Abs[]; collapsed: boolean }): Abs | undefined => {
+    if (witness.collapsed) return undefined;
     let out: Abs | undefined;
     let unknownArm = false;
-    for (const state of states) {
+    for (const state of witness.states) {
       const r = dispatch(state);
       if (r === undefined) {
         unknownArm = true;
@@ -1241,6 +1242,7 @@ function evalClassMethodWitness(
       targetMember: methodName,
       static: true,
       cloneBase: true,
+      omitCollapsedState: true,
       file: fileAst,
       source,
     });
@@ -1257,12 +1259,13 @@ function evalClassMethodWitness(
   const ctorArgs = ctorArgAbsListOf(source, filePath, clsName);
   try {
     const inst = $new(clsAbs, ctorArgs ?? Array.from({ length: ctorArity }, () => anyAbs));
-    const states = classWitnessStates(inst, clsAbs, clsName, {
+    const witness = classWitnessStates(inst, clsAbs, clsName, {
       targetMember: methodName,
+      omitCollapsedState: true,
       file: fileAst,
       source,
     });
-    const r = dispatchStates(states);
+    const r = dispatchStates(witness);
     if (r) return r;
   } catch {
     /* 构造失败 → 退到静态槽派发 */

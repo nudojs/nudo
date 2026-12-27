@@ -1,7 +1,7 @@
 import { parseSource as babelParse } from "../parse-source.ts";
 import { stripStringsKeepComments } from "../format/code-text.ts";
 import { type Phi, pTrue, and, type Pred } from "../pred.ts";
-import { abs, isAbsLike, never, type Abs } from "../abs.ts";
+import { abs, isAbsLike, never, unknown as absUnknown, type Abs } from "../abs.ts";
 import { v as termVar } from "../term.ts";
 import { leqAbs } from "../leq.ts";
 import { joinAbs, markEntryDomainAbs } from "../objects.ts";
@@ -602,13 +602,15 @@ export function generalizeFromAstUncached(
             };
             if (isStatic) {
               try {
-                const states = staticStatesForMethodBridge(
+                const witness = staticStatesForMethodBridge(
                   clsAbs as Abs,
                   clsName ?? "",
                   classCtx,
                   methodName ?? "",
+                  true,
                 );
-                const r = dispatchStates(states, (state) =>
+                if (witness.collapsed) return absUnknown;
+                const r = dispatchStates(witness.states, (state) =>
                   isGetter ? $get(state, methodName ?? "") : $staticInvoke(state, methodName ?? "", args),
                 );
                 if (r !== undefined) return r;
@@ -617,7 +619,7 @@ export function generalizeFromAstUncached(
                 throw e;
               }
             } else {
-              const states = instanceStatesForMethodBridge(
+              const witness = instanceStatesForMethodBridge(
                 clsAbs as Abs,
                 clsName ?? "",
                 // BUG-020：构造实参按构造器形参注解构造（注解即域）——一律 any
@@ -626,9 +628,15 @@ export function generalizeFromAstUncached(
                 undefined,
                 classCtx,
                 methodName ?? "",
+                true,
               );
               try {
-                const r = dispatchStates(states, (state) =>
+                if (witness.collapsed) {
+                  // 变异源超过精确状态上限：直接以 top-ish unknown 摘要，省掉
+                  // 类方法见证在类重包上的整条目标方法派发。
+                  return absUnknown;
+                }
+                const r = dispatchStates(witness.states, (state) =>
                   isGetter ? $get(state, methodName ?? "") : $invoke(state, methodName ?? "", args),
                 );
                 if (r !== undefined) return r;

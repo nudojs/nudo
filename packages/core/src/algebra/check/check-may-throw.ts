@@ -532,7 +532,7 @@ export function evalThrowsOutcome(
                 // 返回声明域，不记假 `nudo:entry-may-throw`（与值域同口径）。
                 { file, source },
                 methodName,
-              ),
+              ).states,
               read,
             ),
           };
@@ -541,7 +541,7 @@ export function evalThrowsOutcome(
         return {
           kind: "analyzed",
           result: allStates(
-            staticStatesForMethodBridge(clsAbs, clsName, { file, source }, methodName),
+            staticStatesForMethodBridge(clsAbs, clsName, { file, source }, methodName).states,
             (state) =>
               // getter 入口：返回位是读属性的结果（与值域桥同口径），不是调用
               isStaticGetter ? $get(state, methodName) : $staticInvoke(state, methodName, args),

@@ -173,12 +173,14 @@ export function instanceStatesForMethodBridge(
   isolate?: <T>(body: () => T) => T,
   abstractCtx?: { file?: File; source?: string },
   targetMember?: string,
-): Abs[] {
+  omitCollapsedState = false,
+) {
   const base = instanceForMethodBridge(clsAbs, clsName, ctorArgs, isolate, abstractCtx);
   return classWitnessStates(base, clsAbs, clsName, {
     ...(targetMember !== undefined ? { targetMember } : {}),
     ...(abstractCtx?.file ? { file: abstractCtx.file } : {}),
     ...(abstractCtx?.source !== undefined ? { source: abstractCtx.source } : {}),
+    ...(omitCollapsedState ? { omitCollapsedState: true } : {}),
   });
 }
 
@@ -188,12 +190,14 @@ export function staticStatesForMethodBridge(
   clsName: string,
   abstractCtx?: { file?: File; source?: string },
   targetMember?: string,
-): Abs[] {
+  omitCollapsedState = false,
+) {
   return classWitnessStates(clsAbs, clsAbs, clsName, {
     static: true,
     cloneBase: true,
     ...(targetMember !== undefined ? { targetMember } : {}),
     ...(abstractCtx?.file ? { file: abstractCtx.file } : {}),
     ...(abstractCtx?.source !== undefined ? { source: abstractCtx.source } : {}),
+    ...(omitCollapsedState ? { omitCollapsedState: true } : {}),
   });
 }

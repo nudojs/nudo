@@ -62,6 +62,43 @@ export class Sub extends Base {
     expect(entryDisplay(src, "Sub.get")).toBe("1 | 2");
   });
 
+  it("callback reads through `_getCommandAndAncestors` / `cmd._optionValueSources` select option-source mutations", () => {
+    const src = `export class Command {
+  constructor() {
+    this._optionValues = {};
+    this._optionValueSources = {};
+    this._storeOptionsAsProperties = false;
+    this.parent = null;
+  }
+  getOptionValueSource(key) { return this._optionValueSources[key]; }
+  setOptionValueWithSource(key, value, source) {
+    if (this._storeOptionsAsProperties) { this[key] = value; }
+    else { this._optionValues[key] = value; }
+    this._optionValueSources[key] = source;
+    return this;
+  }
+  _getCommandAndAncestors() {
+    const result = [];
+    for (let command = this; command; command = command.parent) {
+      result.push(command);
+    }
+    return result;
+  }
+  getOptionValueSourceWithGlobals(key) {
+    let source;
+    this._getCommandAndAncestors().forEach((cmd) => {
+      if (Object.hasOwn(cmd._optionValueSources, key)) {
+        source = cmd.getOptionValueSource(key);
+      }
+    });
+    return source;
+  }
+}`;
+    const display = entryDisplay(src, "Command.getOptionValueSourceWithGlobals");
+    expect(display).not.toBe("undefined");
+    expect(display).toContain("unknown");
+  });
+
   it("direct dynamic `this[k] = v` write and unknown call taking `this` do not stay exact", () => {
     const dyn = `export class C {
   constructor() { this.x = 1; }

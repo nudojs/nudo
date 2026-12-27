@@ -75,6 +75,9 @@ type ProjectionInfo = {
 
 const projectionInfoCache = new WeakMap<object, Map<string, ProjectionInfo>>();
 
+/** 精确逐状态派发的上限；超过则合并为一个全字段加宽状态（sound 上界）。 */
+const MAX_PRECISE_MUTATIONS = 2;
+
 const MUTATING_FIELD_METHODS: ReadonlySet<string> = new Set([
   "push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin",
   "add", "delete", "clear", "set",
@@ -675,6 +678,19 @@ function computeReadInfo(info: ProjectionInfo, targetName: string, isStatic: boo
   if (cached) return cached;
   const out: ReadInfo = { fields: new Set(), dynamic: false, all: false, found: false };
   const visited = new Set<MemberAnalysis>();
+  const thisAliases = new Set<string>();
+  const callbackAliases = new Set<string>();
+  const addParamAliases = (params: Ast[]): void => {
+    for (const p of params) {
+      let target: Ast | undefined = p;
+      while (target && (target.type === "AssignmentPattern" || target.type === "RestElement")) {
+        target = (target.type === "AssignmentPattern" ? target.left : target.argument) as Ast | undefined;
+      }
+      if (target?.type === "Identifier" && typeof target.name === "string") {
+        callbackAliases.add(target.name);
+      }
+    }
+  };
   const addField = (field: string): void => {
     out.fields.add(field);
     const descs = info.byKey.get(memberKey(isStatic, field));
@@ -694,6 +710,7 @@ function computeReadInfo(info: ProjectionInfo, targetName: string, isStatic: boo
     const type = node.type;
     if (!type) return;
     if (FUNCTION_NODE_TYPES.has(type)) {
+      if (Array.isArray(node.params)) addParamAliases(node.params as Ast[]);
       walkChildren(node, walk, depth + 1);
       return;
     }
@@ -703,6 +720,15 @@ function computeReadInfo(info: ProjectionInfo, targetName: string, isStatic: boo
         addPath(path);
         if (node.computed === true) walk(node.property as Ast, depth);
         return;
+      }
+      // 回调参数 / `this` 别名（`cmd._optionValueSources` / `let c = this; c.x`）
+      // 上的成员访问：对象可能是实例本身或实例数组元素，保守把属性名并入目标读集；
+      // 普通全局/模块对象成员访问不算（否则 `JSON.parse` 之类会误触发类成员读集）。
+      const obj = node.object as Ast | undefined;
+      if (obj?.type === "Identifier" && typeof obj.name === "string" &&
+          (callbackAliases.has(obj.name) || thisAliases.has(obj.name))) {
+        const prop = propNameOf(node);
+        if (prop !== undefined) out.fields.add(prop);
       }
     }
     if (type === "CallExpression" || type === "OptionalCallExpression") {
@@ -737,6 +763,16 @@ function computeReadInfo(info: ProjectionInfo, targetName: string, isStatic: boo
           }
           return;
         }
+        if (methodName !== undefined) {
+          const obj = callee.object as Ast | undefined;
+          if (obj?.type === "Identifier" && typeof obj.name === "string" &&
+              (callbackAliases.has(obj.name) || thisAliases.has(obj.name))) {
+            const descs =
+              info.byKey.get(memberKey(isStatic, methodName)) ??
+              info.byKey.get(memberKey(!isStatic, methodName));
+            if (descs) for (const d of descs) visitMember(d);
+          }
+        }
       }
       walkChildren(node, walk, depth);
       return;
@@ -744,6 +780,9 @@ function computeReadInfo(info: ProjectionInfo, targetName: string, isStatic: boo
     if (type === "VariableDeclarator") {
       const init = node.init as Ast | undefined;
       const id = node.id as Ast | undefined;
+      if (init?.type === "ThisExpression" && id?.type === "Identifier" && typeof id.name === "string") {
+        thisAliases.add(id.name);
+      }
       if (init?.type === "ThisExpression" && id?.type === "ObjectPattern") {
         for (const prop of (Array.isArray(id.properties) ? id.properties : []) as Ast[]) {
           if (prop.type === "RestElement") out.all = true;
@@ -977,6 +1016,12 @@ function applyOpaqueEffects(receiver: Abs, targets: readonly MemberAnalysis[]): 
  * 类成员见证的候选接收者状态（base 构造状态 + 其他成员的变异后状态）。
  * `receiver` 是已构造好的实例（或静态面类值）；目标成员本身从变异源排除。
  */
+export type ClassWitnessStates = {
+  states: Abs[];
+  /** 变异源过多已合并为一个全字段加宽的保守状态。 */
+  collapsed: boolean;
+};
+
 export function classWitnessStates(
   receiver: Abs,
   clsAbs: Abs,
@@ -988,14 +1033,16 @@ export function classWitnessStates(
     source?: string;
     /** 静态类值接收者跨入口共享：复制一份 base 免得目标调用改写共享类值。 */
     cloneBase?: boolean;
+    /** 调用方只消费 collapsed 标志时跳过构造保守宽状态。 */
+    omitCollapsedState?: boolean;
   } = {},
-): Abs[] {
+): ClassWitnessStates {
   const target = opts.targetMember;
   const base = opts.cloneBase === true ? $copy(receiver) : receiver;
-  if (!target) return [base];
+  if (!target) return { states: [base], collapsed: false };
   if (base.shape.k !== "brand" || base.shape.shape.shape.k !== "obj") {
     // Bare instance（内层 unknown）已对所有字段保守 unknown，无需额外状态。
-    return [base];
+    return { states: [base], collapsed: false };
   }
   const isStatic = opts.static === true;
   let file = opts.file;
@@ -1003,25 +1050,17 @@ export function classWitnessStates(
     try {
       file = parseSource(opts.source);
     } catch {
-      return [base];
+      return { states: [base], collapsed: false };
     }
   }
-  if (!file) return [base];
+  if (!file) return { states: [base], collapsed: false };
   const info = projectionInfoFor(file, clsName, clsAbs);
-  if (!info) return [base];
+  if (!info) return { states: [base], collapsed: false };
   const reads = computeReadInfo(info, target, isStatic);
   const readsAny = reads.all || reads.dynamic || reads.fields.size > 0;
-  if (!readsAny) return [base];
-  const states: Abs[] = [base];
+  if (!readsAny) return { states: [base], collapsed: false };
 
-  const targetMembers = (info.byKey.get(memberKey(isStatic, target)) ?? []).filter(
-    (m) => m.kind !== "set",
-  );
-  if (targetMembers.length > 0) {
-    const selfState = applyOpaqueEffects(base, targetMembers);
-    if (selfState) states.push(selfState);
-  }
-
+  const relevant: MemberAnalysis[] = [];
   for (const m of info.members) {
     if (m.isStatic !== isStatic || m.name === target) continue;
     if (m.writes.size === 0 && !m.allFields) continue;
@@ -1039,6 +1078,29 @@ export function classWitnessStates(
         if (!hit) continue;
       }
     }
+    relevant.push(m);
+  }
+  if (relevant.length === 0) return { states: [base], collapsed: false };
+
+  const targetMembers = (info.byKey.get(memberKey(isStatic, target)) ?? []).filter(
+    (m) => m.kind !== "set",
+  );
+
+  // 变异源过多时不再逐成员模拟/逐状态派发（类方法见证会对每个入口重复：
+  // 60+ 成员会放大成数千次目标派发）。合并为一个保守的「任意字段已变异」
+  // 状态即可保持 soundness，同时把状态数封顶在 2。
+  if (relevant.length > MAX_PRECISE_MUTATIONS) {
+    if (opts.omitCollapsedState === true) return { states: [], collapsed: true };
+    const wide = widenAllFieldsInPlace($copy(base));
+    return { states: [base, wide], collapsed: true };
+  }
+
+  const states: Abs[] = [base];
+  if (targetMembers.length > 0) {
+    const selfState = applyOpaqueEffects(base, targetMembers);
+    if (selfState) states.push(selfState);
+  }
+  for (const m of relevant) {
     const simulated = simulateMember(base, m);
     if (simulated) {
       states.push(simulated);
@@ -1046,5 +1108,5 @@ export function classWitnessStates(
     }
     states.push(applyEffects($copy(base), m.writes, m.allFields || m.dynamicThis));
   }
-  return states;
+  return { states, collapsed: false };
 }
