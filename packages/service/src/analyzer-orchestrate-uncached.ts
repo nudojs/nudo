@@ -18,6 +18,8 @@ import {
   type EvalAbsAssignRecord,
   formatAbs,
   bindingsOf,
+  provenanceOf,
+  withProvenance,
   type Abs,
   extractDeclaredThrows,
   localNamedExports,
@@ -25,6 +27,7 @@ import {
 } from "@nudojs/core";
 import {
   DIAG,
+  createFnReturnTrials,
   checkInjectedDomainEvidence,
   runWithEvalMissingSlotSync,
   runInActiveCollectorScopeSync,
@@ -1188,8 +1191,32 @@ export function analyzeFileUncachedInner(
   // 快照落盘**之前**——刷新改的就是快照里的对象，刷新新落的诊断也要进各自
   // 函数的快照（否则命中回放的那一轮少这几条）。
   // 模块值通道（`export const add5 = makeAdder(5)` / 对象字面量成员）没有漏斗
-  // 登记 ⇒ 绑定表的 Abs 在这里补登记。
-  for (const b of bindings.values()) registerFnReturnTrials(b.abs, caseEnv);
+  // 登记 ⇒ 绑定表的 Abs 在这里补登记。只登记**导出名**：私有辅助函数 /
+  // 仅本文件 import 的绑定值不进公共签名或 dts 面（它们的试算是纯成本，
+  // 且 import 的值在定义模块自己的分析里已经补过）。
+  //
+  // 导出函数值若已有同名函数分析的入口返回（`export const compare = …` /
+  // `function f(){}` 的 binding 值），直接把该观测写进返回位，不再对它做一次
+  // 合成调用试算（入口求值已经执行过同一个函数体；再试算一次是重复成本）。
+  // 入口返回里还有未补的函数值（例如 `(n) => (x) => …` 的内层）时不预填，
+  // 交给试算按嵌套下探逐层补全。
+  const analysisReturnOf = new Map<string, Abs>();
+  for (const fn of functionResults) {
+    if (fn.combinedAbs !== undefined) analysisReturnOf.set(fn.name, fn.combinedAbs);
+  }
+  const pendingProbe = createFnReturnTrials();
+  for (const [name, b] of bindings) {
+    if (!exportedFnNames.has(name)) continue;
+    const value = b.abs;
+    if (value.shape.k === "fn" && value.shape.returnType === undefined) {
+      const known = analysisReturnOf.get(name);
+      if (known !== undefined && !pendingProbe.hasPending(known)) {
+        value.shape.returnType =
+          provenanceOf(known) === undefined ? withProvenance(known, "observed") : known;
+      }
+    }
+    registerFnReturnTrials(value, caseEnv);
+  }
   for (const d of flushFnReturnTrials(caseEnv)) {
     const pendingWrite = d.owner === undefined ? undefined : pendingFnWritesByAnalysis.get(d.owner);
     if (pendingWrite) pendingWrite.diagnostics.push(...d.diags);

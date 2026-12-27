@@ -29,6 +29,7 @@ import { NudoThrow } from "./nudo-throw.ts";
 import { pureFnNameOf, makeAbsApplyResult, getFnImpl } from "../abs-fn.ts";
 import {
   MAX_CALL_DEPTH,
+  MAX_EVAL_TOTAL_FORKS,
   MAX_SAFE_CALL_DEPTH,
   MAX_TOTAL_CALLS,
   callBudgetKey,
@@ -40,6 +41,7 @@ import {
   swapAbsCallBudget,
   getAbsCallBudgetStats,
   withSpeculativeEvalObservability,
+  runSpeculativeEvalTrial,
   isEvalSummaryEnabled,
   getEvalSummary,
   setEvalSummary,
@@ -1430,9 +1432,10 @@ export function runEvalCallBudgetTrial<R>(
  * 与 {@link runEvalCallBudgetTrial} 的分工：那边撞预算 = 这次求值被放弃的
  * 原因，「被截断」这个事实必须回到宿主预算面；这边的试算只是**旁证**，
  * 宿主的诊断 / budget 块都不得知道它跑过 ⇒ A、B 两个预算实例都换成一次性
- * 实例（默认上限，不是旋钮），共享观测面由
- * {@link withSpeculativeEvalObservability} 与 A 实例恢复函数回滚，
- * **不向宿主预算面重新记账**。返回的 `truncated` 只用于调用方的那一个
+ * 实例（默认上限，调用方可传更紧的试算上限），共享观测面由
+ * {@link runSpeculativeEvalTrial} 与 A 实例恢复函数回滚：fork / loop / union
+ * 截断按**本次试算**自己是否撞限判断（宿主此前已 latch 的截断不影响），
+ * 并**不向宿主预算面重新记账**。返回的 `truncated` 只用于调用方的那一个
  * 决定（截断 ⇒ 不采纳结果），不进任何报告。
  *
  * **只接受同步 body**：A 实例是模块级可变全局（见 swapAbsCallBudget），
@@ -1443,33 +1446,39 @@ export function runEvalCallBudgetTrial<R>(
  * 截断的试算连带清 pure memo（口径同 runEvalCallBudgetTrial）：被截断的
  * 内层调用会把宽于真实求值的结果记进 memo，留着就是陈旧值。
  */
-export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; truncated: boolean } {
+export function runWithIsolatedCallBudget<R>(
+  body: () => R,
+  limits: { maxDepth?: number; maxCalls?: number; maxForks?: number } = {},
+): { result: R; truncated: boolean } {
   const outerBudget = evalBudgetSlot.get();
   const outerSessionDepth = evalBudgetSessionDepthSlot.get();
-  const restoreAbsBudget = swapAbsCallBudget(
-    createCallBudget({ maxDepth: MAX_CALL_DEPTH, maxCalls: MAX_TOTAL_CALLS }),
-  );
+  const maxDepth = limits.maxDepth ?? MAX_CALL_DEPTH;
+  const maxCalls = limits.maxCalls ?? MAX_TOTAL_CALLS;
+  const maxForks = limits.maxForks ?? MAX_EVAL_TOTAL_FORKS;
+  const restoreAbsBudget = swapAbsCallBudget(createCallBudget({ maxDepth, maxCalls }));
   evalBudgetSlot.set({
-    budget: createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS }),
+    budget: createCallBudget({ maxDepth, maxCalls }),
     delegate: true,
   });
   evalBudgetSessionDepthSlot.set(0);
   let result!: R;
+  let callTruncated = false;
   let truncated = false;
   try {
-    result = withSpeculativeEvalObservability(() => {
-      const host = getAbsCallBudgetStats();
+    const trial = runSpeculativeEvalTrial(maxForks, () => {
       const out = body();
       const st = getAbsCallBudgetStats();
-      // 两个一次性实例的旗标 + 共享旗标的**增量**（宿主此前已 latch 的不算）
-      truncated =
-        st.callTruncated ||
-        st.evalCallTruncated ||
-        (st.forkTruncated && !host.forkTruncated) ||
-        (st.loopTruncated && !host.loopTruncated) ||
-        (st.unionTruncated && !host.unionTruncated);
+      // 两个一次性调用预算实例的旗标由实例自己维护（宿主此前截断不影响）；
+      // fork/loop/union 由 runSpeculativeEvalTrial 隔离出**本次试算**的轴旗标
+      callTruncated = st.callTruncated || st.evalCallTruncated;
       return out;
     });
+    result = trial.result;
+    truncated =
+      callTruncated ||
+      trial.truncated.fork ||
+      trial.truncated.loop ||
+      trial.truncated.union;
   } finally {
     evalBudgetSlot.set(outerBudget);
     evalBudgetSessionDepthSlot.set(outerSessionDepth);
