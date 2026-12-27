@@ -46,7 +46,12 @@ import {
 import { aliasWriteNames, aliasesWithout, filterWrittenAliases } from "./fn-body.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
 import { quotedObjectKey } from "../../../format/codegen-escape.ts";
-import { emitDestructure, emitForkAccessors } from "../emit.ts";
+import {
+  emitDestructure,
+  emitForkAccessors,
+  emitBindingAccessorLine,
+  emitPatternBindingAccessors,
+} from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
 import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
@@ -714,14 +719,46 @@ function emitForStatementInner(
     .split("\n")
     .map((l) => (l.trim() === "" ? l : `${indent(depth + 2)}${l}`))
     .join("\n");
+  // Classic for header binding (state-thread parameter initName): closures
+  // created in test/update/body capture this per-iteration parameter. Register
+  // a read/write accessor in each thunk so module-top injected isolation can
+  // path-copy the header binding and rebind the captured parameter before the
+  // shared baseline is restored. Cellized headers target the cell value slot.
+  const headerCell = opts.cellNames?.has(initName) === true;
+  const headerAccessor = emitBindingAccessorLine(
+    opts,
+    indent(depth + 2),
+    initName,
+    headerCell,
+  );
+  const testArrow =
+    headerAccessor !== undefined
+      ? [
+          `${indent(depth + 1)}(${initName}) => {`,
+          headerAccessor,
+          `${indent(depth + 2)}return ${testSrc};`,
+          `${indent(depth + 1)}},`,
+        ].join("\n")
+      : `${indent(depth + 1)}(${initName}) => ${testSrc},`;
+  const stepArrow =
+    headerAccessor !== undefined
+      ? [
+          `${indent(depth + 1)}(${initName}) => {`,
+          headerAccessor,
+          ...(updateSrc ? [`${indent(depth + 2)}${updateSrc};`] : []),
+          `${indent(depth + 2)}return ${initName};`,
+          `${indent(depth + 1)}},`,
+        ].join("\n")
+      : `${indent(depth + 1)}(${initName}) => { ${updateSrc ? `${updateSrc};` : ""} return ${initName}; },`;
   return [
     `${pad}let ${loopVarSlot};`,
     `${pad}// for → $for (bounded unroll, max=${max})`,
     `${pad}$for(`,
     `${indent(depth + 1)}${initExpr},`,
-    `${indent(depth + 1)}(${initName}) => ${testSrc},`,
-    `${indent(depth + 1)}(${initName}) => { ${updateSrc ? `${updateSrc};` : ""} return ${initName}; },`,
+    testArrow,
+    stepArrow,
     `${indent(depth + 1)}(${initName}) => {`,
+    ...(headerAccessor !== undefined ? [headerAccessor] : []),
     `${indent(depth + 2)}try {`,
     bodyCaptured,
     `${indent(depth + 2)}  return ${initName};`,
@@ -898,7 +935,8 @@ function emitForInStatementInner(
       bindName,
       varHeadAssigned
         ? ""
-        : stmt.left.kind === "const"
+        : stmt.left.kind === "const" &&
+            !(opts.hostModuleBindingSetters === true && opts.inFunction !== true)
           ? "const"
           : "let",
       indent(depth + 2),
@@ -910,17 +948,22 @@ function emitForInStatementInner(
   // Module-top loop header binding captured by a later-exported closure: the
   // callback parameter (let/const) or hoisted var is per-iteration; register a
   // read/write accessor so injected-module isolation can rebind it before the
-  // shared baseline is restored.
+  // shared baseline is restored. Destructured header sub-bindings (plain or
+  // cellized) get the same treatment after emitDestructure bound them.
   if (
     opts.hostModuleBindingSetters === true &&
     opts.inFunction !== true &&
-    stmt.left.type === "VariableDeclaration" &&
-    headPat?.type === "Identifier"
+    stmt.left.type === "VariableDeclaration"
   ) {
-    const v = internalTmpName("__v", opts);
-    bodyLines.push(
-      `${indent(depth + 2)}$recordBindingAccessor(() => ${headPat.name}, (${v}) => { ${headPat.name} = ${v}; });`,
-    );
+    const accessorPad = indent(depth + 2);
+    if (headPat?.type === "Identifier") {
+      const v = internalTmpName("__v", opts);
+      bodyLines.push(
+        `${accessorPad}$recordBindingAccessor(() => ${headPat.name}, (${v}) => { ${headPat.name} = ${v}; });`,
+      );
+    } else if (headPat?.type === "ObjectPattern" || headPat?.type === "ArrayPattern") {
+      emitPatternBindingAccessors(opts, headPat, accessorPad, bodyLines);
+    }
   }
   // 循环体是**块作用域**（体 thunk 内）——体顶层词法声明在体内遮蔽外层
   // 绑定 ⇒ 别名组按体顶层声明过滤（体内 fork 不得把外层别名伙伴拉进绑定

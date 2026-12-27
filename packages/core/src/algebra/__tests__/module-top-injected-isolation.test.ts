@@ -188,6 +188,265 @@ export function get() { return p.meta.note; }`,
     expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
   });
 
+  it("class static fields and class declaration bindings observe post-write state while baseline restores", () => {
+    const cases: Array<{ name: string; body: string; fn?: string }> = [
+      {
+        name: "direct write with exported snap",
+        body: `class C { static p = box; }
+box.meta.note = "A";
+export function get() { return C.p.meta.note; }
+export const snap = C.p.meta.note;`,
+      },
+      {
+        name: "write through class static alias",
+        body: `class C { static p = box; }
+C.p.meta.note = "A";
+export function get() { return C.p.meta.note; }`,
+      },
+      {
+        name: "nested block class binding captured by closure",
+        body: `let get;
+{ class C { static p = box; } C.p.meta.note = "A"; get = () => C.p.meta.note; }
+export { get };`,
+      },
+      {
+        name: "exported class declaration",
+        body: `export class C { static p = box; }
+box.meta.note = "A";
+export function get() { return C.p.meta.note; }`,
+      },
+    ];
+    for (const tc of cases) {
+      const box = makeBox();
+      const ex = runModule(tc.body, box);
+      expect(
+        litValue(callTranspiledExportFull(ex, tc.fn ?? "get", []).result),
+        tc.name,
+      ).toEqual({
+        ok: true,
+        value: nativeValue(tc.body, `${tc.fn ?? "get"}()`),
+      });
+      if ("snap" in ex) {
+        expect(litValue(ex.snap as Abs), tc.name).toEqual({ ok: true, value: "A" });
+      }
+      expect(litValue(noteOf(box)), tc.name).toEqual({ ok: true, value: "init" });
+    }
+  });
+
+  it("classic for header bindings isolate aliases written through them", () => {
+    const cases: Array<{ name: string; body: string; fn?: string }> = [
+      {
+        name: "single let header",
+        body: `let once = true;
+let get;
+for (let p = box; once; once = false) { p.meta.note = "A"; get = () => p.meta.note; }
+export { get };`,
+      },
+      {
+        name: "cellized header reassigned in body",
+        body: `let once = true;
+let get;
+for (let p = box; once; once = false) { p.meta.note = "A"; p = box; get = () => p.meta.note; }
+export { get };`,
+      },
+      {
+        name: "multi-declarator header",
+        body: `let get;
+for (let i = 0, q = box; i < 1; i++) { q.meta.note = "A"; get = () => q.meta.note; }
+export { get };`,
+      },
+      {
+        name: "destructured header",
+        body: `let once = true;
+let get;
+for (let [x] = [box]; once; once = false) { x.meta.note = "A"; get = () => x.meta.note; }
+export { get };`,
+      },
+      {
+        name: "header closure created in test",
+        body: `let f;
+for (let p = box; (p.meta.note = "A", f = () => p.meta.note, false); ) {}
+export { f };`,
+        fn: "f",
+      },
+      {
+        name: "header closure created in update",
+        body: `let once = true;
+let f;
+for (let p = box; once; once = false, (p.meta.note = "A", f = () => p.meta.note)) {}
+export { f };`,
+        fn: "f",
+      },
+    ];
+    for (const tc of cases) {
+      const box = makeBox();
+      const ex = runModule(tc.body, box, { mode: "exec" });
+      expect(
+        litValue(callTranspiledExportFull(ex, tc.fn ?? "get", []).result),
+        tc.name,
+      ).toEqual({
+        ok: true,
+        value: nativeValue(tc.body, `${tc.fn ?? "get"}()`),
+      });
+      expect(litValue(noteOf(box)), tc.name).toEqual({ ok: true, value: "init" });
+    }
+  });
+
+  it("for-of/in destructured header sub-bindings isolate aliases", () => {
+    const cases: Array<{ name: string; body: string }> = [
+      {
+        name: "array const destructure",
+        body: `let get;
+for (const [x] of [[box]]) { x.meta.note = "A"; get = () => x.meta.note; }
+export { get };`,
+      },
+      {
+        name: "object const destructure",
+        body: `let get;
+for (const { k: x } of [{ k: box }]) { x.meta.note = "A"; get = () => x.meta.note; }
+export { get };`,
+      },
+      {
+        name: "cellized let destructure",
+        body: `let get;
+for (let [x] of [[box]]) { x.meta.note = "A"; x = box; get = () => x.meta.note; }
+export { get };`,
+      },
+      {
+        name: "var destructure",
+        body: `let get;
+for (var [x] of [[box]]) { x.meta.note = "A"; get = () => x.meta.note; }
+export { get };`,
+      },
+    ];
+    for (const tc of cases) {
+      const box = makeBox();
+      const ex = runModule(tc.body, box);
+      expect(litValue(callTranspiledExportFull(ex, "get", []).result), tc.name).toEqual({
+        ok: true,
+        value: nativeValue(tc.body, "get()"),
+      });
+      expect(litValue(noteOf(box)), tc.name).toEqual({ ok: true, value: "init" });
+    }
+  });
+
+  it("catch parameter bindings isolate aliases written through them", () => {
+    const cases: Array<{ name: string; body: string }> = [
+      {
+        name: "simple catch parameter",
+        body: `let get;
+try { throw box; } catch (p) { p.meta.note = "A"; get = () => p.meta.note; }
+export { get };`,
+      },
+      {
+        name: "destructured catch parameter",
+        body: `let get;
+try { throw { meta: box }; } catch ({ meta: p }) { p.meta.note = "A"; get = () => p.meta.note; }
+export { get };`,
+      },
+      {
+        name: "cellized catch parameter reassigned",
+        body: `let get;
+try { throw box; } catch (p) { p.meta.note = "A"; p = box; get = () => p.meta.note; }
+export { get };`,
+      },
+      {
+        name: "cellized destructured catch parameter",
+        body: `let get;
+try { throw { meta: box }; } catch ({ meta: p }) { p.meta.note = "A"; p = box; get = () => p.meta.note; }
+export { get };`,
+      },
+    ];
+    for (const tc of cases) {
+      const box = makeBox();
+      const ex = runModule(tc.body, box);
+      expect(litValue(callTranspiledExportFull(ex, "get", []).result), tc.name).toEqual({
+        ok: true,
+        value: nativeValue(tc.body, "get()"),
+      });
+      expect(litValue(noteOf(box)), tc.name).toEqual({ ok: true, value: "init" });
+    }
+  });
+
+  it("untouched injected bindings stay shared and sibling analyses see restored baseline", () => {
+    const readOnlyCases = [
+      `class C { static p = box; }
+export function getBox() { return C.p; }`,
+      `let getBox;
+for (const [x] of [[box]]) { getBox = () => x; }
+export { getBox };`,
+      `let getBox;
+try { throw box; } catch (p) { getBox = () => p; }
+export { getBox };`,
+    ];
+    for (const body of readOnlyCases) {
+      const box = makeBox();
+      const ex = runModule(body, box);
+      expect(callTranspiledExportFull(ex, "getBox", []).result).toBe(box);
+      expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
+    }
+
+    const box = makeBox();
+    const other = makeBox();
+    const ex = runTranspiled(
+      `import { box, other } from "./a.js";
+class C { static p = box; }
+box.meta.note = "A";
+export function getOther() { return other; }
+export function getClass() { return C.p.meta.note; }`,
+      {
+        mode: "analyze",
+        modules: { "./a.js": { named: { box, other }, evaluated: true } },
+      },
+    );
+    expect(callTranspiledExportFull(ex, "getOther", []).result).toBe(other);
+    expect(litValue(callTranspiledExportFull(ex, "getClass", []).result)).toEqual({
+      ok: true,
+      value: "A",
+    });
+    expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
+    expect(litValue(noteOf(other))).toEqual({ ok: true, value: "init" });
+
+    const writeCases: Array<{ body: string; mode?: "exec" }> = [
+      {
+        body: `class C { static p = box; }
+box.meta.note = "A";
+export function get() { return C.p.meta.note; }`,
+      },
+      {
+        body: `let once = true;
+let get;
+for (let p = box; once; once = false) { p.meta.note = "A"; get = () => p.meta.note; }
+export { get };`,
+        mode: "exec",
+      },
+      {
+        body: `let get;
+for (const [x] of [[box]]) { x.meta.note = "A"; get = () => x.meta.note; }
+export { get };`,
+      },
+      {
+        body: `let get;
+try { throw box; } catch (p) { p.meta.note = "A"; get = () => p.meta.note; }
+export { get };`,
+      },
+    ];
+    for (const tc of writeCases) {
+      const box = makeBox();
+      const writeEx = runModule(tc.body, box, tc.mode ? { mode: tc.mode } : {});
+      expect(litValue(callTranspiledExportFull(writeEx, "get", []).result)).toEqual({
+        ok: true,
+        value: "A",
+      });
+      expect(litValue(noteOf(box))).toEqual({ ok: true, value: "init" });
+      const readEx = runModule(`export function read() { return box.meta.note; }`, box);
+      expect(litValue(callTranspiledExportFull(readEx, "read", []).result)).toEqual({
+        ok: true,
+        value: "init",
+      });
+    }
+  });
+
   it("throw after top-level write restores baseline (including SyntaxError retry path)", () => {
     const box = makeBox();
     expect(() =>

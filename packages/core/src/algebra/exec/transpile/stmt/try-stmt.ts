@@ -19,6 +19,8 @@ import {
 } from "../helpers.ts";
 import {
   emitDestructure,
+  emitBindingAccessorLine,
+  emitPatternBindingAccessors,
   matchOptionalRequire,
   catchMayRethrow,
   genOuterFreeWriteNames,
@@ -410,6 +412,13 @@ export function emitTryStatement(
           ? ""
           : `${indent(depth + 1)}let ${catchParam} = ${xsName}.reduce((a, b) => $join(a, b));`,
     );
+    // Module-top catch parameter captured by a later-exported closure: rebind
+    // it (plain param or destructured sub-bindings) before shared injected
+    // baseline restoration so the closure observes post-write state.
+    if (!patternParam && !optionalBinding) {
+      const accessor = emitBindingAccessorLine(opts, indent(depth + 1), catchParam, false);
+      if (accessor !== undefined) lines.push(accessor);
+    }
     lines.push(`${indent(depth + 1)}try {`);
     if (patternParam) {
       // 模式参绑定入守卫区：$iterCheck/$get 抛出的 TypeError 经 rethrow
@@ -423,6 +432,7 @@ export function emitTryStatement(
         lines,
         opts.destrTmpSeq ?? { n: 0 },
       );
+      emitPatternBindingAccessors(catchOpts, patternParam, indent(depth + 2), lines);
     }
     lines.push(catchBody);
     lines.push(`${indent(depth + 1)}} catch (${rethrowName}) {`);
@@ -482,6 +492,10 @@ export function emitTryStatement(
           ? ""
           : `${indent(depth + 2)}let ${catchParam} = ${postName}.reduce((a, b) => $join(a, b));`,
     );
+    if (!patternParam && !optionalBinding) {
+      const accessor = emitBindingAccessorLine(opts, indent(depth + 2), catchParam, false);
+      if (accessor !== undefined) lines.push(accessor);
+    }
     if (patternParam) {
       emitDestructure(
         patternParam,
@@ -492,6 +506,7 @@ export function emitTryStatement(
         lines,
         opts.destrTmpSeq ?? { n: 0 },
       );
+      emitPatternBindingAccessors(catchOpts, patternParam, indent(depth + 2), lines);
     }
     if (catchHasReturn) {
       const postRet = internalTmpName(`__ret_${markName}`, opts);

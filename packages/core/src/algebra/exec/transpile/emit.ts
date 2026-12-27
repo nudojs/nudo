@@ -227,6 +227,48 @@ export function cellBindNamesOf(
   return out;
 }
 
+/**
+ * Module-top binding accessor registration line (read/write closure) used by
+ * injected-module isolation to rebind module-scope bindings that live inside
+ * nested scopes (catch parameters, loop headers, class declarations, blocks)
+ * before the shared injected baseline is restored.
+ *
+ * `cell` targets a cell variable: read/write its *value* slot through
+ * `$cellGet`/`$cellSet` so closures and `const` cell variables keep working.
+ */
+export function emitBindingAccessorLine(
+  opts: TranspileOptions,
+  pad: string,
+  target: string,
+  cell: boolean,
+): string | undefined {
+  if (opts.hostModuleBindingSetters !== true || opts.inFunction === true) return undefined;
+  const v = internalTmpName("__v", opts);
+  const read = cell ? `$cellGet(${target})` : target;
+  const write = cell ? `$cellSet(${target}, ${v})` : `${target} = ${v}`;
+  return `${pad}$recordBindingAccessor(() => ${read}, (${v}) => { ${write}; });`;
+}
+
+/** Register accessors for every binding introduced by a destructuring pattern
+ * (module-top for-of/in header, catch parameter). Cellized bindings update the
+ * cell value slot; plain bindings rebind through the captured variable. */
+export function emitPatternBindingAccessors(
+  opts: TranspileOptions,
+  pattern: Node,
+  pad: string,
+  out: string[],
+): void {
+  if (opts.hostModuleBindingSetters !== true || opts.inFunction === true) return;
+  const names = new Set<string>();
+  collectPatternNames(pattern, names);
+  const cells = cellBindNamesOf(pattern);
+  for (const name of names) {
+    const cell = cells.get(name);
+    const line = emitBindingAccessorLine(opts, pad, cell ?? name, cell !== undefined);
+    if (line !== undefined) out.push(line);
+  }
+}
+
 export function emitDestructure(
   pattern: Node,
   fromSrc: string,

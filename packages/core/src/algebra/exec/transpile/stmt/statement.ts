@@ -126,6 +126,7 @@ import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import {
   emitStmtWritebackRebinds,
   emitDestructure,
+  emitBindingAccessorLine,
   cellBindNamesOf,
   emitParamBinding,
   forkBindingDecls,
@@ -389,20 +390,33 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
       // 绑定退化为声明值（未声明 ⇒ $unknown()）。`export ` 前缀由
       // ExportNamed/Default 包装层统一补（host target 的导出槽按源名读绑定）。
       // 方法入口（`A.m`）的 skip 键由 host 侧 collectSkipReturns 按成员展开。
+      let classSrc: string;
       if (stmt.id && opts.skips?.has(stmt.id.name) === true) {
-        return `${pad}var ${stmt.id.name} = ${declaredValueSource(opts.skips.get(stmt.id.name))};`;
+        classSrc = `${pad}var ${stmt.id.name} = ${declaredValueSource(opts.skips.get(stmt.id.name))};`;
+      } else {
+        try {
+          classSrc = transpileClass(stmt, depth, opts);
+        } catch (e) {
+          if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
+          // 绑定退化为 unknown（空壳类会让 `new C().x` / `typeof C` 假精确）。
+          // `export` 前缀由 ExportNamed/Default 包装层统一补，避免
+          // `export export class`。
+          classSrc = stmt.id
+            ? `${pad}var ${stmt.id.name} = $unknown();`
+            : `${pad}// nudo:unsupported-syntax (degraded)`;
+        }
       }
-      try {
-        return transpileClass(stmt, depth, opts);
-      } catch (e) {
-        if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
-        // 绑定退化为 unknown（空壳类会让 `new C().x` / `typeof C` 假精确）。
-        // `export` 前缀由 ExportNamed/Default 包装层统一补，避免
-        // `export export class`。
-        return stmt.id
-          ? `${pad}var ${stmt.id.name} = $unknown();`
-          : `${pad}// nudo:unsupported-syntax (degraded)`;
+      // Module-top class declaration binding: static fields/values are
+      // evaluated at class definition time, so a captured class binding can
+      // still alias injected module nodes after top-level member writes.
+      // Register a read/write accessor so injected-module isolation path-copies
+      // the class graph and rebinds the captured binding before restoring the
+      // shared baseline.
+      if (stmt.id) {
+        const accessor = emitBindingAccessorLine(opts, pad, stmt.id.name, false);
+        if (accessor !== undefined) classSrc = `${classSrc}\n${accessor}`;
       }
+      return classSrc;
     }
     case "BreakStatement": {
       // switch 臂内无标签 break = **退出 switch**（原生语义）——发带标签的
