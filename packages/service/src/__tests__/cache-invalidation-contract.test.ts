@@ -15,11 +15,18 @@ import {
   evictAnalysisFileCacheForFiles,
   evictEvalCacheForFiles,
   evictFnAnalysisCacheForFiles,
+  getAnalysisFileCacheSize,
   getPathEnvCacheSizes,
   getAnalysisSession,
   defaultAbsLoadModule,
   type AnalysisResult,
 } from "@nudojs/service";
+import {
+  analysisCacheGet,
+  analysisCacheSet,
+  isAnalysisFileCacheStale,
+  markAnalysisFileCacheStaleForFiles,
+} from "../analysis-file-cache.ts";
 import { formatShape } from "@nudojs/core";
 import { tmpProject } from "./tmp-project.ts";
 
@@ -251,6 +258,48 @@ function getMagic() {
       return defaultAbsLoadModule(spec, fromFile);
     };
   }
+
+  it("C13: soft eviction reuses comment-only edits, misses semantic edits, and keeps LSP hard eviction", () => {
+    clearAnalysisSessionCaches();
+    const { mainPath } = tmpGraph();
+    expect(caseResultOf(analyzeFile(mainPath, MAIN), "go", "t")).toBe("2");
+    expect(getAnalysisFileCacheSize()).toBe(1);
+
+    // 宿主脏集逐出是软失效：条目留在缓存里，等下次分析 fresh 复核 dep 指纹。
+    evictAnalysisCachesForFiles([mainPath]);
+    expect(getAnalysisFileCacheSize()).toBe(1);
+    expect(isAnalysisFileCacheStale(mainPath)).toBe(true);
+
+    // 尾部普通注释不进 stableAnalyzeKeySource；复核后同键复用并清 stale。
+    const commented = `${MAIN}\n// comment-only edit\n`;
+    expect(caseResultOf(analyzeFile(mainPath, commented), "go", "t")).toBe("2");
+    expect(isAnalysisFileCacheStale(mainPath)).toBe(false);
+
+    // 真语义编辑仍 miss 重算。
+    const semantic = MAIN.replace("util.inc(n)", "util.inc(n) + 10");
+    expect(caseResultOf(analyzeFile(mainPath, semantic), "go", "t")).toBe("12");
+
+    // LSP 直接调用的是硬逐出：条目立即消失。
+    expect(evictAnalysisFileCacheForFiles([mainPath])).toBe(1);
+    expect(getAnalysisFileCacheSize()).toBe(0);
+  });
+
+  it("C14: soft-stale marker is idempotent, overwritten by set, and dropped with entry", () => {
+    clearAnalysisSessionCaches();
+    const path = "/tmp/nudo-soft-marker.js";
+    analysisCacheSet(path, "src", "aux", 1);
+    expect(markAnalysisFileCacheStaleForFiles([path])).toBe(1);
+    expect(markAnalysisFileCacheStaleForFiles([path])).toBe(0);
+    expect(isAnalysisFileCacheStale(path)).toBe(true);
+    // 软失效不改可读快照；调用方自己的 fresh 复核决定是否复用。
+    expect(analysisCacheGet(path, "src", "aux")).toBe(1);
+    // 重新写入新条目会清掉旧 stale（新结果本身是刚重算的）。
+    analysisCacheSet(path, "src2", "aux", 2);
+    expect(isAnalysisFileCacheStale(path)).toBe(false);
+    markAnalysisFileCacheStaleForFiles([path]);
+    expect(evictAnalysisFileCacheForFiles([path])).toBe(1);
+    expect(isAnalysisFileCacheStale(path)).toBe(false);
+  });
 
   it("C11: one analysis composes the dependency graph once across entries — wide graph (dep fingerprint truncated ⇒ eval memo disabled)", () => {
     clearAnalysisSessionCaches();
