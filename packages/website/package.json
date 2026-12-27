@@ -4,8 +4,11 @@
   "private": true,
   "scripts": {
     "docusaurus": "docusaurus",
+    "prestart": "node ../../scripts/gen-monaco-assets.mjs",
     "start": "docusaurus start",
+    "prestart:zh": "node ../../scripts/gen-monaco-assets.mjs",
     "start:zh": "docusaurus start --locale zh-Hans",
+    "prebuild": "node ../../scripts/gen-monaco-assets.mjs",
     "build": "docusaurus build",
     "postbuild": "node ../../scripts/gen-llms.mjs",
     "swizzle": "docusaurus swizzle",

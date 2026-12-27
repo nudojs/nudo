@@ -1,5 +1,7 @@
 import React, { lazy, Suspense } from 'react';
 import type { JSX } from 'react';
+import Head from '@docusaurus/Head';
+import useBaseUrl from '@docusaurus/useBaseUrl';
 import Layout from '@theme/Layout';
 import BrowserOnly from '@docusaurus/BrowserOnly';
 import Translate, { translate } from '@docusaurus/Translate';
@@ -14,6 +16,7 @@ const PlaygroundApp = lazy(() => import('../playground/PlaygroundApp'));
  * Client-only shell: Monaco + analyzer must not SSR-hydrate (React #426).
  */
 export default function Playground(): JSX.Element {
+  const monacoCss = useBaseUrl("/monaco/editor.css");
   return (
     <Layout
       title="Playground"
@@ -22,6 +25,9 @@ export default function Playground(): JSX.Element {
         message: "Nudo Playground — execute JavaScript and observe intermediates",
       })}
     >
+      <Head>
+        <link rel="stylesheet" href={monacoCss} />
+      </Head>
       <BrowserOnly
         fallback={
           <div className="playground-container">

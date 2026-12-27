@@ -81,7 +81,7 @@ Base: https://nudojs.github.io/nudo
 - [Design notes (repo)](https://nudojs.github.io/nudo/docs/design/notes): Index of the repository design notes — architecture truth sources (Abs, CLI semantics, evaluation, interface derivation, caches, limitations) behind the product pages.
 - [Contributing](https://nudojs.github.io/nudo/docs/contributing): Set up the Nudo monorepo and contribute — project structure, development workflow, operator semantics, directives, and docs.
 - [Releases](https://nudojs.github.io/nudo/docs/releases): Current per-package release notes — generated from changesets CHANGELOGs; breaking changes carry migration notes.
-- [Full release history](https://nudojs.github.io/nudo/docs/releases-history): Full per-package release history — generated from changesets CHANGELOGs; large page, excluded from search.
+- [Full release history](https://nudojs.github.io/nudo/docs/releases-history): Per-package release history index — current versions and links to each package's CHANGELOG.md on GitHub.
 
 ### Blog (short slugs)
 

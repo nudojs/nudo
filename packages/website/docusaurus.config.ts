@@ -224,14 +224,28 @@ const config: Config = {
       "@docusaurus/plugin-pwa",
       {
         debug: false,
+        // 显式写出激活策略：默认还包含 standalone（安装后从桌面图标启动时
+        // 不触发 appinstalled 事件，需要它才能启用离线模式）。
+        offlineModeActivationStrategies: [
+          "appInstalled",
+          "queryString",
+          "standalone",
+        ],
         // 默认 2MB 上限会把 monaco / nudo-engine 大 chunk 踢出预缓存,
-        // 离线 Playground 随之失效。抬到 10MB(仅 installed/queryString
-        // 激活时才注册 SW,普通访客不付下载成本)。
+        // 离线 Playground 随之失效。抬到 10MB(仅命中激活策略时才注册 SW,
+        // 普通访客不付下载成本)。
+        // 排除项：搜索索引、已改为索引页的 releases-history、按需加载的 TS
+        // worker（6.6MB，只在打开 tsc 面板时下载，不应进预缓存）。
         // 插件内部补全 swSrc/swDest/globDirectory(标注不可覆盖),
         // 此处仅透传 workbox 选项,断言掉必填字段(类型经
         // plugin-pwa 间接引用 —— workbox-build 非本站直接依赖)。
         injectManifestConfig: {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          globIgnores: [
+            "**/search-index*.json",
+            "**/docs/releases-history/**",
+            "**/assets/js/1967.*.js",
+          ],
         } as import("@docusaurus/plugin-pwa").PluginOptions["injectManifestConfig"],
         // plugin-pwa 按 `{ tagName, ...attributes }` 解构:
         // 属性必须平铺,嵌套 `attributes` 会渲染成
@@ -264,14 +278,16 @@ const config: Config = {
         indexBlog: true,
         language: ["en", "zh"],
         docsRouteBasePath: "/docs",
-        // 索引排除：搜索页 / playground 自身会稀释命中质量
+        // 索引排除：搜索页 / playground 自身会稀释命中质量。
+        // ⚠ 插件传给 ignoreFiles 的是去掉 baseUrl 后的 route（无前导 `/`，
+        // docs 页带 `docs/` 前缀，如 `docs/releases-history`），必须按这个形态匹配。
         ignoreFiles: [
-          /^\/search$/,
-          /^\/playground$/,
-          /^\/zh-Hans\/search$/,
-          /^\/zh-Hans\/playground$/,
-          /^\/releases-history$/,
-          /^\/zh-Hans\/releases-history$/,
+          /^search$/,
+          /^playground$/,
+          /^zh-Hans\/search$/,
+          /^zh-Hans\/playground$/,
+          /^docs\/releases-history$/,
+          /^zh-Hans\/docs\/releases-history$/,
         ],
         // 长页面噪声：页眉页脚 / 侧栏 / TOC / 公告条不进入索引
         ignoreCssSelectors: [
@@ -285,8 +301,11 @@ const config: Config = {
           ".pagination-nav",
         ],
         searchResultLimits: 8,
-        // 文档优先：docs 路径独立索引，搜索默认落在 docs 上下文
+        // 文档优先：docs 路径独立索引，搜索默认落在 docs 上下文。
+        // 未设 useAllContextsWithNoSearchContext 时根索引会把 docs 排除掉
+        // （首页 / blog 搜索只能命中 blog）；开 true 让非 docs 页搜索全站。
         searchContextByPaths: ["docs"],
+        useAllContextsWithNoSearchContext: true,
       },
     ],
     function nodeBuiltinsStub(): Plugin {
@@ -343,9 +362,14 @@ const config: Config = {
               // 浏览器里不可达的 Node 内建（env-loader / fs 等只在 Node CLI 用）
               fallback: {
                 fs: false,
-                crypto: false,
+                // service graph imports createHash/randomBytes from node:crypto
+                // (write-atomic calls randomBytes at module scope) — keep a
+                // browser-safe subset instead of an empty module.
+                crypto: resolve(websiteRoot, "src/polyfills/crypto.ts"),
                 os: false,
-                module: false,
+                // 能力清单 / check-messages 在模块加载期读 builtinModules /
+                // isBuiltin；Node-only 模块 import createRequire（仅调用时才用）。
+                module: resolve(websiteRoot, "src/polyfills/module.ts"),
                 url: false,
                 worker_threads: false,
                 child_process: false,
@@ -417,6 +441,30 @@ const config: Config = {
               new NormalModuleReplacementPlugin(/^node:(.+)$/, (resource) => {
                 resource.request = resource.request.replace(/^node:/, "");
               }),
+              // Monaco 的 CSS 被 Docusaurus 的单一 styles chunk 收编后，每个
+              // 文档/首页都会白下 ~174KB。这里把 monaco 的 CSS import 置空，
+              // 改由 /playground 路由按需挂 static/monaco/editor.css
+              // （scripts/gen-monaco-assets.mjs 生成）。
+              new NormalModuleReplacementPlugin(/\.css$/i, (resource) => {
+                if (!resource.context.includes("monaco-editor")) return;
+                resource.request = resolve(websiteRoot, "src/polyfills/empty.css");
+              }),
+              // 只保留 JS/TS 语言定义与 TS 语言服务（tsc 对照面板 + JS monarch），
+              // 其余 ~80 套 Monaco 语言/feature 在模块解析期置空。
+              new NormalModuleReplacementPlugin(
+                /languages[\\/](?:definitions|features)[\\/].+[\\/]register\.js$/i,
+                (resource) => {
+                  if (!resource.context.includes("monaco-editor")) return;
+                  if (
+                    /languages[\\/](?:definitions[\\/]javascript|features[\\/]typescript)[\\/]/.test(
+                      resource.request,
+                    )
+                  ) {
+                    return;
+                  }
+                  resource.request = resolve(websiteRoot, "src/polyfills/empty.ts");
+                },
+              ),
             ],
           };
         },

@@ -59,22 +59,28 @@ function splitVersions(cl) {
   );
 }
 
+const CHANGELOG_BASE = "https://github.com/nudojs/nudo/blob/main/packages";
+const changelogUrl = (dir) => `${CHANGELOG_BASE}/${dir}/CHANGELOG.md`;
+
 function buildReleases(lang, mode /* "current" | "history" */) {
   const notice = lang === "zh" ? GEN_NOTICE_ZH : GEN_NOTICE_EN;
   const heading = mode === "history"
     ? (lang === "zh" ? "完整发布历史" : "Full release history")
     : (lang === "zh" ? "发布记录" : "Releases");
-  const pkgTable = lang === "zh"
-    ? ["| 包 | 当前版本 |", "|----|----------|"]
-    : ["| Package | Current version |", "|----------|-----------------|"];
-  const historyLabel = lang === "zh" ? "历史版本" : "Version history";
+  const pkgTable = mode === "history"
+    ? (lang === "zh"
+        ? ["| 包 | 当前版本 | 完整历史 |", "|----|----------|----------|"]
+        : ["| Package | Current version | Full history |", "|----------|-----------------|--------------|"])
+    : (lang === "zh"
+        ? ["| 包 | 当前版本 |", "|----|----------|"]
+        : ["| Package | Current version |", "|----------|-----------------|"]);
   const jumpLabel = lang === "zh" ? "按包跳转" : "Jump to package";
   const currentOnlyLabel = lang === "zh"
     ? "本页只保留各包**当前版本**说明。完整历史见 [完整发布历史](./releases-history.md)。"
     : "This page keeps each package’s **current** notes only. Full history: [Full release history](./releases-history.md).";
   const historyTopLabel = lang === "zh"
-    ? "完整历史（含已折叠的旧版本）。当前版本速览见 [发布记录](./releases.md)。"
-    : "Full history (including archived older versions). Current snapshot: [Releases](./releases.md).";
+    ? "本页是各包发布历史的**索引**：完整历史正文直接链接到仓库内各包 `CHANGELOG.md`（不在文档站重复 2MB 生成物，也不进搜索索引）。当前版本速览见 [发布记录](./releases.md)。"
+    : "This page is an **index** of per-package release history: full notes live in each package’s `CHANGELOG.md` on GitHub (keeps the 2MB generated body out of the docs site and search index). Current snapshot: [Releases](./releases.md).";
   // Explicit anchors — heading slugs differ across GH/Docusaurus and `@scope/pkg` is messy.
   const anchorOf = (dir) => `pkg-${dir}`;
   const parts = [
@@ -82,8 +88,8 @@ function buildReleases(lang, mode /* "current" | "history" */) {
     `description: ${
       mode === "history"
         ? (lang === "zh"
-            ? "各包完整发布历史 —— 由 changesets CHANGELOG 自动生成；体量大，不进搜索索引。"
-            : "Full per-package release history — generated from changesets CHANGELOGs; large page, excluded from search.")
+            ? "各包发布历史索引 —— 当前版本与仓库内 CHANGELOG.md 链接。"
+            : "Per-package release history index — current versions and links to each package’s CHANGELOG.md on GitHub.")
         : (lang === "zh"
             ? "各包当前版本发布说明 —— 由 changesets CHANGELOG 自动生成；破坏性变更含迁移说明。"
             : "Current per-package release notes — generated from changesets CHANGELOGs; breaking changes carry migration notes.")
@@ -98,12 +104,28 @@ function buildReleases(lang, mode /* "current" | "history" */) {
     mode === "current" ? currentOnlyLabel : historyTopLabel,
     "",
     ...pkgTable,
-    ...PKGS.map((p) => `| \`${p.name}\` | ${versionOf(p.dir)} |`),
+    ...PKGS.map((p) =>
+      mode === "history"
+        ? `| \`${p.name}\` | ${versionOf(p.dir)} | [CHANGELOG.md](${changelogUrl(p.dir)}) |`
+        : `| \`${p.name}\` | ${versionOf(p.dir)} |`,
+    ),
     "",
     `**${jumpLabel}:** ${PKGS.map((p) => `[\`${p.name}\`](#${anchorOf(p.dir)})`).join(" · ")}`,
     "",
   ];
   for (const p of PKGS) {
+    if (mode === "history") {
+      // Index only: no changelog body (Docusaurus compiles MDX into the route
+      // HTML + JS chunk; a 2MB body would ship ~3.2MB HTML + ~4.5MB JS).
+      parts.push(`## ${p.name} ${versionOf(p.dir)} {#${anchorOf(p.dir)}}`, "");
+      parts.push(
+        lang === "zh"
+          ? `完整发布历史（CHANGELOG）：[packages/${p.dir}/CHANGELOG.md](${changelogUrl(p.dir)})`
+          : `Full release history (CHANGELOG): [packages/${p.dir}/CHANGELOG.md](${changelogUrl(p.dir)})`,
+        "",
+      );
+      continue;
+    }
     const cl = changelogOf(p.dir);
     const blocks = cl ? splitVersions(cl) : [];
     // Heading version follows the section body: release-CI auto-bumps (vscode) push
@@ -116,32 +138,15 @@ function buildReleases(lang, mode /* "current" | "history" */) {
     // Heading custom id — Docusaurus onBrokenAnchors tracks heading ids, not raw HTML <a id>.
     parts.push(`## ${p.name} ${headingVersion} {#${anchorOf(p.dir)}}`, "");
     if (cl) {
-      if (mode === "current") {
-        // Latest only — history lives on releases-history.md so search/docs stay light.
-        parts.push(blocks[0].body, "");
-        if (blocks.length > 1) {
-          parts.push(
-            lang === "zh"
-              ? `更早版本（${blocks.length - 1}）→ [完整发布历史](./releases-history.md#${anchorOf(p.dir)})`
-              : `Older versions (${blocks.length - 1}) → [Full release history](./releases-history.md#${anchorOf(p.dir)})`,
-            "",
-          );
-        }
-      } else {
-        // History page: keep latest + collapse the rest (scannable, not search-indexed).
-        const [latest, ...older] = blocks;
-        parts.push(latest.body, "");
-        if (older.length > 0) {
-          parts.push(
-            `<details>`,
-            `<summary>${historyLabel} (${older.length})</summary>`,
-            "",
-            older.map((b) => b.body).join("\n\n"),
-            "",
-            `</details>`,
-            "",
-          );
-        }
+      // Latest only — history lives in GitHub CHANGELOG.md (indexed on releases-history.md).
+      parts.push(blocks[0].body, "");
+      if (blocks.length > 1) {
+        parts.push(
+          lang === "zh"
+            ? `更早版本（${blocks.length - 1}）→ [完整发布历史](./releases-history.md#${anchorOf(p.dir)})`
+            : `Older versions (${blocks.length - 1}) → [Full release history](./releases-history.md#${anchorOf(p.dir)})`,
+          "",
+        );
       }
     } else {
       parts.push(
@@ -151,28 +156,6 @@ function buildReleases(lang, mode /* "current" | "history" */) {
         "",
       );
     }
-  }
-  return parts.join("\n");
-}
-
-function buildZhHistoryStub() {
-  const heading = "完整发布历史";
-  const parts = [
-    "---",
-    "description: 各包完整发布历史 —— 完整正文见英文页与各包 CHANGELOG；本页保留包锚点供发布记录页跳转。",
-    "slug: /releases-history",
-    "---",
-    "",
-    `# ${heading}`,
-    "",
-    GEN_NOTICE_ZH,
-    "",
-    "完整历史正文只生成一份（避免 en/zh 双份 2MB 生成物）：[Full release history](https://nudojs.github.io/nudo/docs/releases-history)。",
-    "当前版本发布说明见 [发布记录](./releases.md)；每个包的完整历史见仓库内 `packages/<pkg>/CHANGELOG.md`。",
-    "",
-  ];
-  for (const p of PKGS) {
-    parts.push(`## ${p.name} ${versionOf(p.dir)} {#pkg-${p.dir}}`, "");
   }
   return parts.join("\n");
 }
@@ -192,7 +175,7 @@ function writeReleases() {
   );
   writeFileSync(
     join(root, "packages/website/i18n/zh-Hans/docusaurus-plugin-content-docs/current/releases-history.md"),
-    buildZhHistoryStub(),
+    buildReleases("zh", "history"),
   );
 }
 

@@ -1,19 +1,15 @@
-import React, { lazy, useRef, useState, useEffect, Suspense } from 'react';
+import React, { lazy, useCallback, useRef, useState, useEffect, Suspense } from 'react';
 import Translate from '@docusaurus/Translate';
-import { parse, extractDirectives } from '@nudojs/parser';
-import {
-  formatShape,
-  formatAbs,
-  type Abs,
-  type CheckIssue,
-  type CheckReport,
+import type {
+  Abs,
+  CheckIssue,
+  CheckReport,
 } from '@nudojs/core';
-import { analyzeFile } from '@nudojs/service';
-import { getHoverAtPosition } from '@nudojs/lsp';
 import type {
   CallsitePreset,
   DiscoveredCall,
   CallsiteResult,
+  CaseInfo,
 } from './types';
 import {
   presets,
@@ -23,7 +19,6 @@ import {
   GROUP_SEMANTICS,
 } from './presets';
 import { tGroup, tPresetName } from './preset-labels';
-import { discoverCallsites } from './callsites';
 import {
   buildShareLink,
   parseShareParams,
@@ -33,23 +28,24 @@ import {
   PLAYGROUND_FILE,
   playgroundLoadModule,
   PLAYGROUND_LOAD_OPTS,
-  extractCases,
   isPrecise,
-  contractMarkdownForWord,
   maybeViolationNote,
-  buildActiveCases,
   hoverToMarkdown,
-  collectLspInlays,
-  runPlaygroundCheck,
   setPlaygroundSidecar,
-} from './engine';
+} from './engine-lite';
 import { registerNudoJsLanguage } from './monaco-lang';
-// 自托管 monaco（jsdelivr CDN → 本地 chunk）；必须先于首个 <Editor> 挂载。
-// 本文件本身只在 /playground 路由 chunk 内被加载。
-import './monaco-local';
-import { monaco } from './monaco-local';
 
-const MonacoEditor = lazy(() => import('@monaco-editor/react'));
+type EngineRuntime = typeof import('./engine-runtime.ts');
+
+/**
+ * 自托管 monaco（jsdelivr CDN → 本地 chunk）；必须先于首个 <Editor> 挂载。
+ * monaco 自身也走二次懒加载：/playground 首屏先渲染页面壳与工具栏，编辑器
+ * 与引擎（parser/core/service/lsp + Babel）都不再阻塞 PlaygroundApp 执行。
+ */
+const MonacoEditor = lazy(async () => {
+  await import('./monaco-local');
+  return import('@monaco-editor/react');
+});
 
 // 分享链接从 location.hash 读取（#code=&sidecar=&preset=）；已发布站点的旧
 // ?code= 链接仍可打开：hash 命中优先，search 只做外链兜底（读取后防抖同步
@@ -92,6 +88,22 @@ export default function PlaygroundApp() {
   const [activeCaseIndex, setActiveCaseIndex] = useState(0);
   const activeCaseIndexRef = useRef(activeCaseIndex);
   const [copied, setCopied] = useState(false);
+  const [cases, setCases] = useState<CaseInfo[]>([]);
+  const [engineReady, setEngineReady] = useState(false);
+  const runtimeRef = useRef<EngineRuntime | null>(null);
+  const runtimePromiseRef = useRef<Promise<EngineRuntime> | null>(null);
+  const ensureRuntime = useCallback((): Promise<EngineRuntime> => {
+    if (!runtimePromiseRef.current) {
+      runtimePromiseRef.current = import('./engine-runtime.ts').then((rt) => {
+        runtimeRef.current = rt;
+        setEngineReady(true);
+        return rt;
+      });
+    }
+    return runtimePromiseRef.current;
+  }, []);
+  const fmtShape = (abs: Abs): string =>
+    runtimeRef.current ? runtimeRef.current.core.formatShape(abs) : '…';
   const [singleResults, setSingleResults] = useState<
     { name: string; fnName: string; args: Abs[]; result: Abs; throws: Abs }[] | null
   >(null);
@@ -141,7 +153,7 @@ export default function PlaygroundApp() {
         setPlaygroundSidecar(null, '');
         const test = shared.code ?? linked.testCode;
         setTestCode(test);
-        runCallsiteDiscovery(test, linked);
+        void runCallsiteDiscovery(test, linked);
       } else if (linked.mode === 'sidecar') {
         setCode(shared.code ?? linked.mainCode);
         setSidecarCode(linked.sidecarCode);
@@ -167,18 +179,56 @@ export default function PlaygroundApp() {
     testCodeRef.current = testCode;
   }, [testCode]);
 
-  const cases = preset.mode === 'single' ? extractCases(code) : [];
+  useEffect(() => {
+    if (preset.mode !== 'single') {
+      setCases([]);
+      return;
+    }
+    if (!engineReady || !runtimeRef.current) return;
+    setCases(runtimeRef.current.engine.extractCases(code));
+  }, [code, preset.mode, engineReady]);
 
-  const runCallsiteDiscovery = (testSource: string, p: CallsitePreset): CallsiteResult => {
-    const res = discoverCallsites(p.libCode, testSource, p.exportName, p.paramCount);
-    usageRecordsRef.current = res.records.filter((r) => !r.internal);
-    setCallsiteResult(res);
-    return res;
+  const runCallsiteDiscovery = async (
+    testSource: string,
+    p: CallsitePreset,
+  ): Promise<CallsiteResult | null> => {
+    const fail = (error: unknown): null => {
+      setCallsiteResult({
+        records: [],
+        beforeArgs: [],
+        before: null,
+        afterArgs: null,
+        after: null,
+        afterSource: '',
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    };
+    let rt: EngineRuntime;
+    try {
+      rt = await ensureRuntime();
+    } catch (error) {
+      return fail(error);
+    }
+    try {
+      const res = rt.callsites.discoverCallsites(p.libCode, testSource, p.exportName, p.paramCount);
+      usageRecordsRef.current = res.records.filter((r) => !r.internal);
+      setCallsiteResult(res);
+      return res;
+    } catch (error) {
+      return fail(error);
+    }
   };
 
-  const runSingle = () => {
+  const runSingle = async (rt: EngineRuntime) => {
     try {
-      const analysis = analyzeFile(PLAYGROUND_FILE, code, undefined, undefined, playgroundLoadModule);
+      const analysis = rt.service.analyzeFile(
+        PLAYGROUND_FILE,
+        code,
+        undefined,
+        undefined,
+        playgroundLoadModule,
+      );
       const results: { name: string; fnName: string; args: Abs[]; result: Abs; throws: Abs }[] = [];
       for (const fn of analysis.functions) {
         for (const c of fn.cases) {
@@ -201,9 +251,9 @@ export default function PlaygroundApp() {
 
   // Sidecar 模式：checkSource 经注册进虚拟模块表的侧车内容执法（ambient
   // 同名绑定），报告 = 签名表 + actual ⊭ expected 契约违规
-  const runSidecarCheck = () => {
+  const runSidecarCheck = (rt: EngineRuntime) => {
     try {
-      setCheckResult(runPlaygroundCheck(code));
+      setCheckResult(rt.engine.runPlaygroundCheck(code));
       setCheckError(null);
     } catch (error) {
       setCheckError(error instanceof Error ? error.message : String(error));
@@ -233,23 +283,45 @@ export default function PlaygroundApp() {
       setPlaygroundSidecar(null, '');
       setCode('');
       setTestCode(next.testCode);
-      runCallsiteDiscovery(next.testCode, next);
+      void runCallsiteDiscovery(next.testCode, next);
     }
   };
 
   const runObserve = () => {
     setIsRunning(true);
-    try {
-      if (preset.mode === 'callsite') {
-        runCallsiteDiscovery(testCode, preset);
-      } else if (preset.mode === 'sidecar') {
-        runSidecarCheck();
-      } else {
-        runSingle();
+    void (async () => {
+      try {
+        const rt = await ensureRuntime();
+        if (preset.mode === 'callsite') {
+          await runCallsiteDiscovery(testCode, preset);
+        } else if (preset.mode === 'sidecar') {
+          runSidecarCheck(rt);
+        } else {
+          await runSingle(rt);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (preset.mode === 'sidecar') {
+          setCheckError(message);
+          setCheckResult(null);
+        } else if (preset.mode === 'callsite') {
+          setCallsiteResult({
+            records: [],
+            beforeArgs: [],
+            before: null,
+            afterArgs: null,
+            after: null,
+            afterSource: '',
+            error: message,
+          });
+        } else {
+          setSingleError(message);
+          setSingleResults(null);
+        }
+      } finally {
+        setIsRunning(false);
       }
-    } finally {
-      setIsRunning(false);
-    }
+    })();
   };
 
   // 分享链接：源码 + 预设 id 编码进 location.hash。超长按预算截断（share.ts），
@@ -317,58 +389,74 @@ export default function PlaygroundApp() {
       return;
     }
     tscActiveRef.current = true;
-    // monaco 0.57 布局：TS defaults 在顶层 monaco.typescript 命名空间
-    // （languages.typescript 已随 ESM 重构移除）；旧布局路径留兜底
-    const ts = (monaco as any).typescript ?? (monaco.languages as any).typescript;
-    if (!ts?.javascriptDefaults) {
-      setTscStatus('unavailable');
-      return;
-    }
-    setTscStatus('loading');
-    ts.javascriptDefaults.setEagerModelSync?.(true);
-    ts.javascriptDefaults.setDiagnosticsOptions({
-      noSemanticValidation: false,
-      noSyntaxValidation: false,
-      noSuggestionDiagnostics: false,
-    });
-    ts.javascriptDefaults.setCompilerOptions({
-      allowJs: true,
-      checkJs: true,
-      noEmit: true,
-      strict: true,
-      target: ts.ScriptTarget.ESNext,
-    });
-    const model = monaco.editor.createModel(
-      tscSourceRef.current,
-      'javascript',
-      monaco.Uri.parse('file:///playground-tsc.js'),
-    );
-    tscModelRef.current = model;
-    const sub = monaco.editor.onDidChangeMarkers(() => {
-      const markers = monaco.editor.getModelMarkers({ resource: model.uri });
-      setTscStatus('ready');
-      setTscDiags(
-        markers.map((mk: any): TscDiag => ({
-          line: mk.startLineNumber,
-          col: mk.startColumn,
-          severity:
-            mk.severity === monaco.MarkerSeverity.Error
-              ? 'error'
-              : mk.severity === monaco.MarkerSeverity.Warning
-                ? 'warning'
-                : 'info',
-          message: mk.message,
-        })),
+    let cancelled = false;
+    let sub: { dispose(): void } | undefined;
+    let model: any = null;
+    let jsDefaults: any = null;
+    (async () => {
+      const { monaco } = await import('./monaco-local');
+      if (cancelled) return;
+      // monaco 0.57 布局：TS defaults 在顶层 monaco.typescript 命名空间
+      // （languages.typescript 已随 ESM 重构移除）；旧布局路径留兜底
+      const ts = (monaco as any).typescript ?? (monaco.languages as any).typescript;
+      if (!ts?.javascriptDefaults) {
+        setTscStatus('unavailable');
+        tscActiveRef.current = false;
+        return;
+      }
+      jsDefaults = ts.javascriptDefaults;
+      setTscStatus('loading');
+      jsDefaults.setEagerModelSync?.(true);
+      jsDefaults.setDiagnosticsOptions({
+        noSemanticValidation: false,
+        noSyntaxValidation: false,
+        noSuggestionDiagnostics: false,
+      });
+      jsDefaults.setCompilerOptions({
+        allowJs: true,
+        checkJs: true,
+        noEmit: true,
+        strict: true,
+        target: ts.ScriptTarget.ESNext,
+      });
+      model = monaco.editor.createModel(
+        tscSourceRef.current,
+        'javascript',
+        monaco.Uri.parse('file:///playground-tsc.js'),
       );
+      tscModelRef.current = model;
+      sub = monaco.editor.onDidChangeMarkers(() => {
+        if (cancelled || !model) return;
+        const markers = monaco.editor.getModelMarkers({ resource: model.uri });
+        setTscStatus('ready');
+        setTscDiags(
+          markers.map((mk: any): TscDiag => ({
+            line: mk.startLineNumber,
+            col: mk.startColumn,
+            severity:
+              mk.severity === monaco.MarkerSeverity.Error
+                ? 'error'
+                : mk.severity === monaco.MarkerSeverity.Warning
+                  ? 'warning'
+                  : 'info',
+            message: mk.message,
+          })),
+        );
+      });
+    })().catch((error) => {
+      if (cancelled) return;
+      console.error('Failed to initialize tsc panel', error);
+      setTscStatus('unavailable');
     });
     return () => {
-      sub.dispose();
-      model.dispose();
+      cancelled = true;
+      sub?.dispose();
+      model?.dispose();
       tscModelRef.current = null;
       tscActiveRef.current = false;
       try {
-        ts.javascriptDefaults.setEagerModelSync?.(false);
-        ts.javascriptDefaults.setDiagnosticsOptions({
+        jsDefaults?.setEagerModelSync?.(false);
+        jsDefaults?.setDiagnosticsOptions({
           noSemanticValidation: true,
           noSyntaxValidation: true,
           noSuggestionDiagnostics: true,
@@ -430,19 +518,27 @@ export default function PlaygroundApp() {
         });
       } catch { /* ignore */ }
 
-      const provideHover = (model: any, position: any) => {
+      const provideHover = async (model: any, position: any) => {
         const source = model.getValue();
         const word = model.getWordAtPosition(position);
         const currentCaseIndex = activeCaseIndexRef.current;
-        const contractLines = word?.word ? contractMarkdownForWord(source, word.word) : [];
+        let rt: EngineRuntime;
+        try {
+          rt = await ensureRuntime();
+        } catch {
+          return null;
+        }
+        const contractLines = word?.word
+          ? rt.engine.contractMarkdownForWord(source, word.word)
+          : [];
 
         try {
-          const hover = getHoverAtPosition(
+          const hover = rt.lsp.getHoverAtPosition(
             PLAYGROUND_FILE,
             source,
             position.lineNumber,
             Math.max(0, position.column - 1),
-            buildActiveCases(source, currentCaseIndex),
+            rt.engine.buildActiveCases(source, currentCaseIndex),
             PLAYGROUND_LOAD_OPTS,
           );
           if (hover) {
@@ -462,11 +558,11 @@ export default function PlaygroundApp() {
           }
         } catch { /* fallback */ }
 
-        const currentCases = extractCases(source);
+        const currentCases = rt.engine.extractCases(source);
         const activeCase = currentCases[currentCaseIndex];
         if (!activeCase || !word) return null;
         try {
-          const functions = extractDirectives(parse(source));
+          const functions = rt.parser.extractDirectives(rt.parser.parse(source));
           for (const fn of functions) {
             const node = fn.node as any;
             if (
@@ -485,7 +581,7 @@ export default function PlaygroundApp() {
                         value: [
                           `**${word.word}** — active case \`${activeCase.name}\``,
                           '```nudo',
-                          formatAbs(arg),
+                          rt.core.formatAbs(arg),
                           '```',
                         ].join('\n'),
                       },
@@ -502,27 +598,33 @@ export default function PlaygroundApp() {
         return null;
       };
 
-      const provideInlayHints = (model: any) => {
+      const provideInlayHints = async (model: any) => {
         const hints: any[] = [];
         const source = model.getValue();
+        let rt: EngineRuntime;
+        try {
+          rt = await ensureRuntime();
+        } catch {
+          return { hints, dispose() {} };
+        }
         try {
           if (modeRef.current && source === testCodeRef.current) {
-            hints.push(...collectLspInlays(source, monaco));
+            hints.push(...rt.engine.collectLspInlays(source, monaco));
             for (const record of usageRecordsRef.current) {
               if (record.line === undefined) continue;
               const lineLength = model.getLineLength(record.line);
               hints.push({
                 kind: monaco.languages.InlayHintKind.Type,
                 position: { lineNumber: record.line, column: lineLength + 1 },
-                label: `=> ${formatAbs(record.result)}`,
+                label: `=> ${rt.core.formatAbs(record.result)}`,
                 paddingLeft: true,
               });
             }
             return { hints, dispose() {} };
           }
-          hints.push(...collectLspInlays(source, monaco));
-          const ast = parse(source);
-          const functions = extractDirectives(ast);
+          hints.push(...rt.engine.collectLspInlays(source, monaco));
+          const ast = rt.parser.parse(source);
+          const functions = rt.parser.extractDirectives(ast);
           const caseLines = new Map<string, number>();
           for (const fn of functions) {
             for (const d of fn.directives) {
@@ -531,7 +633,13 @@ export default function PlaygroundApp() {
               }
             }
           }
-          const analysis = analyzeFile(PLAYGROUND_FILE, source, undefined, undefined, playgroundLoadModule);
+          const analysis = rt.service.analyzeFile(
+            PLAYGROUND_FILE,
+            source,
+            undefined,
+            undefined,
+            playgroundLoadModule,
+          );
           for (const fn of analysis.functions) {
             for (const c of fn.cases) {
               if (!c.name) continue;
@@ -542,7 +650,7 @@ export default function PlaygroundApp() {
               hints.push({
                 kind: monaco.languages.InlayHintKind.Type,
                 position: { lineNumber: line, column: lineLength + 1 },
-                label: `=> ${formatAbs(c.abs)}`,
+                label: `=> ${rt.core.formatAbs(c.abs)}`,
                 paddingLeft: true,
               });
             }
@@ -558,6 +666,10 @@ export default function PlaygroundApp() {
         monaco.languages.registerHoverProvider(lang, { provideHover });
         monaco.languages.registerInlayHintsProvider(lang, { provideInlayHints });
       }
+      // 编辑器挂载后再异步拉引擎（不再阻塞 PlaygroundApp / 编辑器首帧）。
+      void ensureRuntime().catch((error) => {
+        console.error('Failed to load playground engine', error);
+      });
     } catch (error) {
       console.error('Failed to register providers:', error);
     }
@@ -694,7 +806,7 @@ export default function PlaygroundApp() {
                 <option key={i} value={i}>
                   <Translate
                     id="playground.caseLabel"
-                    values={{ index: i + 1, name: c.name, args: c.args.map(a => formatShape(a)).join(', ') }}
+                    values={{ index: i + 1, name: c.name, args: c.args.map(a => fmtShape(a)).join(', ') }}
                   >
                     {`Case {index}: "{name}" ({args})`}
                   </Translate>
@@ -786,7 +898,7 @@ export default function PlaygroundApp() {
                     onChange={(value) => {
                       const next = value || '';
                       setTestCode(next);
-                      runCallsiteDiscovery(next, preset);
+                      void runCallsiteDiscovery(next, preset);
                     }}
                     onMount={handleEditorDidMount}
                     theme="vs-light"
@@ -812,9 +924,9 @@ export default function PlaygroundApp() {
                       r.internal
                         ? `internal · util.js:${r.line ?? '?'}`
                         : `call@test.js:${r.line ?? '?'}`,
-                      r.args.map(a => formatShape(a)).join(', '),
-                      formatShape(r.result),
-                      isPrecise(formatShape(r.result)),
+                      r.args.map(a => fmtShape(a)).join(', '),
+                      fmtShape(r.result),
+                      isPrecise(fmtShape(r.result)),
                       false,
                     ),
                   )}
@@ -830,9 +942,9 @@ export default function PlaygroundApp() {
                       {renderCaseCard(
                         'before',
                         preset.exportName,
-                        callsiteResult.beforeArgs.map(a => formatShape(a)).join(', '),
-                        formatShape(callsiteResult.before),
-                        isPrecise(formatShape(callsiteResult.before)),
+                        callsiteResult.beforeArgs.map(a => fmtShape(a)).join(', '),
+                        fmtShape(callsiteResult.before),
+                        isPrecise(fmtShape(callsiteResult.before)),
                         false,
                       )}
                     </div>
@@ -850,9 +962,9 @@ export default function PlaygroundApp() {
                         ? renderCaseCard(
                             'after',
                             preset.exportName,
-                            (callsiteResult.afterArgs ?? []).map(a => formatShape(a)).join(', '),
-                            formatShape(callsiteResult.after),
-                            isPrecise(formatShape(callsiteResult.after)),
+                            (callsiteResult.afterArgs ?? []).map(a => fmtShape(a)).join(', '),
+                            fmtShape(callsiteResult.after),
+                            isPrecise(fmtShape(callsiteResult.after)),
                             false,
                           )
                         : <div className="cs-type-unknown"><Translate id="playground.results.afterMissing">no usage-site call found</Translate></div>}
@@ -1042,9 +1154,9 @@ export default function PlaygroundApp() {
                         renderCaseCard(
                           `case-${i}`,
                           `case "${r.name}" — ${r.fnName}`,
-                          r.args.map(a => formatShape(a)).join(', '),
-                          formatShape(r.result),
-                          isPrecise(formatShape(r.result)),
+                          r.args.map(a => fmtShape(a)).join(', '),
+                          fmtShape(r.result),
+                          isPrecise(fmtShape(r.result)),
                           i === activeCaseIndex,
                         ),
                       )}
