@@ -48,6 +48,7 @@ import { NudoThrow, isNudoThrow } from "../../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { litTruth } from "../../state/runtime-state.ts";
 import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { noteHeapBytes } from "../../state/heap-birth.ts";
 import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
 import { registerGenElements, registerGenDrain, matchIterElements, genDrainViewOf } from "../../state/match-iter.ts";
@@ -624,6 +625,9 @@ function makeLazyIterator(
   setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
   const helpers = iteratorHelperSlots(iter);
   for (const [k, v] of Object.entries(helpers)) setSlot(slots, k, v);
+  if (activeEvalRuntimeBudgetCount !== 0) {
+    noteHeapBytes(Object.keys(helpers).length * 48);
+  }
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   for (const k of Object.keys(helpers)) setPropFlags(iter, k, { enumerable: false });
@@ -1440,6 +1444,9 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
   setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
   const helperSlots = iteratorHelperSlots(iter);
   for (const [k, v] of Object.entries(helperSlots)) setSlot(slots, k, v);
+  if (activeEvalRuntimeBudgetCount !== 0) {
+    noteHeapBytes(Object.keys(helperSlots).length * 48);
+  }
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   // Bug 198 根治点：live 迭代器**不登记静态侧表**（见上注释）——元素面

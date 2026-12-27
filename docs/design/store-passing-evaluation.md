@@ -1098,13 +1098,18 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 
 - 新增 `maxHeapBytes`（`EvalRuntimeBudget` / `RunTranspiledOptions.runtimeBudget` /
   `NUDO_EVAL_MAX_HEAP_BYTES`），统计字段 `EvalRuntimeBudgetStats.heapBytes`，
-  超限 `tripped: "heap"`；在 Abs 分配（`noteHeapBorn`）和容器/集合扩展边界按估算字节
-  累计，默认无 budget 时保持零开销快路径。
+  超限 `tripped: "heap"`；在 Abs 分配（`noteHeapBorn`）、容器/集合扩展/复制边界按估算字节
+  累计，默认无 budget 时保持零开销快路径。复制路径计费覆盖 `$copy`/`copyAbsGraphTracked`
+  出生后的 obj 槽表、tuple/sum 元素表与 index 域填充（不重复计已由 `noteHeapBorn` 计过的
+  Abs 与已填 shape）；post-birth 增长覆盖 obj/brand/fn 槽新增、array-like 索引/length、
+  `Object.assign`/`defineProperty` 目标、tuple 下标/length 扩展；Map/Set 新条目与 fork
+  overlay 表克隆按条目估算；cell 经 `$cellNew` 的 `abs` 出生计费；快照
+  restore/merge 的 `cloneImmediateShape` 物化与合并 shape 计入。
 - 协作 tick 扩展到 `$new`/`$super`/super method/computed invoke、数组 HOF/`Array.from`
   回调、iterator helper 终止循环及容器扩展循环；保留 per-scope 配置继承/收紧、latched
   abort、cancel 与 `nudo:eval-aborted`（2026-12-27 §10.3 补跨 scope 传播/诊断字段与 tick）。
-  **诚实边界**：`maxHeapBytes` 是累计估算，不是 live RSS；部分 post-birth 填充和 `$copy`
-  内联填充可能少计；host/native 内建内部不可抢占。
+  **诚实边界**：`maxHeapBytes` 是确定性累计估算，不是 live RSS，也不读 GC/宿主内存探针或计
+  宿主内建内部/旁表元数据对象的精确字节；host/native 内建内部不可抢占；常量估算不逐分配器精确。
 
 ### 9.4 生成器 catch replay 与 delegate `.throw`
 

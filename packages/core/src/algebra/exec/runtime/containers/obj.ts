@@ -68,7 +68,12 @@ import { migrateAccessors, accessorTable } from "../../../accessors.ts";
 import { copyMatchIterTables } from "../../../state/match-iter.ts";
 import { slotKeyOfSymbolAbs } from "../symbol-key.ts";
 import { setAbsCopyRuntime } from "./copy-hook.ts";
-import { noteHeapBorn } from "../../../state/heap-birth.ts";
+import {
+  noteHeapBorn,
+  noteHeapBytes,
+  noteHeapFilledSlots,
+} from "../../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
 
 /**
@@ -326,6 +331,9 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     memo.set(a, next);
     if (trackedCopies !== undefined) trackedCopies.push(next);
     for (const el of s.elements) elements.push(copyWithMemo(el, memo));
+    if (activeEvalRuntimeBudgetCount !== 0 && s.elements.length > 0) {
+      noteHeapBytes(s.elements.length * 16);
+    }
     // rest 槽必须随快照迁移（与 hof snapshotAbs 同口径），否则副本丢尾段
     if (s.rest) (next.shape as Extract<Shape, { k: "tuple" }>).rest = copyWithMemo(s.rest, memo);
     if (a.facets !== undefined) next.facets = a.facets;
@@ -403,12 +411,14 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
         slots[k] = slotCopy;
       }
     }
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapFilledSlots(slots);
     if (s.index) {
       (next.shape as Extract<Shape, { k: "obj" }>).index = {
         key: copyWithMemo(s.index.key, memo),
         value: copyWithMemo(s.index.value, memo),
         ...(s.index.fromWrite ? { fromWrite: true } : {}),
       };
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(32);
     }
     // term/pred 随快照迁移（与 tuple/arr/sum/eff 分支及 snapshotAbs 同口径；
     // objOf 不带项位——此前 obj 副本丢项，导出桥 $copy 实参后递归各层的
@@ -541,6 +551,9 @@ function copyWithMemo(a: Abs, memo: WeakMap<object, Abs>): Abs {
     memo.set(a, next);
     if (trackedCopies !== undefined) trackedCopies.push(next);
     (next.shape as Extract<Shape, { k: "sum" }>).members = s.members.map((m) => copyWithMemo(m, memo));
+    if (activeEvalRuntimeBudgetCount !== 0 && s.members.length > 0) {
+      noteHeapBytes(s.members.length * 16);
+    }
     if (a.facets !== undefined) next.facets = a.facets;
     // 所有可能挂 extState/propFlags 的形状都必须迁移不变性侧表（与
     // tuple/arr/obj/fn/brand 同口径）：入口声明域标记（objects.ts 的

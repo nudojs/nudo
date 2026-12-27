@@ -20,6 +20,7 @@ import {
   endHeapAllocationTracking,
   heapAllocationSeqOf,
   noteHeapBorn,
+  noteHeapShapeBytes,
   resetHeapBirthForTest,
 } from "../../state/heap-birth.ts";
 import {
@@ -1342,7 +1343,9 @@ function snapshotTarget(target: Abs): TargetSnapshot {
 }
 
 function assignRootFrom(target: Abs, snapView: Abs): void {
-  target.shape = cloneImmediateShape(snapView.shape);
+  const nextShape = cloneImmediateShape(snapView.shape);
+  target.shape = nextShape;
+  noteHeapShapeBytes(nextShape);
   target.term = snapView.term;
   target.pred = snapView.pred;
   target.conf = snapView.conf;
@@ -1569,6 +1572,7 @@ function mergeFnTargetViews(target: Abs, views: Abs[], fallback: Abs): Abs {
   };
   if (views[0]!.facets !== undefined) merged.facets = cloneAbsFacets(views[0]!.facets);
   if (views[0]!.pathNote !== undefined) merged.pathNote = views[0]!.pathNote;
+  noteHeapBorn(merged);
   return merged;
 }
 

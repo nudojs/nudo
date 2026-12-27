@@ -2286,6 +2286,12 @@ function hostFnPrototypeSet(hostFn: Function, value: Abs): Abs {
   const slots = facade.shape.k === "fn" ? facade.shape.slots : undefined;
   if (slots) {
     noteHeapWrite(facade);
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !Object.prototype.hasOwnProperty.call(slots, "prototype")
+    ) {
+      noteHeapBytes(48);
+    }
     setSlot(slots, "prototype", { value: asAbsVal(value) });
     facade.conf = confJoin(facade.conf, value.conf);
     clearStaleTermPred(facade);
@@ -3000,6 +3006,7 @@ function setNonObjMember({ o, key, value }: SetCtx): Abs {
       noteHeapWrite(o);
       setArrayExpando(o, key, asAbsVal(value));
       o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value, o.shape.rest, o.shape.readonly === true);
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
       o.conf = confJoin(o.conf, "path");
       clearStaleTermPred(o);
       return o;

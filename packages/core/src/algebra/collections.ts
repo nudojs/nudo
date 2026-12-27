@@ -21,6 +21,10 @@ type LitKey = string | number | boolean | null | undefined;
 const NO_LIT_KEY: unique symbol = Symbol("nudo:no-lit-key");
 type LitKeyResult = LitKey | typeof NO_LIT_KEY;
 
+/** Estimated bytes added to collection tables by one new entry. */
+const MAP_ENTRY_BYTES = 64;
+const SET_ENTRY_BYTES = 48;
+
 /** BUG-260：Map 插入序条目——宿主 Map 按**写入序**迭代，字面量键与身份键
  *  混排，两张分通道的条目表拼不出真实顺序，必须另记。 */
 type MapOrderEntry = { kind: "lit"; key: LitKey } | { kind: "ident"; key: Abs };
@@ -253,6 +257,25 @@ function cloneSetTable(t: SetTable): SetTable {
     maybeAbsent:
       t.maybeAbsent instanceof Set ? new Set(t.maybeAbsent) : t.maybeAbsent,
   };
+}
+
+function estimateMapTableCloneBytes(t: MapTable): number {
+  return (
+    64 +
+    t.byLit.size * 48 +
+    t.identEntries.length * 48 +
+    t.order.length * 16 +
+    (t.shadowSeen ? t.shadowSeen.size * 16 : 0) +
+    (t.maybeAbsent ? t.maybeAbsent.size * 8 : 0)
+  );
+}
+
+function estimateSetTableCloneBytes(t: SetTable): number {
+  return (
+    48 +
+    t.elements.length * SET_ENTRY_BYTES +
+    (t.maybeAbsent instanceof Set ? t.maybeAbsent.size * 8 : 0)
+  );
 }
 
 /** 未知键写入：追加（折叠惰性，读到才算，结果与 joinAll 同序同值）。
@@ -1338,7 +1361,11 @@ function mapTableForWrite(a: Abs): MapTable {
     const top = topArmOverlay();
     let entry = top.get(a as object);
     if (!entry?.map) {
-      const cloned = cloneMapTable(base ?? emptyMapTable());
+      const baseTable = base ?? emptyMapTable();
+      const cloned = cloneMapTable(baseTable);
+      if (activeEvalRuntimeBudgetCount !== 0) {
+        noteHeapBytes(estimateMapTableCloneBytes(baseTable));
+      }
       entry = { ...(entry ?? {}), map: cloned };
       top.set(a as object, entry);
       return cloned;
@@ -1370,7 +1397,11 @@ function setTableForWrite(a: Abs): SetTable {
     const top = topArmOverlay();
     let entry = top.get(a as object);
     if (!entry?.set) {
-      const cloned = cloneSetTable(base ?? emptySetTable());
+      const baseTable = base ?? emptySetTable();
+      const cloned = cloneSetTable(baseTable);
+      if (activeEvalRuntimeBudgetCount !== 0) {
+        noteHeapBytes(estimateSetTableCloneBytes(baseTable));
+      }
       entry = { ...(entry ?? {}), set: cloned };
       top.set(a as object, entry);
       return cloned;
@@ -1399,9 +1430,11 @@ function setTableForRead(a: Abs): SetTable | undefined {
  * BUG-260：每次新键写入同时登记插入序（`order`）；重写既有键不动位置
  * （宿主 Map 语义：`m.set(k, v2)` 不改变 k 的迭代位置）。
  */
-function mapSetLitRaw(t: MapTable, lk: LitKey, value: Abs): void {
-  if (!t.byLit.has(lk)) t.order.push({ kind: "lit", key: lk });
+function mapSetLitRaw(t: MapTable, lk: LitKey, value: Abs): boolean {
+  const added = !t.byLit.has(lk);
+  if (added) t.order.push({ kind: "lit", key: lk });
   t.byLit.set(lk, value);
+  return added;
 }
 
 /**
@@ -1423,24 +1456,26 @@ function noteUnknownKeyMapWrite(): void {
   unknownKeyMapWrites++;
 }
 
-function mapTableSet(t: MapTable, key: Abs, value: Abs): void {
+function mapTableSet(t: MapTable, key: Abs, value: Abs): number {
   const lk = litKeyOf(key);
   if (isLitKey(lk)) {
-    mapSetLitRaw(t, lk, value);
-    return;
+    return mapSetLitRaw(t, lk, value) ? MAP_ENTRY_BYTES : 0;
   }
   const ik = refIdentKeyOf(key);
   if (ik !== undefined) {
     const hit = t.identEntries.find((e) => refIdentKeyOf(e.key) === ik);
-    if (hit) hit.value = value;
-    else {
-      t.identEntries.push({ key, value });
-      t.order.push({ kind: "ident", key });
+    if (hit) {
+      hit.value = value;
+      return 0;
     }
-    return;
+    t.identEntries.push({ key, value });
+    t.order.push({ kind: "ident", key });
+    return MAP_ENTRY_BYTES;
   }
   noteUnknownKeyMapWrite();
+  const before = t.shadowValues.length;
   pushShadowValue(t, value, key);
+  return t.shadowValues.length > before ? MAP_ENTRY_BYTES : 0;
 }
 
 /** BUG-260：删除字面量键的插入序记录（SameValueZero 对齐 byLit 键语义） */
@@ -1462,11 +1497,15 @@ function dropOrderIdent(t: MapTable, ik: object): void {
 /** Map#set：fork 内写 overlay；否则原地。返回同一 Abs（JS 可变语义） */
 export function mapSetEntry(mapAbs: Abs, key: Abs | undefined, value: Abs): Abs {
   const t = mapTableForWrite(mapAbs);
-  if (key) mapTableSet(t, key, value);
+  let addedBytes = 0;
+  if (key) addedBytes = mapTableSet(t, key, value);
   else if (value) {
     noteUnknownKeyMapWrite();
+    const before = t.shadowValues.length;
     pushShadowValue(t, value);
+    if (t.shadowValues.length > before) addedBytes = MAP_ENTRY_BYTES;
   }
+  if (addedBytes > 0 && activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(addedBytes);
   return mapAbs;
 }
 
@@ -1804,6 +1843,7 @@ export function setAddEntry(setAbs: Abs, value: Abs): Abs {
     return setAbs;
   }
   t.elements.push(value);
+  if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(SET_ENTRY_BYTES);
   noteSetCollide(t, value);
   return setAbs;
 }

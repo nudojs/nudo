@@ -46,7 +46,7 @@ import {
 import { NudoSilentWrite } from "../../../state/runtime-state.ts";
 import { invalidateLenTerm, tupleWidenElement } from "./tuple-view.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
-import { noteHeapShapeBytes } from "../../../state/heap-birth.ts";
+import { noteHeapBytes } from "../../../state/heap-birth.ts";
 import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
 import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 
@@ -669,12 +669,25 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
   const vals = args.map((a) => asAbsVal(a));
   const readIdx = (i: number): Abs | undefined => getSlot(slots, String(i))?.value;
   const writeIdx = (i: number, v: Abs): void => {
-    setSlot(slots, String(i), { value: v });
+    const key = String(i);
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !Object.prototype.hasOwnProperty.call(slots, key)
+    ) {
+      noteHeapBytes(48);
+    }
+    setSlot(slots, key, { value: v });
   };
   const delIdx = (i: number): void => {
     delete slots[String(i)];
   };
   const setLen = (n: number): void => {
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !Object.prototype.hasOwnProperty.call(slots, "length")
+    ) {
+      noteHeapBytes(48);
+    }
     setSlot(slots, "length", { value: numLit(n) });
   };
   if (method === "push") {
@@ -925,9 +938,7 @@ export function spliceWindow(
 export function $arrMutContainer(arr: Abs, method: string, args: Abs[]): Abs {
   // Bug 82：sloppy 源对 frozen 数组的 mutator 原生静默失败（返回原数组）。
   try {
-    const out = $arrMutContainerInner(arr, method, args);
-    if (activeEvalRuntimeBudgetCount !== 0) noteHeapShapeBytes(out.shape);
-    return out;
+    return $arrMutContainerInner(arr, method, args);
   } catch (e) {
     if (e instanceof NudoSilentWrite) return arr;
     throw e;

@@ -9,7 +9,14 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { abs, anyAbs, litValue, numLit, type Abs } from "../abs.ts";
 import { absFunction } from "../abs-fn.ts";
 import { objOf } from "../objects.ts";
-import { makeSetAbs } from "../collections.ts";
+import {
+  makeMapAbs,
+  makeSetAbs,
+  mapSetEntry,
+  setAddEntry,
+} from "../collections.ts";
+import { $arrMutContainer, $copy, $set } from "../exec/runtime/containers.ts";
+import { $cellNew } from "../exec/runtime/cell.ts";
 import { runWithCollectorScope, runWithCollectorScopeSync } from "../collector-scope.ts";
 import { runTranspiled, tryRunTranspiled, callTranspiledExportFull, type EvalFallback } from "../exec/run.ts";
 import {
@@ -813,5 +820,152 @@ describe("remaining runtime tick coverage", () => {
     });
     expect(result?.result.shape.k).toBe("unknown");
     expect(fallbacks.some((f) => f.reason === "eval-aborted")).toBe(true);
+  });
+});
+
+describe("heap byte accounting coverage", () => {
+  it("charges $copy inline slot fills and trips on a large copied object", () => {
+    const slots: Record<string, { value: Abs }> = {};
+    for (let i = 0; i < 40; i++) slots[`k${i}`] = { value: numLit(i) };
+    const source = objOf(slots);
+    withEvalRuntimeBudget({ maxHeapBytes: 1500 }, () => {
+      expect(() => $copy(source)).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 1500 });
+      expect(stats!.heapBytes).toBeGreaterThan(1500);
+      expect(stats!.trippedObserved).toBe(stats!.heapBytes);
+    });
+  });
+
+  it("charges $copy recursively across a copied object graph", () => {
+    const leaves: Abs[] = [];
+    for (let n = 0; n < 4; n++) {
+      const leafSlots: Record<string, { value: Abs }> = {};
+      for (let i = 0; i < 12; i++) leafSlots[`v${i}`] = { value: numLit(i) };
+      leaves.push(objOf(leafSlots));
+    }
+    const rootSlots: Record<string, { value: Abs }> = {};
+    for (let i = 0; i < leaves.length; i++) rootSlots[`c${i}`] = { value: leaves[i]! };
+    const root = objOf(rootSlots);
+    withEvalRuntimeBudget({ maxHeapBytes: 2500 }, () => {
+      expect(() => $copy(root)).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 2500 });
+      expect(stats!.heapBytes).toBeGreaterThan(2500);
+    });
+  });
+
+  it("charges post-birth object slot growth", () => {
+    const target = objOf({});
+    const values = Array.from({ length: 10 }, (_, i) => numLit(i));
+    withEvalRuntimeBudget({ maxHeapBytes: 250 }, () => {
+      expect(() => {
+        for (let i = 0; i < values.length; i++) $set(target, `k${i}`, values[i]!);
+      }).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 250 });
+      expect(stats!.heapBytes).toBeGreaterThan(250);
+    });
+  });
+
+  it("charges post-birth array-like and tuple growth", () => {
+    const like = objOf({ length: { value: numLit(0) } });
+    const values = Array.from({ length: 10 }, (_, i) => numLit(i));
+    withEvalRuntimeBudget({ maxHeapBytes: 250 }, () => {
+      expect(() => {
+        for (let i = 0; i < values.length; i++) {
+          $arrMutContainer(like, "push", [values[i]!]);
+        }
+      }).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 250 });
+      expect(stats!.heapBytes).toBeGreaterThan(250);
+    });
+    const tuple = abs({ k: "tuple", elements: [] }, undefined, undefined, "exact");
+    withEvalRuntimeBudget({ maxHeapBytes: 400 }, () => {
+      expect(() => {
+        for (let i = 0; i < values.length; i++) {
+          $arrMutContainer(tuple, "push", [values[i]!]);
+        }
+      }).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 400 });
+      expect(stats!.heapBytes).toBeGreaterThan(400);
+    });
+  });
+
+  it("charges post-birth Map and Set entry additions", () => {
+    const values = Array.from({ length: 10 }, (_, i) => numLit(i));
+    const map = makeMapAbs();
+    withEvalRuntimeBudget({ maxHeapBytes: 500 }, () => {
+      expect(() => {
+        for (let i = 0; i < values.length; i++) {
+          mapSetEntry(map, values[i]!, values[i]!);
+        }
+      }).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 500 });
+      expect(stats!.heapBytes).toBeGreaterThan(500);
+    });
+    const set = makeSetAbs();
+    withEvalRuntimeBudget({ maxHeapBytes: 500 }, () => {
+      expect(() => {
+        for (let i = 0; i < values.length; i++) setAddEntry(set, values[i]!);
+      }).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 500 });
+      expect(stats!.heapBytes).toBeGreaterThan(500);
+    });
+  });
+
+  it("charges cell allocation through Abs birth", () => {
+    const init = numLit(1);
+    withEvalRuntimeBudget({ maxHeapBytes: 150 }, () => {
+      expect(() => $cellNew(init)).toThrow(EvalRuntimeAbortError);
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats).toMatchObject({ tripped: "heap", trippedLimit: 150 });
+      expect(stats!.heapBytes).toBeGreaterThan(150);
+    });
+  });
+
+  it("does not double-charge small copy and push allocations", () => {
+    const source = objOf({ a: { value: numLit(1) } });
+    withEvalRuntimeBudget({ maxHeapBytes: 240 }, () => {
+      const copied = $copy(source);
+      expect(copied.shape.k).toBe("obj");
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats?.tripped).toBeNull();
+      expect(stats!.heapBytes).toBeGreaterThan(180);
+      expect(stats!.heapBytes).toBeLessThanOrEqual(240);
+    });
+    const empty = abs({ k: "tuple", elements: [] }, undefined, undefined, "exact");
+    const one = numLit(1);
+    withEvalRuntimeBudget({ maxHeapBytes: 160 }, () => {
+      const grown = $arrMutContainer(empty, "push", [one]);
+      expect(grown.shape.k).toBe("tuple");
+      const stats = getEvalRuntimeBudgetStats();
+      expect(stats?.tripped).toBeNull();
+      expect(stats!.heapBytes).toBeGreaterThan(120);
+      expect(stats!.heapBytes).toBeLessThanOrEqual(160);
+    });
+  });
+
+  it("keeps the no-budget default path free of budget state", () => {
+    expect(activeEvalRuntimeBudgetCount).toBe(0);
+    expect(getEvalRuntimeBudgetStats()).toBeNull();
+    const obj = objOf({});
+    const value = numLit(1);
+    const map = makeMapAbs();
+    const set = makeSetAbs();
+    const tuple = abs({ k: "tuple", elements: [value] }, undefined, undefined, "exact");
+    const copied = $copy(obj);
+    expect(copied.shape.k).toBe("obj");
+    $set(obj, "x", value);
+    expect($arrMutContainer(tuple, "push", [value]).shape.k).toBe("tuple");
+    mapSetEntry(map, value, value);
+    setAddEntry(set, value);
+    expect($cellNew(value).shape.k).toBe("obj");
+    expect(activeEvalRuntimeBudgetCount).toBe(0);
+    expect(getEvalRuntimeBudgetStats()).toBeNull();
   });
 });

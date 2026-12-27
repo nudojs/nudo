@@ -142,6 +142,13 @@ export function noteHeapShapeBytes(shape: unknown): void {
   if (bytes > 0) notifyEvalRuntimeHeapBoundary(bytes);
 }
 
+/** Charge slot-table entries added after a shape was first charged/born. */
+export function noteHeapFilledSlots(slots: Record<string, unknown> | undefined): void {
+  if (activeEvalRuntimeBudgetCount === 0 || slots === undefined) return;
+  const bytes = estimateSlots(slots);
+  if (bytes > 0) notifyEvalRuntimeHeapBoundary(bytes);
+}
+
 export function noteHeapBorn(obj: object): void {
   if (activeEvalRuntimeBudgetCount !== 0) {
     notifyEvalRuntimeAllocationBoundary(estimateHeapBytesOfAbs(obj));

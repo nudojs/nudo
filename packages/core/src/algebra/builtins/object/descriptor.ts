@@ -116,6 +116,8 @@ import { typedArrayEnumKeyView } from "./enum-entries.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { noteHeapBytes } from "../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
 import { isSymbolAbs } from "../../key/symbol-id.ts";
 import { isNullishLitAbs } from "../../state/abs-predicates.ts";
 
@@ -915,6 +917,7 @@ function applyPropertyDescriptorCore(
       string,
       { value: Abs; internal?: boolean; symbolKey?: boolean }
     >;
+    const hadSlot = getSlot(slots, key) !== undefined;
     if (!accessorPresent && valueF.present) {
       const prev = getSlot(slots, key);
       setSlot(slots, key, {
@@ -930,6 +933,13 @@ function applyPropertyDescriptorCore(
     } else if (!exists) {
       // 空描述符也定义键（值 undefined）
       setSlot(slots, key, { value: undefAbs() });
+    }
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !hadSlot &&
+      getSlot(slots, key) !== undefined
+    ) {
+      noteHeapBytes(48);
     }
     // 机制变化（accessor→data）：旧 getter/setter 随键删除（否则写门仍见
     // 旧 setter、读仍走旧 getter）
@@ -1535,10 +1545,12 @@ export function assignIntoBrandInner(
     if ((st === "sealed" || st === "nonext") && brandKeyIsNew(target, k)) {
       throwAssignTypeError();
     }
-    if (getSlot(slots, k) !== undefined && getPropFlags(inner)?.get(k)?.writable === false) {
+    const hadSlot = getSlot(slots, k) !== undefined;
+    if (hadSlot && getPropFlags(inner)?.get(k)?.writable === false) {
       throw new NudoThrow(errorTypeAbs("TypeError"));
     }
     setSlot(slots, k, symbolKey ? { value: v, symbolKey: true } : { value: v });
+    if (activeEvalRuntimeBudgetCount !== 0 && !hadSlot) noteHeapBytes(48);
   }
 }
 
@@ -1710,6 +1722,7 @@ function markAssignTargetOpen(target: Abs): void {
       k: "arr",
       element: joinAbs(joinAbs(joined, target.shape.rest ?? unknown), str()),
     };
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
     target.conf = "partial";
     clearStaleTermPred(target);
   }
@@ -1790,7 +1803,9 @@ function mergeAssignObject(
     if (plan.act === "throw") throwAssignTypeError();
     if (plan.act === "write") {
       // Bug 295：源槽的 symbolKey 标记随拷贝迁移（原生复制的是 symbol 键）
+      const hadSlot = getSlot(ts.slots, k) !== undefined;
       setSlot(ts.slots, k, srcSlot.symbolKey ? { value: v, symbolKey: true } : { value: v });
+      if (activeEvalRuntimeBudgetCount !== 0 && !hadSlot) noteHeapBytes(48);
     } else if (plan.act === "open") {
       ts.open = true;
     } else if (plan.act === "proto") {
@@ -1910,6 +1925,7 @@ function assignFnFromEntries(
     if (!isUserFnSlotOwner(target)) continue;
     // 槽位形态与 `$set` 的 fn 臂（setFnMember）一致：fn 形状的槽表类型不带
     // symbolKey 标记位。
+    if (activeEvalRuntimeBudgetCount !== 0 && !own) noteHeapBytes(48);
     setSlot(target.shape.slots!, k, { value: v });
     target.conf = confJoin(target.conf, v.conf);
     clearStaleTermPred(target);
@@ -1997,6 +2013,9 @@ function assignArrayTarget(
   }
   elements.length = len;
   target.shape = { k: "tuple", elements, holes: holes.length > 0 ? holes : undefined };
+  if (activeEvalRuntimeBudgetCount !== 0 && len > origLen) {
+    noteHeapBytes((len - origLen) * 16 + 32);
+  }
   clearStaleTermPred(target);
 }
 

@@ -125,16 +125,16 @@
 
 > **2026-12-26 运行时预算 / 协作取消**：per-scope `EvalStore.runtimeBudget` 已提供可选限额
 > `maxSteps`（循环/调用边界）、`maxWrites`（堆/集合写边界）、`maxAllocations`（`abs`/`obj` 等
-> Abs 分配点）、`maxHeapBytes`（按 Abs 分配/容器扩展估算的累计字节，`EvalRuntimeBudgetStats.heapBytes`，
+> Abs 分配点）、`maxHeapBytes`（按 Abs 分配/容器扩展/复制估算的累计字节，`EvalRuntimeBudgetStats.heapBytes`，
 > 超限 `tripped: "heap"`）、`maxWallMs`（墙钟）与 `AbortSignal` 风格取消令牌；默认无配置时边界只有一次
 > 全局计数检查（零分配）。协作 tick 已覆盖 `$new`/`$super`/super method/computed invoke、数组 HOF/
 > `Array.from` 回调、iterator helper 终止循环及容器扩展循环；超限/取消抛专用 `EvalRuntimeAbortError` 哨兵，
 > 在模块装载与导出调用边界收敛为保守 `unknown`，分析器/门禁给出 `nudo:eval-aborted`；状态按收集器作用域
 > 新建，作用域关闭 detach，fallback store 由 `resetEvalStore` 清理。环境变量
 > `NUDO_EVAL_MAX_STEPS` / `_WRITES` / `_ALLOCATIONS` / `_HEAP_BYTES` / `_WALL_MS` 在新建作用域时生效。
-> **诚实边界**：协作式而非抢占式——只在已插桩的循环/调用/堆写/分配/容器边界中止；
-> 单条超长原生内建计算、未插桩宿主调用或纯内存分配峰值不会被打断；`maxHeapBytes` 是累计估算而非 live RSS，
-> 部分 post-birth 容器填充/`$copy` 内联填充可能少计。超限后同作用域进入 latched：后续求值在入口检查点
+> **诚实边界**：协作式而非抢占式——只在已插桩的循环/调用/堆写/分配/容器/复制边界中止；
+> 单条超长原生内建计算、未插桩宿主调用或纯内存分配峰值不会被打断；`maxHeapBytes` 是确定性的累计估算而非 live RSS，
+> 不探测 GC/RSS/进程内存，也不计宿主内建内部及旁表元数据对象本身的精确开销。超限后同作用域进入 latched：后续求值在入口检查点
 > 立即回落 `unknown`（不做新的工作），静态分析收尾仍可完成且不缓存被中止的结果。
 > **2026-12-27 更新**：新 collector scope 继承父已 trip/latched 的 abort（fresh Error，同
 > kind/limit/observed/reason）、已 abort signal 或过期 wall deadline；子 scope trip 不回传父/兄弟
@@ -143,7 +143,12 @@
 > rejection 与 export/module options restore；async scope 继承优先取 outer frame store。tick 补齐
 > `copyWithin`、array-like push/unshift/splice/delete/sealed 扫描、`validateJoinElements`、
 > `Array.from` array-like slot、iterator ensure/drop 与 collection ctor/validation expansion。
-> 精确堆字节/B6-B7 通用 heap 预算仍开放。
+> `maxHeapBytes` 计数补齐：`$copy`/图复制在 Abs 出生后填充的 obj 槽表、tuple/sum 元素表与 index 域；
+> post-birth 容器增长（obj/brand/fn 槽新增、array-like 索引/length、Object.assign/defineProperty 目标、
+> tuple 下标/length 扩展）按净增结构计费；Map/Set 新条目与 fork overlay 表克隆计费；cell 分配经 `abs` 出生计费；
+> 快照还原/合并的 shape 克隆与 `cloneImmediateShape` 物化值计费。默认无 budget 时仍走零计数快路径（新增计费均有
+> `activeEvalRuntimeBudgetCount` 守卫，copy 热路径不引入额外循环/分配）。**残余边界**：精确堆字节/live heap profiling 与
+> B6-B7 通用 heap 预算仍开放；估算常量是确定性近似，不追求逐分配器字节精确。
 
 ### 1.4.1 TypeScript 类型注解的处理（Route A）
 
