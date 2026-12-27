@@ -188,11 +188,15 @@ const key = buildKey("docs", "readme");
 | <a id="harvest_node_default_max_files"></a>`HARVEST_NODE_DEFAULT_MAX_FILES` | const | IDE-startup budgets for @types/node harvest. | `const HARVEST_NODE_DEFAULT_MAX_FILES` |
 | <a id="harvest_node_default_max_ms"></a>`HARVEST_NODE_DEFAULT_MAX_MS` | const | — | `const HARVEST_NODE_DEFAULT_MAX_MS` |
 | <a id="harvestcachekey"></a>`harvestCacheKey` | fn | L2 键：pkg + version + knobs + dtsClosureHash（相对化；content-addressable） | `harvestCacheKey( pkg: string, meta: { dtsHash: string; maxFiles: number; pkgVersion?: string }, ): string` |
+| <a id="harvestdagjson"></a>`HarvestDagJson` | type | — | `HarvestDagJson = { v: 1; format: "dag"; abi: string; pkg: string; pkgVersion?: string; knobs: { maxFiles: number; abi: string }; dtsHash:...` |
+| <a id="harvestdaglimits"></a>`HarvestDagLimits` | type | — | `HarvestDagLimits = { maxNodes?: number; maxBytes?: number }` |
+| <a id="harvestdagwriteresult"></a>`HarvestDagWriteResult` | type | — | `HarvestDagWriteResult = \| { ok: true; nodes: number; bytes: number } \| { ok: false; reason: "nodes" \| "bytes"; nodes: number; bytes: numb...` |
 | <a id="harvestdts"></a>`harvestDts` | fn | — | `harvestDts( files: string[], opts?: { maxFileBytes?: number; maxMs?: number; pkgName?: string }, ): HarvestedEnv` |
 | <a id="harvestedenv"></a>`HarvestedEnv` | type | Harvested env：Abs 原生（与 EnvDefinition 同形）。 | `HarvestedEnv = { globals: Record<string, Abs>; modules: Record<string, Record<string, Abs>>; stats: { files: number; symbols: number; ski...` |
 | <a id="harvestedvaluetoabs"></a>`harvestedValueToAbs` | fn | 单个 Abs 导出 → 可调用 mock（fn 槽按 relation α 替换，或返回声明返回类型） | `harvestedValueToAbs(a: Abs): Abs` |
+| <a id="harvestenvwithindiskbudget"></a>`harvestEnvWithinDiskBudget` | fn | env 是否在 DAG 落盘预算内（落盘前的门）。按对象身份 memo 的不同节点数 + 输出字节数判定；共享 DAG 不按路径数展开。超限 ⇒ false（整包不落盘）。 | `harvestEnvWithinDiskBudget( env: HarvestedEnv, limits?: HarvestDagLimits, ): boolean` |
 | <a id="harvestjson"></a>`HarvestJson` | type | — | `HarvestJson = { v: 1; pkg: string; pkgVersion?: string; knobs: { maxFiles: number; abi: string }; dtsHash: string; modules: Record<string...` |
-| <a id="harvestnodestats"></a>`HarvestNodeStats` | type | — | `HarvestNodeStats = { files: number; symbols: number; skipped: number; degraded?: number; }` |
+| <a id="harvestnodestats"></a>`HarvestNodeStats` | type | — | `HarvestNodeStats = { files: number; symbols: number; skipped: number; degraded?: number; budgetHit?: true; }` |
 | <a id="harvestnodetypes"></a>`harvestNodeTypes` | fn | harvest @types/node（限制文件数 + 时间预算，避免拖垮启动）。 | `harvestNodeTypes( fromDir?: string, maxFiles: number = HARVEST_NODE_DEFAULT_MAX_FILES, maxMs: number = HARVEST_NODE_DEFAULT_MAX_MS, ): NodeEnvResult` |
 | <a id="harvestpackage"></a>`harvestPackage` | fn | harvest 一个 npm 包（或 @types 包） | `harvestPackage( pkg: string, fromDir?: string, maxFiles = 24, ): PackageHarvest` |
 | <a id="harvestpackagecached"></a>`harvestPackageCached` | fn | — | `harvestPackageCached(pkg: string, fromDir: string): PackageHarvest \| null` |
@@ -201,12 +205,21 @@ const key = buildKey("docs", "readme");
 | <a id="harvestsigtoabs"></a>`harvestSigToAbs` | fn | 签名投影 → mock Abs（conf 合 mock） | `harvestSigToAbs(sig: HarvestSig): Abs` |
 | <a id="isharvestnodedisabled"></a>`isHarvestNodeDisabled` | fn | — | `isHarvestNodeDisabled(env: NodeJS.ProcessEnv = process.env): boolean` |
 | <a id="lookupharvested"></a>`lookupHarvested` | fn | 取某个导出的展示串（formatShape） | `lookupHarvested( h: PackageHarvest, moduleName: string, exportName: string, ): string \| undefined` |
+| <a id="materializeharvestdag"></a>`materializeHarvestDag` | fn | HarvestDag JSON → mock Abs 导出表（materialize）；损坏/ABI 不符 → null | `materializeHarvestDag(j: unknown): HarvestedEnv \| null` |
 | <a id="materializeharvestjson"></a>`materializeHarvestJson` | fn | HarvestJson → mock Abs 导出表（materialize）；损坏/版本不符 → null | `materializeHarvestJson(j: unknown): HarvestedEnv \| null` |
+| <a id="max_harvest_abs_nodes"></a>`MAX_HARVEST_ABS_NODES` | const | 单次 harvest 的结构节点上限（按 Abs 对象身份去重计数，覆盖 mapType 产出与 保留的 instanceCache/env 图）。实测 `typescript.d.ts` 完整收割经 mapType 产出 ~2,864,355 个不同 Abs（cache+env 保留 2,156,658），`@types/lodash` 7 文件 子集在 48k mapType 调用时会膨胀到 3.87M 个不同 Abs；取 3.0M 让 typescript 保持完整、拦下 lodash 类病态展开（实测 7 文件 768 MB 堆 ~5.6s / 344 MB）。 | `const MAX_HARVEST_ABS_NODES` |
+| <a id="max_harvest_disk_dag_bytes"></a>`MAX_HARVEST_DISK_DAG_BYTES` | const | — | `const MAX_HARVEST_DISK_DAG_BYTES` |
+| <a id="max_harvest_disk_dag_nodes"></a>`MAX_HARVEST_DISK_DAG_NODES` | const | 落盘预算（DAG 表形态，v17）： - **节点数** = 不同 Abs 对象的数量（按对象身份去重）。共享 DAG 只算一次； 菱形共享的路径数不再进入预算（`absToHarvestSig` 按值展开才是旧 OOM 根因）。 | `const MAX_HARVEST_DISK_DAG_NODES` |
+| <a id="max_harvest_type_work"></a>`MAX_HARVEST_TYPE_WORK` | const | 单次 harvest 的 mapType 工作量上限（确定性计数，不依赖堆/GC）。 | `const MAX_HARVEST_TYPE_WORK` |
+| <a id="measureharvestdag"></a>`measureHarvestDag` | fn | 测量 env 的 DAG 落盘预算（不写盘；与 writeHarvestDag 同一编码/计数口径） | `measureHarvestDag( env: HarvestedEnv, limits?: HarvestDagLimits, ): HarvestDagWriteResult` |
 | <a id="nodeenvresult"></a>`NodeEnvResult` | type | — | `NodeEnvResult = \| { ok: true; env: HarvestedEnv; root: string; files: number; stats: HarvestNodeStats; cached: boolean; degraded?: boolea...` |
 | <a id="packageharvest"></a>`PackageHarvest` | type | — | `PackageHarvest = { pkg: string; root: string; dtsFiles: string[]; env: HarvestedEnv; }` |
 | <a id="packageharvesttoabsmodules"></a>`packageHarvestToAbsModules` | fn | 把 harvest 的 modules/globals 合成 AbsModuleExports。 | `packageHarvestToAbsModules( pkg: string, h: PackageHarvest, ): Record<string, AbsModuleExports>` |
 | <a id="readharvestdisk"></a>`readHarvestDisk` | fn | — | `readHarvestDisk(root: string, key: string): HarvestJson \| undefined` |
+| <a id="readharvestenvdisk"></a>`readHarvestEnvDisk` | fn | L2 env 磁盘读：**有界 DAG 表**格式（每不同 Abs 只存一次、引用按 id）。 | `readHarvestEnvDisk( root: string, key: string, ): HarvestedEnv \| undefined` |
 | <a id="resolvepackageroot"></a>`resolvePackageRoot` | fn | 在 node_modules 中解析包根（含 @types/*）。 | `resolvePackageRoot( pkg: string, fromDir: string = process.cwd(), ): string \| undefined` |
 | <a id="serializeharvestjson"></a>`serializeHarvestJson` | fn | — | `serializeHarvestJson( pkg: string, env: HarvestedEnv, meta: { dtsHash: string; maxFiles: number; pkgVersion?: string }, ): HarvestJson` |
+| <a id="writeharvestdag"></a>`writeHarvestDag` | fn | 流式写出 HarvestDag JSON。`emit` 可能已收到前缀/若干节点后函数返回 `{ok:false}`（超预算）——调用方必须写临时文件并在失败时删除，永远不落半截 正式缓存。节点表按对象身份去重，**不构造**整棵 by-value 对象树，也不 `JSON.stringify` 整个大对象。 | `writeHarvestDag( pkg: string, env: HarvestedEnv, meta: { dtsHash: string; maxFiles: number; pkgVersion?: string }, emit: (chunk: string) => void, limits?: HarvestDagLimits, ): HarvestDagWriteResult` |
 | <a id="writeharvestdisk"></a>`writeHarvestDisk` | fn | — | `writeHarvestDisk(root: string, key: string, value: HarvestJson): void` |
+| <a id="writeharvestenvdisk"></a>`writeHarvestEnvDisk` | fn | L2 env 磁盘写：流式写临时文件 + 预算门（不同节点数 / 输出字节）；成功才 原子 rename 到正式路径。超预算 / 写失败 ⇒ 删临时文件、留旧状态、返回 false （fail-open，绝不写半截缓存）。 | `writeHarvestEnvDisk( root: string, key: string, pkg: string, env: HarvestedEnv, meta: { dtsHash: string; maxFiles: number; pkgVersion?: string }, limits?: HarvestDagLimits, ): boolean` |
 <!-- NUDO-API-SKELETON:END -->
