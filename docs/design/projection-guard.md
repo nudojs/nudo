@@ -1,12 +1,12 @@
 # Guard v1 projection
 
-> **状态（2026-12-16）**：v1 库实现与 CLI 接线已落地（`@nudojs/guard` 独立包；`nudo export --format guard`）；schema（zod）与 standard 投影 v1 也已落地并共享本包的支持分析/遍历，CLI 通过同一 `--format schema|standard` 接入（见文末「CLI 接入」）。
+> **状态（2026-12-16，2026-12-27 迁入 service）**：v1 库实现与 CLI 接线已落地（`@nudojs/service/emit/projection`；`nudo export --format guard`）；schema（zod）与 standard 投影 v1 也已落地并共享同一支持分析/遍历，CLI 通过同一 `--format schema|standard` 接入（见文末「CLI 接入」）。
 > **跨面支持矩阵、诊断码与实验面索引**见 [`projection-support-matrix.md`](./projection-support-matrix.md)。
 > **Owner modules**：
 > - 语义输入：`packages/service/src/emit/semantic/entry-semantics.ts`、`param-slots.ts`、`projection-domain.ts`、`decisions.ts`、`evidence.ts`、`contract-entry.ts`、`widen.ts`
-- 渲染器：`packages/guard/src/`（`projectGuard`）
-- 共享支持分析/遍历：`packages/guard/src/support.ts`（经 `@nudojs/guard` 导出 `analyzeProjectionEntry` / `walkProjectionAbs`，schema/zod 与 standard 投影同样消费）
-- 运行时/一致性测试：`packages/guard/src/__tests__/`
+- 渲染器：`packages/service/src/emit/projection/guard/`（`projectGuard`）
+- 共享支持分析/遍历：`packages/service/src/emit/projection/guard/support.ts`（经 `@nudojs/service/emit/projection` 导出 `analyzeProjectionEntry` / `walkProjectionAbs`，schema/zod 与 standard 投影同样消费）
+- 运行时/一致性测试：`packages/service/src/emit/projection/guard/__tests__/`
 
 ## 契约
 
@@ -82,9 +82,9 @@
 
 ## 运行时与一致性测试
 
-- `packages/guard/src/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、tuple holes、optional/nullish、rest、`restArgs` 签名、对象 required/optional/extra、对象 index（含嵌套 value 与 `fromWrite`）、`fn`、`eff`（Promise/Generator）、`assert` 抛错。
-- `packages/guard/src/__tests__/guard-conformance.test.ts`：fixture 表同时断言 `projectFunctionDts` 的声明文本与 guard 对同一组输入的接受/拒绝集合一致（observed→contract 优先级、observed widen、契约字面量、声明 any、tuple/array、optional/nullish、optional+rest、`restArgs`、对象可选字段、index/fn/Promise/Generator 容器）。
-- `packages/guard/src/__tests__/guard-diagnostics.test.ts`：unknown、HOF、不支持的 index key/eff 种类、view/未支持 brand、裸 any、rest 未知/非声明 any 元素、畸形 rest、空 entry 的诊断与 fail-closed 行为。
+- `packages/service/src/emit/projection/guard/__tests__/guard-runtime.test.ts`：真正 `import()` 生成代码（data URL）执行正/负值：primitive、字面量、union、tuple vs array、tuple holes、optional/nullish、rest、`restArgs` 签名、对象 required/optional/extra、对象 index（含嵌套 value 与 `fromWrite`）、`fn`、`eff`（Promise/Generator）、`assert` 抛错。
+- `packages/service/src/emit/projection/guard/__tests__/guard-conformance.test.ts`：fixture 表同时断言 `projectFunctionDts` 的声明文本与 guard 对同一组输入的接受/拒绝集合一致（observed→contract 优先级、observed widen、契约字面量、声明 any、tuple/array、optional/nullish、optional+rest、`restArgs`、对象可选字段、index/fn/Promise/Generator 容器）。
+- `packages/service/src/emit/projection/guard/__tests__/guard-diagnostics.test.ts`：unknown、HOF、不支持的 index key/eff 种类、view/未支持 brand、裸 any、rest 未知/非声明 any 元素、畸形 rest、空 entry 的诊断与 fail-closed 行为。
 - `packages/service/src/emit/__tests__/semantic-entry.test.ts`：语义层入口解析（evidence route、widen、tuple 折叠、optional/nullish、unknown、HOF kind、`restArgs` rest 容器形态、`resolveEntrySemanticsForContract` 复核路径）。
 
 ## CLI 接入（已落地，2026-12-16）

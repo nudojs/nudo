@@ -18,8 +18,6 @@ Nudo is a pnpm monorepo that publishes **per-package** versions via [changesets]
 | `nudojs` | **1.x**(1.11.0) | SemVer: breaking → major |
 | `@nudojs/parser` | **1.x**(1.6.1) | SemVer: breaking → major. 2.0.0 was published by mistake and withdrawn; the planned breaking release will land as an explicitly confirmed major (see the gate note under Changesets) |
 | `@nudojs/lsp` | **1.x**(1.12.0) | SemVer: breaking → major. Freeze inventory: `packages/lsp/PUBLIC_API.md` |
-| `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` | 0.x(0.3.0 / 0.3.0 / 0.3.0) | Experimental validator projection; minor may break. Release policy: `docs/design/release-strategy.md` |
-| `@nudojs/migrate` | 0.x(0.3.0) | Optional standalone migration tool; minor may break |
 | `@nudojs/env` / `@nudojs/harvester` | 0.x(0.6.0 / 0.6.12) | Minor may break; pin a minor for stable IDE/CI analysis. Handwritten env wins on overlapping modules/exports (`mergeHarvestUnderEnv`) |
 | `vite-plugin-nudo` | 0.x(0.7.13) | Minor may break |
 | `nudo-vscode` | Marketplace | Follow extension release notes; align bundled lsp before packaging (`packages/vscode/RELEASE_CHECKLIST.md`) |

@@ -1,15 +1,16 @@
 /**
  * export — 运行时校验器投影（guard / schema / standard）的共享适配面。
  *
- * 三个投影包只负责渲染各自语法；入口语义一律走同一路径：
+ * 三个投影渲染器由 `@nudojs/service/emit/projection` 提供，只负责渲染各自语法；
+ * 入口语义一律走同一路径：
  *   effectiveContract（sidecar ∪ inline @nudo:contract，与 check / dts 同源）
  *   → resolveEntrySemanticsForContract（resolveDtsContractFace + 语义层
  *     resolveEntrySemantics）
  *   → projectGuard / projectSchema / projectStandard。
  *
  * CLI 不复制证据优先级 / widen / tuple / optional-or-nullish / 支持矩阵判定；
- * 不支持形状由投影包产诊断，CLI 只负责上屏、fail-closed 不发布并 exit 1。
- * 三个投影包按格式惰性加载：`--format dts` 不加载任何投影包。
+ * 不支持形状由投影渲染器产诊断，CLI 只负责上屏、fail-closed 不发布并 exit 1。
+ * 投影子路径按格式惰性加载：`--format dts` 不加载投影渲染器。
  */
 import { effectiveContract, type Abs, type EffectiveContractOpts } from "@nudojs/core";
 import type { FunctionAnalysis } from "@nudojs/service";
@@ -73,7 +74,7 @@ export function prepareProjectionEntries(input: ProjectionPreparationInput): Ent
   return entries;
 }
 
-/** 按格式惰性加载投影包并渲染（投影包是生成代码的唯一来源）。 */
+/** 按格式惰性加载投影渲染器并渲染（渲染器是生成代码的唯一来源）。 */
 export async function projectEntries(
   format: ProjectionFormat,
   entries: readonly EntrySemantics[],
@@ -81,15 +82,15 @@ export async function projectEntries(
 ): Promise<ProjectionResult> {
   switch (format) {
     case "guard": {
-      const { projectGuard } = await import("@nudojs/guard");
+      const { projectGuard } = await import("@nudojs/service/emit/projection");
       return projectGuard(entries, options);
     }
     case "schema": {
-      const { projectSchema } = await import("@nudojs/schema");
+      const { projectSchema } = await import("@nudojs/service/emit/projection");
       return projectSchema(entries, options);
     }
     case "standard": {
-      const { projectStandard } = await import("@nudojs/standard");
+      const { projectStandard } = await import("@nudojs/service/emit/projection");
       return projectStandard(entries, options);
     }
   }

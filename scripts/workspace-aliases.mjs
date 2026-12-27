@@ -16,13 +16,9 @@ export const packageRoots = {
   "@nudojs/parser": "packages/parser/src",
   "nudojs": "packages/nudojs/src",
   "@nudojs/service": "packages/service/src",
-  "@nudojs/guard": "packages/guard/src",
-  "@nudojs/schema": "packages/schema/src",
-  "@nudojs/standard": "packages/standard/src",
   "@nudojs/lsp": "packages/lsp/src",
   "@nudojs/harvester": "packages/harvester/src",
   "@nudojs/env": "packages/env/src",
-  "@nudojs/migrate": "packages/migrate/src",
 };
 
 /**
@@ -32,7 +28,9 @@ export const packageRoots = {
 export const subpathAliases = {
   "@nudojs/core/internal": "packages/core/src/internal.ts",
   "@nudojs/core/exec": "packages/core/src/algebra/exec/index.ts",
+  "@nudojs/service/emit/projection": "packages/service/src/emit/projection/index.ts",
   "@nudojs/service/evaluator": "packages/service/src/evaluator/evaluator-api.ts",
+  "@nudojs/service/migrate": "packages/service/src/migrate/index.ts",
   "@nudojs/env/es": "packages/env/src/es.ts",
   "@nudojs/env/web": "packages/env/src/web.ts",
   "@nudojs/env/node": "packages/env/src/node.ts",

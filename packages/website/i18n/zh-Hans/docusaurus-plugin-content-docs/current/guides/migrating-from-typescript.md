@@ -43,7 +43,7 @@ Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契
 
 ## 可选源码退役工具（`nudo-migrate`） {#optional-nudo-migrate}
 
-退役 `.ts` 文件是可选的。独立二进制 `nudo-migrate` 使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。当项目存在受支持的工具链（Babel 配置，或 Vite/esbuild / tsup / SWC 项目信号）时，`.tsx` 源码会剥离 TypeScript 语法并保留 JSX 改写成同目录 `.jsx` 目标；相对说明符按 `.tsx` → `.jsx` 改写，解析到 `.tsx` 的无扩展名导入追加 `.jsx`。既有 `.jsx` 输入本身已是 JavaScript/JSX，会原样跳过，便于 `.tsx` + `.jsx` 混合项目一起迁移。无受支持工具链时，`.tsx`/`.jsx` 以 `migrate:unsupported-jsx` 拒绝且零写入。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它不做 JSX lowering、从不删除 `.ts`/`.d.ts` 文件、从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
+退役 `.ts` 文件是可选的。随 `nudojs` 提供的 `nudo-migrate` 二进制（库入口 `@nudojs/service/migrate`）使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。当项目存在受支持的工具链（Babel 配置，或 Vite/esbuild / tsup / SWC 项目信号）时，`.tsx` 源码会剥离 TypeScript 语法并保留 JSX 改写成同目录 `.jsx` 目标；相对说明符按 `.tsx` → `.jsx` 改写，解析到 `.tsx` 的无扩展名导入追加 `.jsx`。既有 `.jsx` 输入本身已是 JavaScript/JSX，会原样跳过，便于 `.tsx` + `.jsx` 混合项目一起迁移。无受支持工具链时，`.tsx`/`.jsx` 以 `migrate:unsupported-jsx` 拒绝且零写入。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它不做 JSX lowering、从不删除 `.ts`/`.d.ts` 文件、从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
 
 1. **预检声明**（发布类型的包）：趁包表面仍被覆盖时导出 Abs/contract `.d.ts` 投影；投影器对 `.ts` 与 `.js` 输入一视同仁（不读 TS 类型注解，因此 tsc 声明发射不是权威）。
 

@@ -107,19 +107,6 @@ importers:
         specifier: workspace:*
         version: link:../core
 
-  packages/guard:
-    dependencies:
-      '@nudojs/core':
-        specifier: workspace:*
-        version: link:../core
-      '@nudojs/service':
-        specifier: workspace:*
-        version: link:../service
-    devDependencies:
-      '@types/node':
-        specifier: ^26.6.12
-        version: 26.6.12
-
   packages/harvester:
     dependencies:
       '@babel/types':
@@ -170,39 +157,8 @@ importers:
         specifier: ^26.6.12
         version: 26.6.12
 
-  packages/migrate:
-    dependencies:
-      '@babel/generator':
-        specifier: ^8.1.9
-        version: 8.1.9
-      '@babel/parser':
-        specifier: ^8.1.9
-        version: 8.1.9
-      '@babel/types':
-        specifier: ^8.1.8
-        version: 8.1.8
-      '@nudojs/core':
-        specifier: workspace:*
-        version: link:../core
-      '@nudojs/parser':
-        specifier: workspace:*
-        version: link:../parser
-      '@nudojs/service':
-        specifier: workspace:*
-        version: link:../service
-      commander:
-        specifier: ^15.1.0
-        version: 15.1.0
-    devDependencies:
-      '@types/node':
-        specifier: ^26.6.12
-        version: 26.6.12
-
   packages/nudojs:
     dependencies:
-      '@babel/generator':
-        specifier: ^8.1.9
-        version: 8.1.9
       '@babel/types':
         specifier: ^8.1.8
         version: 8.1.8
@@ -212,24 +168,15 @@ importers:
       '@nudojs/env':
         specifier: workspace:*
         version: link:../env
-      '@nudojs/guard':
-        specifier: workspace:*
-        version: link:../guard
       '@nudojs/harvester':
         specifier: workspace:*
         version: link:../harvester
       '@nudojs/parser':
         specifier: workspace:*
         version: link:../parser
-      '@nudojs/schema':
-        specifier: workspace:*
-        version: link:../schema
       '@nudojs/service':
         specifier: workspace:*
         version: link:../service
-      '@nudojs/standard':
-        specifier: workspace:*
-        version: link:../standard
       commander:
         specifier: ^15.1.0
         version: 15.1.0
@@ -250,30 +197,17 @@ importers:
         specifier: workspace:*
         version: link:../core
 
-  packages/schema:
-    dependencies:
-      '@nudojs/core':
-        specifier: workspace:*
-        version: link:../core
-      '@nudojs/guard':
-        specifier: workspace:*
-        version: link:../guard
-      '@nudojs/service':
-        specifier: workspace:*
-        version: link:../service
-    devDependencies:
-      '@types/node':
-        specifier: ^26.6.12
-        version: 26.6.12
-      zod:
-        specifier: ^4.6.7
-        version: 4.6.7
-
   packages/service:
     dependencies:
       '@babel/core':
         specifier: ^7.29.21
         version: 7.29.21(supports-color@8.1.1)
+      '@babel/generator':
+        specifier: ^8.1.9
+        version: 8.1.9
+      '@babel/parser':
+        specifier: ^8.1.9
+        version: 8.1.9
       '@babel/traverse':
         specifier: ^8.1.8
         version: 8.1.8
@@ -292,6 +226,9 @@ importers:
       '@nudojs/parser':
         specifier: workspace:*
         version: link:../parser
+      commander:
+        specifier: ^15.1.0
+        version: 15.1.0
       typescript:
         specifier: '>=5.0.0'
         version: 6.0.3
@@ -308,25 +245,6 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
-
-  packages/standard:
-    dependencies:
-      '@nudojs/core':
-        specifier: workspace:*
-        version: link:../core
-      '@nudojs/guard':
-        specifier: workspace:*
-        version: link:../guard
-      '@nudojs/service':
-        specifier: workspace:*
-        version: link:../service
-    devDependencies:
-      '@nudojs/schema':
-        specifier: workspace:*
-        version: link:../schema
-      '@types/node':
-        specifier: ^26.6.12
-        version: 26.6.12
 
   packages/vite-plugin:
     dependencies:
@@ -712,11 +630,6 @@ packages:
 
   '@babel/parser@7.29.21':
     resolution: {integrity: sha512-PBD4t1z/yythmTKxpfqMBzoILri96GfWiGk/oB9N6D9dRdX+8MRgv7SWuS2JKGMgqzPv8OmCRjQndxa0y9km7Q==}
-    engines: {node: '>=6.0.0'}
-    hasBin: true
-
-  '@babel/parser@7.29.9':
-    resolution: {integrity: sha512-CjXrNHTnvqBVqHgdBysY3vk2T8tpJHb5/RMeHJBTyVa9xgugCB0CJTx/3oO8RV2QRQP391RWpB7D6hLjm8V9uA==}
     engines: {node: '>=6.0.0'}
     hasBin: true
 
@@ -1189,10 +1102,6 @@ packages:
 
   '@babel/types@7.29.20':
     resolution: {integrity: sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==}
-    engines: {node: '>=6.9.0'}
-
-  '@babel/types@7.29.8':
-    resolution: {integrity: sha512-Vj1jF3cPfxg7OAfoI7QnVKLoILlm2JF9pnVHrX8qx7AHMiYWT+NDAA7jChlNgRS4WTLc/fD1lXLmPixluj+3Gg==}
     engines: {node: '>=6.9.0'}
 
   '@babel/types@8.1.8':
@@ -8113,10 +8022,6 @@ snapshots:
     dependencies:
       '@babel/types': 7.29.20
 
-  '@babel/parser@7.29.9':
-    dependencies:
-      '@babel/types': 7.29.8
-
   '@babel/parser@8.1.9':
     dependencies:
       '@babel/types': 8.1.8
@@ -8724,11 +8629,6 @@ snapshots:
       obug: 3.0.0
 
   '@babel/types@7.29.20':
-    dependencies:
-      '@babel/helper-string-parser': 7.29.20
-      '@babel/helper-validator-identifier': 7.29.20
-
-  '@babel/types@7.29.8':
     dependencies:
       '@babel/helper-string-parser': 7.29.20
       '@babel/helper-validator-identifier': 7.29.20
@@ -14102,8 +14002,8 @@ snapshots:
 
   magicast@0.5.5:
     dependencies:
-      '@babel/parser': 7.29.9
-      '@babel/types': 7.29.8
+      '@babel/parser': 7.29.21
+      '@babel/types': 7.29.20
       source-map-js: 1.2.1
 
   mark.js@8.11.1: {}

@@ -217,14 +217,14 @@ async function loadGuard(serviceEmit: {
 }): Promise<GuardRuntime> {
   // Guard runtime is optional: dynamic import only, never a static unresolved import.
   try {
-    const guard = (await import(join(ROOT, "packages", "guard", "src", "index.ts"))) as {
+    const guard = (await import(join(ROOT, "packages", "service", "src", "emit", "projection", "index.ts"))) as {
       projectGuard?: unknown;
     };
     if (typeof guard.projectGuard !== "function") {
       return {
         status: "unavailable",
         note:
-          "guard projection phase intentionally absent: @nudojs/guard has no runtime projectGuard export; no fallback is timed.",
+          "guard projection phase intentionally absent: @nudojs/service/emit/projection has no runtime projectGuard export; no fallback is timed.",
       };
     }
     if (typeof serviceEmit.resolveEntrySemantics !== "function") {
@@ -244,7 +244,7 @@ async function loadGuard(serviceEmit: {
     return {
       status: "unavailable",
       note:
-        `guard projection phase intentionally absent: @nudojs/guard runtime API unavailable (${reason}); no fallback is timed.`,
+        `guard projection phase intentionally absent: @nudojs/service/emit/projection runtime API unavailable (${reason}); no fallback is timed.`,
     };
   }
 }

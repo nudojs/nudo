@@ -52,7 +52,7 @@ async function importGenerated<T>(code: string): Promise<T> {
   return (await import(/* @vite-ignore */ url)) as T;
 }
 
-const schemaRequire = createRequire(join(repoRoot, "packages/schema/package.json"));
+const schemaRequire = createRequire(join(repoRoot, "packages/service/package.json"));
 const ZOD_URL = pathToFileURL(
   join(dirname(schemaRequire.resolve("zod/package.json")), "index.js"),
 ).href;

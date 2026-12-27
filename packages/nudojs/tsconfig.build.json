@@ -24,8 +24,17 @@
       "@nudojs/service": [
         "../service/src/index.ts"
       ],
+      "@nudojs/service/emit": [
+        "../service/src/emit/index.ts"
+      ],
+      "@nudojs/service/emit/projection": [
+        "../service/src/emit/projection/index.ts"
+      ],
       "@nudojs/service/evaluator": [
         "../service/src/evaluator/evaluator-api.ts"
+      ],
+      "@nudojs/service/migrate": [
+        "../service/src/migrate/index.ts"
       ],
       "@nudojs/harvester": [
         "../harvester/src/index.ts"

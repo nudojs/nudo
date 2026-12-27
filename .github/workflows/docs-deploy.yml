@@ -76,8 +76,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "${{ steps.cigate.outputs.run_id }}" \
-            --name nudo-dist --repo "${GITHUB_REPOSITORY}" || npm run build
+          tmp="$(mktemp -d)"
+          if gh run download "${{ steps.cigate.outputs.run_id }}" \
+            --name nudo-dist --repo "${GITHUB_REPOSITORY}" --dir "$tmp"; then
+            cp -R "$tmp/packages/." packages/
+          else
+            npm run build
+          fi
+          rm -rf "$tmp"
 
       - name: Build docs
         run: pnpm run docs:build

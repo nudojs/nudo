@@ -138,8 +138,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "${{ steps.cigate.outputs.run_id }}" \
-            --name nudo-dist --repo "${GITHUB_REPOSITORY}" || npm run build
+          tmp="$(mktemp -d)"
+          if gh run download "${{ steps.cigate.outputs.run_id }}" \
+            --name nudo-dist --repo "${GITHUB_REPOSITORY}" --dir "$tmp"; then
+            cp -R "$tmp/packages/." packages/
+          else
+            npm run build
+          fi
+          rm -rf "$tmp"
 
       # 发布门禁：同一 SHA 的 CI push 车道不跑 e2e/oracle（只跑单测 + 集成），
       # 发布前必须对下载的 dist 补跑进程级 CLI e2e 与真实包 oracle，避免
@@ -167,6 +173,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
+          # First publish of a brand-new package name cannot use OIDC (npm has no
+          # package-scoped Trusted Publisher yet). Optional bootstrap token.
+          NPM_BOOTSTRAP_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
 
       # 文档站部署已解耦：docs-deploy.yml 在 main push 时独立构建部署
 
@@ -236,6 +245,45 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # 标签取本次发布集：本轮 publish 输出 + 部分失败重跑时上一轮已成功并打
+      # tag 的包（跨 commit 重试也要算——上次失败前已发的包 tag 在旧 commit）。
+      # 取「最后一个 v* 发布 tag 之后」的全部包 tag，再按当前 package.json 版本
+      # 过滤，避免把历史版本算进来；否则 v 标签会漏掉核心包而倒退。
+      - name: Collect release package versions at HEAD
+        id: release-packages
+        if: >-
+          steps.changesets.outputs.has-changesets == 'false' &&
+          steps.changesets.outputs.published-packages != '' &&
+          steps.changesets.outputs.published-packages != '[]'
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const { readdirSync, readFileSync, appendFileSync } = require("node:fs");
+            let tagArgs = ["tag", "--merged", "HEAD"];
+            try {
+              const last = execFileSync(
+                "git",
+                ["describe", "--tags", "--match", "v[0-9]*", "--abbrev=0", "HEAD"],
+                { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+              ).trim();
+              if (last) tagArgs = ["tag", "--merged", "HEAD", "--no-merged", last];
+            } catch {}
+            const tags = new Set(
+              execFileSync("git", tagArgs, { encoding: "utf8" })
+                .split("\n")
+                .filter(Boolean),
+            );
+            const released = [];
+            for (const dir of readdirSync("packages")) {
+              let pkg;
+              try { pkg = JSON.parse(readFileSync(`packages/${dir}/package.json`, "utf8")); }
+              catch { continue; }
+              if (pkg.private === true || typeof pkg.name !== "string" || typeof pkg.version !== "string") continue;
+              if (tags.has(`${pkg.name}@${pkg.version}`)) released.push({ name: pkg.name, version: pkg.version });
+            }
+            appendFileSync(process.env.GITHUB_OUTPUT, `packages=${JSON.stringify(released)}\n`);
+          '
+
       # published-packages is [{name, version}, …] and can version-skew across
       # packages (e.g. nudojs 0.x vs @nudojs/* 3.x). Never tag from [0] — take
       # the highest semver so the monorepo release tag is deterministic.
@@ -303,7 +351,7 @@ jobs:
           ')
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
         env:
-          PUBLISHED: ${{ steps.changesets.outputs.published-packages }}
+          PUBLISHED: ${{ steps.release-packages.outputs.packages }}
 
       - name: Create GitHub Release
         if: >-
@@ -415,8 +463,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh run download "${{ steps.cigate.outputs.run_id }}" \
-            --name nudo-dist --repo "${GITHUB_REPOSITORY}" || npm run build
+          tmp="$(mktemp -d)"
+          if gh run download "${{ steps.cigate.outputs.run_id }}" \
+            --name nudo-dist --repo "${GITHUB_REPOSITORY}" --dir "$tmp"; then
+            cp -R "$tmp/packages/." packages/
+          else
+            npm run build
+          fi
+          rm -rf "$tmp"
 
       # 与 stable 同一发布门禁：CLI e2e + 外部 oracle 对同一份 dist 补跑。
       - name: Release gate — CLI e2e + external oracle
@@ -449,21 +503,10 @@ jobs:
 
       - name: Publish to npm (tag from pre.json)
         if: steps.pre.outputs.active == 'true'
-        run: |
-          set -euo pipefail
-          # Same gate as stable: 2.x / major jumps / first 1.0.0 need confirm_major=true.
-          # The 1.x train (1.0.1+) auto-publishes.
-          node scripts/gate-major.mjs --for-publish
-          # setup-node writes _authToken=${NODE_AUTH_TOKEN} into .npmrc, which
-          # blocks npm's OIDC trusted-publisher exchange when no real token exists.
-          if [ -n "${NPM_CONFIG_USERCONFIG:-}" ] && [ -f "${NPM_CONFIG_USERCONFIG}" ]; then
-            sed -i '/_authToken/d' "${NPM_CONFIG_USERCONFIG}"
-          fi
-          # Clear NODE_AUTH_TOKEN so npm prefers OIDC (Trusted Publishing).
-          export NODE_AUTH_TOKEN=""
-          npx changeset publish
+        run: node scripts/ci-publish.mjs
         env:
           NPM_CONFIG_PROVENANCE: true
+          NPM_BOOTSTRAP_TOKEN: ${{ secrets.NPM_BOOTSTRAP_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Summary

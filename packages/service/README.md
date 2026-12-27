@@ -8,7 +8,7 @@ Nudo is a type inference engine for JavaScript. The type system is Abs (`shape �
 
 ## This package
 
-`@nudojs/service` provides the analysis core used by CLI, editor extensions, and build tools, plus the emit faces that project Abs to dts/interface.
+`@nudojs/service` provides the analysis core used by CLI, editor extensions, and build tools, plus the emit faces that project Abs to dts/interface and runtime validators.
 
 Production evaluation is **Abs-native evaluator** (`evalAbsModuleGraph` + `runTranspiled`); the TypeValue AST interpreter is gone. Prefer a focused subpath over the full barrel:
 
@@ -16,9 +16,12 @@ Production evaluation is **Abs-native evaluator** (`evalAbsModuleGraph` + `runTr
 |---|---|
 | `@nudojs/service/analysis` | File analysis, diagnostics, call records, Abs module-graph eval |
 | `@nudojs/service/evaluator` | Host API surface (env/config/CallRecord) — not the eval engine |
+| `@nudojs/service/emit` | Contract, dts, case reports, and entry semantics |
+| `@nudojs/service/emit/projection` | Guard / zod schema / Standard Schema v1 validator projections (`projectGuard`, `projectSchema`, `projectStandard`) |
+| `@nudojs/service/migrate` | Optional conservative TypeScript→JavaScript migration planner/applier (`planMigration`, `applyMigration`, `verifyMigration`, `runMigrateCli`); CLI `nudo-migrate` is shipped by `nudojs` |
 | `@nudojs/service` | Full barrel (stable; analysis face) |
 
-Emit products live in `@nudojs/service/emit` (contract, dts, case reports). IDE surface lives in `@nudojs/lsp`; `@types` harvest in `@nudojs/harvester`.
+Emit products live in `@nudojs/service/emit` (contract, dts, case reports) with validator projections under `@nudojs/service/emit/projection`. IDE surface lives in `@nudojs/lsp`; `@types` harvest in `@nudojs/harvester`.
 
 Highlights:
 

@@ -206,12 +206,8 @@ This is a monorepo managed with [pnpm workspaces](https://pnpm.io/workspaces).
 |---|---|---|
 | [`@nudojs/core`](./packages/core) | Abs type system (`shape × term × pred × conf`) | stable |
 | [`@nudojs/parser`](./packages/parser) | Babel-based parser and directive extraction | stable |
-| [`nudojs`](./packages/nudojs) | Product CLI (bin `nudo`): check / test / contract / export / health / init | stable |
-| [`@nudojs/service`](./packages/service) | Analysis core + emit products (Abs-native analysis, evaluator host API, contract/dts projections, session caches) | stable |
-| [`@nudojs/guard`](./packages/guard) | Zero-import runtime guard projection for Nudo entries | experimental (0.x) |
-| [`@nudojs/schema`](./packages/schema) | Zod schema projection for Nudo entries | experimental (0.x) |
-| [`@nudojs/standard`](./packages/standard) | Standard Schema v1 projection for Nudo entries | experimental (0.x) |
-| [`@nudojs/migrate`](./packages/migrate) | Optional standalone TypeScript→JavaScript migration tool (`nudo-migrate`) | experimental (0.x) |
+| [`nudojs`](./packages/nudojs) | Product CLI (bins `nudo`, `nudo-migrate`): check / test / contract / export / health / init | stable |
+| [`@nudojs/service`](./packages/service) | Analysis core + emit products (Abs-native analysis, evaluator host API, contract/dts projections, guard/schema/standard projections, migrate tool, session caches) | stable |
 | [`@nudojs/lsp`](./packages/lsp) | Language Server Protocol server, with AI-agent `executeCommand` support | stable |
 | [`@nudojs/env`](./packages/env) | Built-in API environments (ES globals, Node, Web) loaded by `@nudo:env` | growing |
 | [`@nudojs/harvester`](./packages/harvester) | Harvests `.d.ts` declarations into Nudo env modules | growing |
@@ -229,15 +225,13 @@ parser ──────┐
 env ─────────┼→ core
 harvester ───┘
 
-service → core, parser, env, harvester
-guard   → core, service
-schema  → core, service, guard
-standard → core, service, guard
-migrate → core, parser, service
-nudojs  → core, parser, service, harvester, guard, schema, standard (product CLI, bin `nudo`)
+service → core, parser, env, harvester (emit: guard/schema/standard projections + migrate)
+nudojs  → core, parser, service, harvester (product CLI, bins `nudo` + `nudo-migrate`)
 lsp     → service, core, parser
 vite-plugin → core, service
 ```
+
+`@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` / `@nudojs/migrate` are not separate packages: the projection renderers live at `@nudojs/service/emit/projection`, and the migration library/CLI lives at `@nudojs/service/migrate` (bin `nudo-migrate` shipped by `nudojs`).
 
 ## Directives
 

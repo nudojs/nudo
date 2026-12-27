@@ -26,7 +26,8 @@
     }
   },
   "bin": {
-    "nudo": "./dist/index.js"
+    "nudo": "./dist/index.js",
+    "nudo-migrate": "./dist/migrate-cli.js"
   },
   "files": [
     "dist"
@@ -44,16 +45,12 @@
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
-    "@babel/generator": "^8.1.9",
     "@babel/types": "^8.1.8",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",
-    "@nudojs/guard": "workspace:*",
     "@nudojs/harvester": "workspace:*",
     "@nudojs/parser": "workspace:*",
-    "@nudojs/schema": "workspace:*",
     "@nudojs/service": "workspace:*",
-    "@nudojs/standard": "workspace:*",
     "commander": "^15.1.0"
   },
   "peerDependencies": {

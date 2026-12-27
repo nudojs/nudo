@@ -29,12 +29,6 @@
       "@nudojs/env/web": [
         "./packages/env/src/web.ts"
       ],
-      "@nudojs/guard": [
-        "./packages/guard/src"
-      ],
-      "@nudojs/guard/*": [
-        "./packages/guard/src/*"
-      ],
       "@nudojs/harvester": [
         "./packages/harvester/src"
       ],
@@ -47,23 +41,11 @@
       "@nudojs/lsp/*": [
         "./packages/lsp/src/*"
       ],
-      "@nudojs/migrate": [
-        "./packages/migrate/src"
-      ],
-      "@nudojs/migrate/*": [
-        "./packages/migrate/src/*"
-      ],
       "@nudojs/parser": [
         "./packages/parser/src"
       ],
       "@nudojs/parser/*": [
         "./packages/parser/src/*"
-      ],
-      "@nudojs/schema": [
-        "./packages/schema/src"
-      ],
-      "@nudojs/schema/*": [
-        "./packages/schema/src/*"
       ],
       "@nudojs/service": [
         "./packages/service/src"
@@ -71,14 +53,14 @@
       "@nudojs/service/*": [
         "./packages/service/src/*"
       ],
+      "@nudojs/service/emit/projection": [
+        "./packages/service/src/emit/projection/index.ts"
+      ],
       "@nudojs/service/evaluator": [
         "./packages/service/src/evaluator/evaluator-api.ts"
       ],
-      "@nudojs/standard": [
-        "./packages/standard/src"
-      ],
-      "@nudojs/standard/*": [
-        "./packages/standard/src/*"
+      "@nudojs/service/migrate": [
+        "./packages/service/src/migrate/index.ts"
       ],
       "nudojs": [
         "./packages/nudojs/src"

@@ -65,7 +65,7 @@ export default format;
 function runMigrate(args: string[], cwd: string): { status: number; stdout: string; stderr: string } {
   const r = spawnSync(
     join(repoRoot, "node_modules/.bin/tsx"),
-    [join(repoRoot, "packages/migrate/src/cli.ts"), ...args],
+    [join(repoRoot, "packages/service/src/migrate/cli.ts"), ...args],
     { cwd, encoding: "utf8", env: { ...process.env, NO_COLOR: "1" } },
   );
   return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };

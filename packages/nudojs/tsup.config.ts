@@ -19,7 +19,7 @@ import { defineConfig } from "tsup";
  * and rely on the createRequire banner below. commander stays external.
  */
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: ["src/index.ts", "src/migrate-cli.ts"],
   format: ["esm"],
   dts: true,
   clean: true,

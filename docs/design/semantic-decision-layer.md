@@ -1,13 +1,13 @@
 # Semantic Decision Layer
 
-> **Status**: implemented for core contract decisions + dts projection + guard / schema / standard v1 entry semantics (check/scan callers migrated; all three projection packages consume the same entry layer and shared Main-entry decision plan). Migrate v1 is a standalone package (`@nudojs/migrate`, `nudo-migrate`) outside the projection faces.
+> **Status**: implemented for core contract decisions + dts projection + guard / schema / standard v1 entry semantics (check/scan callers migrated; all three projection faces consume the same entry layer and shared Main-entry decision plan). Migrate v1 lives in `@nudojs/service/migrate` (`nudo-migrate` binary via `nudojs`) outside the projection faces.
 > **Owner modules**:
 > - core leaves: `packages/core/src/algebra/contract/entry-evidence.ts`, `packages/core/src/algebra/contract/decision.ts`
 > - projection decision layer: `packages/service/src/emit/semantic/` (public re-export from `@nudojs/service/emit`)
 >   - `entry-plan.ts` — shared Main-entry plan (arity, observed evidence, contract × HOF conjunction, param route/optional/widen, return resolution); consumed by both `dts-signature.ts::computeMainSignature` and `entry-semantics.ts::mainEntrySemantics`
 >   - `decisions.ts` — pure projection predicates, contract publication decision (`contractPublicationKind`, `contract*PublishedAbs`), widen provenance/OOB, projection-domain helpers
 >   - `param-slots.ts`, `entry-semantics.ts`, `projection-domain.ts` — shared declaration slot / entry / runtime-domain decisions consumed by guard / schema / standard (dts re-exports the moved slot helpers)
-> - renderers: `packages/guard/src/`, `packages/schema/src/`, `packages/standard/src/` (see [projection-guard.md](./projection-guard.md), [projection-validators.md](./projection-validators.md))
+> - renderers: `packages/service/src/emit/projection/guard/`, `packages/service/src/emit/projection/schema/`, `packages/service/src/emit/projection/standard/` (see [projection-guard.md](./projection-guard.md), [projection-validators.md](./projection-validators.md))
 > **Non-goal discipline**: Abs remains the sole type representation. No universal IR, no reading projections back into Abs.
 
 ## Problem
@@ -118,8 +118,8 @@ Core `contract/decision.ts` also centralizes non-renderer decisions: `isEnforced
   - `widen-leaf.ts` / `widen-rules.ts` / `widen.ts` — canonical dts widen implementation + single site dispatch;
   - `evidence.ts` — core evidence re-export + service route/contract-face decisions;
   - `contract-entry.ts` — contract-return review, seed fallback, `resolveDtsContractFace` / `shouldSeedDtsContractReturn`.
-- `packages/guard/src/` — guard v1 independent projection consumes `resolveEntrySemantics` / `resolveEntrySemanticsForContract` and `normalizeProjectionAbs`; renderer only maps normalized shapes to JS checks and emits fail-closed diagnostics for the unsupported subset.
-- `packages/schema/src/` and `packages/standard/src/` — schema (zod) and standard v1 consume the same `EntrySemantics` / `normalizeProjectionAbs` and shared guard support analysis/traversal; renderers only emit zod syntax / Standard Schema v1 checkers.
+- `packages/service/src/emit/projection/guard/` — guard v1 independent projection consumes `resolveEntrySemantics` / `resolveEntrySemanticsForContract` and `normalizeProjectionAbs`; renderer only maps normalized shapes to JS checks and emits fail-closed diagnostics for the unsupported subset.
+- `packages/service/src/emit/projection/schema/` and `packages/service/src/emit/projection/standard/` — schema (zod) and standard v1 consume the same `EntrySemantics` / `normalizeProjectionAbs` and shared guard support analysis/traversal; renderers only emit zod syntax / Standard Schema v1 checkers.
 - `dts-signature.ts`: `computeMainSignature` consumes `planMainEntry` (`buildHofConjunction`, arity/route/optional/widen/return decisions) and renders only TS text; `contractOnlySignature` shares `buildHofConjunction` and `contractPublicationKind`; contract-only param/return routes use `chooseContractOnly*Route`; widen sites use `widenForSite`; slot helpers and `predLiteralSet` / `unifyHofWithContract` are re-exported from semantic modules (no behavior change).
 - `dts-type.ts`: imports leaf `semantic/widen-leaf.ts` / `semantic/decisions.ts`; no direct `abs-widen` import.
 - `dts-function-emit.ts` / `dts-module-assembly.ts`: `contractParamsSupersedeHof`; module/param widen through `widenForSite`.
@@ -135,7 +135,7 @@ Core `contract/decision.ts` also centralizes non-renderer decisions: `isEnforced
 - `check.ts` skip-branch display-only contract-param map remains display construction (not enforcement position mapping).
 - `scan-injected-domain.ts` has only exact `paramNames` available and keeps its warning-level `contractLoad` severity; `contract-face.ts` stays exact-name-only (no formals).
 - Core check does not consume `resolveEntryAbs` for public-entry routing because it has no contract+observed public-entry resolver today; wiring it would be a new behavior decision, not a refactor.
-- Guard / schema / standard faces are implemented in `@nudojs/guard`, `@nudojs/schema`, and `@nudojs/standard`; each renders only the shared semantic `EntrySemantics` domain. Migrate v1 is a standalone tool (`@nudojs/migrate`, `nudo-migrate`) outside the projection faces. `check` assign widen remains its own canonical policy.
+- Guard / schema / standard faces are implemented in `@nudojs/service/emit/projection`; each renders only the shared semantic `EntrySemantics` domain. Migrate v1 lives in `@nudojs/service/migrate` (`nudo-migrate` binary via `nudojs`) outside the projection faces. `check` assign widen remains its own canonical policy.
 
 ## Projection faces (guard / schema / standard) and standalone migrate
 
@@ -146,7 +146,7 @@ Those projection faces call these layers instead of re-deciding:
 - dts site-specific widening → `widenForSite`; call-point observation → core `widenObservationAbs`;
 - tuple/optional/nullish semantics → `isCollapsibleTuple`, `isEmptyTupleShape`, `isOptionalParamSlot`, `optionalContractParamRenderAbs`, `optionalSlotValueAbs`, `dropUndefinedArmAbs`.
 
-Guard v1 (`projection-guard.md`), schema (zod), and standard (`projection-validators.md`) are implemented consumers of the same entry layer; the restored `validator:roundtrip` gate verifies generated guard / zod / standard artifacts against real runtime values. Migrate v1 (`@nudojs/migrate`, `nudo-migrate`) is standalone and does not consume projection entry semantics. The layer remains the shared decision substrate only.
+Guard v1 (`projection-guard.md`), schema (zod), and standard (`projection-validators.md`) are implemented consumers of the same entry layer in `@nudojs/service/emit/projection`; the restored `validator:roundtrip` gate verifies generated guard / zod / standard artifacts against real runtime values. Migrate v1 (`@nudojs/service/migrate`, `nudo-migrate`) is standalone and does not consume projection entry semantics. The layer remains the shared decision substrate only.
 
 ## Explicit non-goals
 

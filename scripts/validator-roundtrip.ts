@@ -885,11 +885,8 @@ async function main(): Promise<number> {
   const update = args.includes("--update");
   const asJson = args.includes("--json");
 
-  const zodDir = [
-    join(ROOT, "packages/schema/node_modules/zod"),
-    join(ROOT, "packages/service/node_modules/zod"),
-  ].find((p) => existsSync(p));
-  if (!existsSync(CLI) || !existsSync(TSX) || zodDir === undefined) {
+  const zodDir = join(ROOT, "packages/service/node_modules/zod");
+  if (!existsSync(CLI) || !existsSync(TSX) || !existsSync(zodDir)) {
     console.error(
       `validator-roundtrip: missing ${existsSync(CLI) ? (existsSync(TSX) ? "zod runtime" : "tsx runner") : "CLI entry"}; repo layout changed?`,
     );

@@ -38,12 +38,12 @@
 | [design/directive-scope.md](./design/directive-scope.md) | 指令作用域与抽取单源契约（函数级指令绑定最近 Function） | 现行 |
 | [design/nan-finite-contracts.md](./design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与关系补集累积（issue #185） | 已实施（2026-11-14；残余见文末） |
 | [design/architecture-debt.md](./design/architecture-debt.md) | A 类架构债台账（求值模型 / Abs 表示层欠账，A1–A11） | 现行台账 |
-| [design/projection-guard.md](./design/projection-guard.md) | Guard v1 投影（`@nudojs/guard`；支持矩阵、诊断、CLI 接线） | 现行（v1 已落地） |
-| [design/projection-validators.md](./design/projection-validators.md) | Schema (zod) v1 与 standard v1 投影（`@nudojs/schema` / `@nudojs/standard`；共享 guard 支持分析/遍历；migrate v1 独立包；往返门禁） | 现行（v1 已落地） |
+| [design/projection-guard.md](./design/projection-guard.md) | Guard v1 投影（`@nudojs/service/emit/projection`；支持矩阵、诊断、CLI 接线） | 现行（v1 已落地） |
+| [design/projection-validators.md](./design/projection-validators.md) | Schema (zod) v1 与 standard v1 投影（`@nudojs/service/emit/projection`；共享 guard 支持分析/遍历；migrate v1 在 `@nudojs/service/migrate`；往返门禁） | 现行（v1 已落地） |
 | [design/projection-support-matrix.md](./design/projection-support-matrix.md) | **跨面支持矩阵与诊断口径单一索引**：dts / guard / schema / standard / migrate 的支持子集、失败关闭、诊断码、legacy-only 通道与实验面清单 | 现行 |
 | [design/semantic-decision-layer.md](./design/semantic-decision-layer.md) | 语义决策层（evidence 优先级 / widen 策略 / 共享 Main-entry plan / runtime 域归一化） | 现行 |
 | [design/ecosystem-rebuild-roadmap.md](./design/ecosystem-rebuild-roadmap.md) | 生态能力重建路线（guard / schema / standard / migrate） | 现行（四者 v1 已落地） |
-| [design/release-strategy.md](./design/release-strategy.md) | 重建生态面的版本与兼容策略（living policy；独立 `@nudojs/migrate` 状态） | 现行 |
+| [design/release-strategy.md](./design/release-strategy.md) | 重建生态面的版本与兼容策略（living policy；`nudo-migrate` 状态） | 现行 |
 
 ### 决策记录（ADR）
 

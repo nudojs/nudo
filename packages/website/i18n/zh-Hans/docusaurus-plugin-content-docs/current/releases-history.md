@@ -20,14 +20,6 @@ slug: /releases-history
 
 ## @nudojs/lsp 1.12.0 {#pkg-lsp}
 
-## @nudojs/guard 0.3.0 {#pkg-guard}
-
-## @nudojs/schema 0.3.0 {#pkg-schema}
-
-## @nudojs/standard 0.3.0 {#pkg-standard}
-
-## @nudojs/migrate 0.3.0 {#pkg-migrate}
-
 ## @nudojs/env 0.6.0 {#pkg-env}
 
 ## @nudojs/harvester 0.6.12 {#pkg-harvester}

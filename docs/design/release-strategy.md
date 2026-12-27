@@ -6,14 +6,14 @@ This note records how the post-rebuild ecosystem surfaces are versioned and what
 
 ## Export format stability
 
-`nudo export` is one CLI verb with four formats. `dts` stays on the stable `nudojs` 1.x line; the runtime validator projections are separate pre-1.0 packages built on the shared semantic layer ([`projection-guard.md`](./projection-guard.md), [`projection-validators.md`](./projection-validators.md)).
+`nudo export` is one CLI verb with four formats. `dts` stays on the stable `nudojs` 1.x line; the runtime validator projections are embedded in `@nudojs/service/emit/projection` (no separate packages) built on the shared semantic layer ([`projection-guard.md`](./projection-guard.md), [`projection-validators.md`](./projection-validators.md)).
 
 | Surface | Package line | Status / compatibility |
 |---|---|---|
 | `--format dts` (default) | `nudojs` 1.x (with `@nudojs/service` 1.x) | **Stable.** TypeScript and JavaScript inputs use the same one-way Abs/contract dts projection (TS type annotations are not read; no tsc declaration authority or validity gate; no runtime `typescript` dependency). Output is a one-way projection of Abs; TS-only exports are not projected and are named in `unpublishedExports`. `.d.ts` shape and CLI flag changes follow [`../versioning.md`](../versioning.md). |
-| `--format guard` | `@nudojs/guard` 0.x | **Experimental (v1 supported subset; pre-1.0).** `projectGuard` emits zero-import ESM runtime validators. Minor releases may break until the 1.x freeze. |
-| `--format schema` | `@nudojs/schema` 0.x | **Experimental (v1 supported subset; pre-1.0).** `projectSchema` emits a zod ESM module; the dialect is fixed to `zod` (`--dialect zod`), and the consumer supplies the `zod` runtime. |
-| `--format standard` | `@nudojs/standard` 0.x | **Experimental (v1 supported subset; pre-1.0).** `projectStandard` emits zero-import Standard Schema v1 objects. |
+| `--format guard` | `@nudojs/service/emit/projection` (`nudojs` CLI) | **Experimental sub-surface.** `projectGuard` emits zero-import ESM runtime validators. |
+| `--format schema` | `@nudojs/service/emit/projection` (`nudojs` CLI) | **Experimental sub-surface.** `projectSchema` emits a zod ESM module; the dialect is fixed to `zod` (`--dialect zod`), and the consumer supplies the `zod` runtime. |
+| `--format standard` | `@nudojs/service/emit/projection` (`nudojs` CLI) | **Experimental sub-surface.** `projectStandard` emits zero-import Standard Schema v1 objects. |
 
 Shared export contract:
 
@@ -29,12 +29,12 @@ Shared export contract:
 
 - The old `schema-generator` / `standard-schema` / `projection-policy` paths and the old monolithic migrate implementation were removed; `--format all` was not restored.
 - The rebuilt validator formats (`guard` / `schema` / `standard`) and their flags are additive CLI surface on `nudojs`; `dts` behavior remains the stable default.
-- On 1.x packages, removing or renaming CLI formats/flags or changing defaults is **major** under [`../versioning.md`](../versioning.md); additive formats/flags are minor. The pre-1.0 projection packages may break in minor releases.
+- On 1.x packages, removing or renaming CLI formats/flags or changing defaults is **major** under [`../versioning.md`](../versioning.md); additive formats/flags/exports are minor. The validator projections remain an experimental sub-surface within `@nudojs/service` / `nudojs`.
 - Changes to shipped public surfaces require a changeset; docs-only changes do not.
 
 ## Migrate status
 
-`@nudojs/migrate` (`0.x`) has landed as an **optional standalone package/CLI** (`nudo-migrate`) built on public parser/core/service APIs and Babel, with zero `@nudojs/core/internal` imports. It is **not** an adoption requirement and **not** a core CLI verb: `nudo` still exposes only `check` / `test` / `contract` / `export` / `health` / `init`; do not claim `nudo migrate` behavior or compatibility.
+`@nudojs/service/migrate` (library) and the `nudo-migrate` binary (shipped by `nudojs`) form the **optional migration tool** built on public parser/core/service APIs and Babel, with zero `@nudojs/core/internal` imports. It is **not** an adoption requirement and **not** a core CLI verb: `nudo` still exposes only `check` / `test` / `contract` / `export` / `health` / `init`; do not claim `nudo migrate` behavior or compatibility.
 
 The v1 surface covers:
 
@@ -46,8 +46,8 @@ Migrate does no type inference/checking, never auto-accepts contracts, never del
 
 ## Version & compatibility policy
 
-- Packages version independently; rules live in [`../versioning.md`](../versioning.md). Stable lines are SemVer 1.x; pre-1.0 packages (including `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard`, `@nudojs/migrate`, and env/harvester) may break in minor releases.
-- **1.0 freeze gate (decided 2026-12-27)**: `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` / `@nudojs/migrate` remain 0.x experimental until there is at least one real external adoption plus `validator:roundtrip` / real-package CI gate evidence. Only then evaluate freezing 1.0; before that, minor releases may break.
+- Packages version independently; rules live in [`../versioning.md`](../versioning.md). Stable lines are SemVer 1.x; pre-1.0 packages (including `@nudojs/env` and `@nudojs/harvester`) may break in minor releases.
+- **1.0 freeze gate (decided 2026-12-27)**: the embedded validator projections (`@nudojs/service/emit/projection`) and migration tool (`@nudojs/service/migrate` / `nudo-migrate`) remain experimental surfaces until there is at least one real external adoption plus `validator:roundtrip` / real-package CI gate evidence. Only then evaluate freezing their public API surface.
 - Major releases are gated fail-closed (`scripts/gate-major.mjs` via `workflow_dispatch` `confirm_major`); do not bypass the human gate.
 - Generated artifacts are views, not source of truth: compatibility guarantees apply to documented CLI/API output shapes and pinned fixtures, not to internal module layout.
 

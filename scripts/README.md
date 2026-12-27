@@ -31,7 +31,7 @@
 | `check-hygiene.mjs` | 静态卫生门禁（空 catch / 测试 harness / console.log / LSP 遍历白名单 / 已发布包清单） | `lint:hygiene` |
 | `check-test-names.mjs` | 测试文件名不得带缺陷/批次编号 | `lint:hygiene` |
 | `check-test-structure.mjs` | 测试 BDD 结构门禁（describe/it 组织、空场景、重复标题） | `lint:hygiene` |
-| `ci-publish.mjs` | 发布前门禁 + OIDC 准备 + `changeset publish` | `.github/workflows/release.yml` 的 `publish-script`（`ci:publish`） |
+| `ci-publish.mjs` | 发布前门禁 + 新包首次发布 bootstrap（`NPM_BOOTSTRAP_TOKEN`，缺包名时先校验再发布）+ OIDC 准备 + `changeset publish` | `.github/workflows/release.yml` 的 `publish-script`（`ci:publish`）与 beta publish |
 | `coverage-floors.mjs` | 打印逐包覆盖率与建议地板值 | `.github/workflows/ci.yml` nightly 的 `coverage:floors` |
 | `env-coverage-baseline.ts` | env / Node API 覆盖基线：生成报告 + `--check` 门禁 | `coverage:env`（`ci.yml`） |
 | `face-matrix.ts` | 构造 × 面矩阵（check 签名 / dts 文本 / 自编译 / 消费方编译）+ 基线棘轮，`--update` 重写基线 | `face:matrix` |
