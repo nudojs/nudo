@@ -59,7 +59,7 @@
 | **B5** | 词法绑定 cell 化残余 fail-closed 形态：直接 `eval`/`with`、ESM target 导出绑定、自引用 classic `for (let …)` header、非函数体嵌套块函数声明、`export default` 函数/类声明、`delete`/未知 LVal | 词法绑定 cell 化已默认开启（opt-out 保留），主流捕获可变绑定、classic `for`/`for-of/in`、函数/类声明与模块顶层 `for (var …)` 已覆盖；上述形态继续按既有保守/fail-closed 路径，现行边界以 `limitations.md` §1.4「Phase 4 词法绑定 cell 化」为准。 | 暂缓。仅按真实采用/`nudo:unsupported-syntax` 失败证据**逐形态**评估并保留 fail-closed；不重启整包 cell 化。 |
 | **B7** | 大型工具依赖图求值器的开放残余：生成器 fallback 全量 CPS / 任意宿主副作用时间轴、经典不可变 store-passing（模型 A）、`maxHeapBytes` 累计估算边界 | 事务堆 + cell-backed 词法位置 + 快照路径复制与协作预算已收口；仍未做：生成器 fallback 全量 CPS 与任意宿主副作用时间轴、经典不可变 store-passing；`maxHeapBytes` 是确定性累计估算而非 live RSS（不探测 GC/宿主内存，见 `limitations.md` §1.4 与 `store-passing-evaluation.md` §8–§10）。 | 暂缓。触发：具体采用/沙箱或生成器/宿主副作用 soundness 阻塞、需要 live 堆/资源硬保证，或决定投入经典不可变 store-passing/CPS 架构时再评估；不因既有基线或单次大图整核重写。 |
 | **B8** | LSP 契约面深化与持久项目图：契约 hover/completion 深化、workspace 全量契约补全/重构、持久增量项目图 | P3.6 workspace diagnostics（有界扫描）、P3.9 契约形参驱动成员补全、P4.3 workspace/document pull 增量（`resultId`/`previousResultId`、stale cache 修复）已落地；更深的编辑器面按真实采用证据扩展 | 暂缓。触发：真实编辑器采用反馈需要具体交互能力；持久项目图归 P4 性能项 |
-| **B9** | 生态与外延：guard/schema/standard/migrate 稳定版 1.0；Vite 插件/编辑器客户端进一步集成；公开成功案例（S3）；Vite/React 之外的适配包 | guard/schema/standard/migrate 当前 0.x / experimental（`release-strategy.md`）；Vite 依赖 watch/HMR 已落地；公开成功样板需外部包愿意公开（原 S3 条件）；真实仓库 ms/yargs 复测仅为记录、不阻塞 | 暂缓（需 owner/外部证据）。稳定版见 D4 |
+| **B9** | 生态与外延：guard/schema/standard/migrate 稳定版 1.0；Vite 插件/编辑器客户端进一步集成；公开成功案例（S3）；Vite/React 之外的适配包 | guard/schema/standard/migrate 当前 0.x / experimental（`release-strategy.md`）；Vite 依赖 watch/HMR 已落地；公开成功样板需外部包愿意公开（原 S3 条件）；真实仓库 ms/yargs 复测仅为记录、不阻塞 | 暂缓（需外部采用证据）。1.0 门槛已定：见 `release-strategy.md`「Version & compatibility policy」 |
 | **B10** | 沙箱与不可信 PR：非 Linux / 无 bwrap 原生沙箱与自定义 seccomp；不可信 PR 默认流水线集成；更强 OS 级隔离/容器配方 | 可信 JS 已有 worker + Node 权限模型 + Linux bwrap OS 沙箱（P2.9/P2.10/P2.12）；文档明确非跨平台、非默认不可信执行；`--isolated` 已提供无密钥一次性 runner 防线 | 暂缓。触发：安全评审或 runner 平台支持要求；不宣称 default sandbox |
 | **B11** | 契约 `klass` 多继承/mixin；类值在 guard/schema/standard 的运行时校验投影；`view`/`internal`/`symbolKey` 契约形状 | 单继承 `{ extends }` 已支持；多继承/mixin、类值 validator 面、`view/internal/symbolKey` 当前 fail-closed / 未支持；无采用证据 | 暂缓（按采用证据）。当前 fail-closed 行为已写入 `refine-derivation.md` / `projection-support-matrix.md` |
 | **B12** | DX backlog：S4 `analysis.mode=all` 大仓 IDE 体验；S3 公开成功样板 | 默认 `mode=exports`；`mode=all` 仍可用但大仓体验未专门优化；S3 依赖外部公开包 | 暂缓。S4 触发：明确用户需要脚本级全量分析；S3 触发：覆盖报告达标且有外部包愿意公开 |
@@ -76,7 +76,7 @@
 | **B5** | 补齐残余 fail-closed 形态（除直接 `eval`/`with` 外：ESM target 导出、自引用 classic `for (let …)` header、非函数体嵌套块函数、`export default` 函数/类、`delete`/未知 LVal）可减少 `nudo:unsupported-syntax` 拒析和保守回落，提高真实 JS 覆盖；按形态收益有限。 | 每形态需专门语义/协议支持（ESM live binding、Annex B、TDZ/CreatePerIterationEnvironment 等），建模不完整会漏写或错误传播；失败须保持保守/fail-closed；无真实采用证据时收益不足，且不应重启整包 cell 化。 |
 | **B7** | 补全生成器 fallback 全量 CPS / 任意宿主副作用时间轴，或采用经典不可变 store-passing（模型 A）以统一工作/堆边界，使资源可预测并为后续求值器改造提供基座；长期看是解决求值器资源边界与一致性的架构投资。 | core 求值语义全面重写，影响 try/catch、throw、循环、递归、生成器、异步和控制流顺序；continuation 分配可能增加开销和内存，常见负载不排除变慢；迁移期需双求值器或锁步测试，难以回滚；当前缺少直接基准证明该改造收益；`maxHeapBytes` 现为确定性累计估算，换 live 堆保证亦需独立设计。 |
 | **B8** | 持久增量项目图减少重启后的重复分析；workspace 契约 hover/completion/重构与更深的契约形参补全提升多包 IDE 生产率，降低手工查找和修改契约的成本。 | 持久图需跨编辑、配置、包、loader、env 做失效，陈旧状态会给出错误补全/诊断；磁盘和内存增长、源码保留与淘汰机制需设计；workspace 全量操作易长耗时、竞态和批量错误重构；契约与 LSP/投影矩阵耦合及测试面扩大。 |
-| **B9** | 1.0 为 guard/schema/standard/migrate 提供 semver 稳定承诺，提升外部采用信心；更多 Vite/编辑器集成、适配包和公开案例扩展生态、反馈和可验证的成功路径。 | 1.0 冻结 API/协议，后续演进需要兼容层或大版本；适配和深度集成扩大版本矩阵、CI 和支持成本；公开案例依赖外部仓库并承担持续维护、版本漂移和公开承诺；1.0 本身需 D4 owner 决策。 |
+| **B9** | 1.0 为 guard/schema/standard/migrate 提供 semver 稳定承诺，提升外部采用信心；更多 Vite/编辑器集成、适配包和公开案例扩展生态、反馈和可验证的成功路径。 | 1.0 冻结 API/协议，后续演进需要兼容层或大版本；适配和深度集成扩大版本矩阵、CI 和支持成本；公开案例依赖外部仓库并承担持续维护、版本漂移和公开承诺；1.0 受外部采用门槛约束（见 `release-strategy.md`）。 |
 | **B10** | 让不可信代码在 macOS、Windows、无 `bwrap` Linux 或自定义 seccomp 环境也可安全分析；保护文件、网络和凭据；支持不可信 PR 默认流水线，扩大安全场景。 | OS 专属沙箱实现复杂，逃逸或配置错误会产生错误的安全感；严格隔离可能破坏合法文件系统/网络/子进程代码并增加开销；seccomp 配置与 Node/平台版本耦合；默认流水线接入增加误拒、运维和安全评审负担。 |
 | **B11** | 支持 `klass` 多继承/mixin、类值在 guard/schema/standard 的运行时校验和 `view`/`internal`/`symbolKey` 契约形状，减少 fail-closed 拒析，提高契约表达力和迁移覆盖。 | 多继承/mixin 需定义线性化、冲突、override、构造器和静态成员规则，语法和校验复杂度上升；类值跨 realm/prototype/转译验证易误判；internal/view/symbolKey 与 dts/运行时语义不完全对称，可能不可投影或泄漏内部信息；扩展 API hash、缓存、生成代码和投影支持矩阵维护面。 |
 | **B12** | S4 优化大仓 `mode=all` 下脚本/无 export 文件的 IDE/Vite 延迟、内存和 OOM 风险，减少通过 `include/exclude` 绕过和模式切换；S3 提供真实外部案例、采用信心、反馈和可复现样板。 | S4 采用延迟、节流、后台扫描、取消或淘汰时可能造成诊断延迟/不完整、编辑器竞态、后台 CPU/RSS 增长及重算；用过滤限制文件会改变 `mode=all` 完整语义；需同步维护 LSP/Vite/CLI 行为。S3 依赖外部包，版本漂移、维护、支持与公开承诺成本高。 |
@@ -100,11 +100,13 @@
 
 ---
 
-## 4. 需 owner 裁决
+## 4. Owner 裁决记录
 
-| ID | 事项 | 选项 / 说明 |
+| ID | 事项 | 决议 |
 |---|---|---|
-| **D4** | guard / schema / standard / migrate 升 1.0 的稳定性标准与发布门槛 | 当前 `release-strategy.md` 标 0.x experimental（minor 可破坏）。需 owner 定：验收门禁（validator:roundtrip、真实包采用证据）、breaking 政策与时间表；未定前保持 experimental |
+| **D4** | guard / schema / standard / migrate 升 1.0 的稳定性标准与发布门槛 | **已裁决（2026-12-27）**：保持 0.x experimental，直到至少有一个外部真实采用案例，并具备 validator:roundtrip / real-package CI 门禁证据后再评估 1.0 冻结；未达门槛前 minor 仍可破坏（见 `release-strategy.md`）。 |
+| **B7** | 生成器 fallback 全量 CPS / 经典不可变 store-passing / live 堆硬保证 | **已确认暂缓（2026-12-27）**：维持当前事务堆 + cell + 局部时序路线，只在具体阻塞/证据出现后重启。 |
+| **B10** | 不可信 PR / 跨平台原生沙箱 | **已确认暂缓（2026-12-27）**：维持可信代码库/受控 runner 边界；Linux+bwrap 为限定平台能力，非默认不可信执行。 |
 
 ---
 

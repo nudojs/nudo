@@ -47,6 +47,7 @@ Migrate does no type inference/checking, never auto-accepts contracts, never del
 ## Version & compatibility policy
 
 - Packages version independently; rules live in [`../versioning.md`](../versioning.md). Stable lines are SemVer 1.x; pre-1.0 packages (including `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard`, `@nudojs/migrate`, and env/harvester) may break in minor releases.
+- **1.0 freeze gate (decided 2026-12-27)**: `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` / `@nudojs/migrate` remain 0.x experimental until there is at least one real external adoption plus `validator:roundtrip` / real-package CI gate evidence. Only then evaluate freezing 1.0; before that, minor releases may break.
 - Major releases are gated fail-closed (`scripts/gate-major.mjs` via `workflow_dispatch` `confirm_major`); do not bypass the human gate.
 - Generated artifacts are views, not source of truth: compatibility guarantees apply to documented CLI/API output shapes and pinned fixtures, not to internal module layout.
 
