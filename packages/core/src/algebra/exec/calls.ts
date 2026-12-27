@@ -422,10 +422,9 @@ function processLazyBatchWrite(batch: LazySnapshotBatch, target: HeapWriteTarget
   const localSourceReach = new Map<Abs, LazyViewReach>();
   const kept: PendingGroup[] = [];
   for (const group of batch.groups) {
-    if (!groupHasPendingView(batch, group)) {
-      batch.groupReach.delete(group as object);
-      continue;
-    }
+    // Cached reachability is the common path after the first few writes: a
+    // fresh target is almost never reachable, and checking the cached set is
+    // O(1) vs dereferencing every pending WeakRef on every write.
     const cached = batch.groupReach.get(group as object);
     if (cached !== undefined) {
       if (cached.has(targetObj)) {
@@ -434,6 +433,10 @@ function processLazyBatchWrite(batch: LazySnapshotBatch, target: HeapWriteTarget
         continue;
       }
       kept.push(group);
+      continue;
+    }
+    if (!groupHasPendingView(batch, group)) {
+      batch.groupReach.delete(group as object);
       continue;
     }
     const result = groupReachesTarget(batch, group, target, localSourceReach);

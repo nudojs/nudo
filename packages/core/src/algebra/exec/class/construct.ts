@@ -16,7 +16,7 @@ import type { Abs } from "../../abs.ts";
 import { abs, unknown, never, litValue, strLit, isAbsLike, numLit, markArrayView } from "../../abs.ts";
 import { assertNeverShape } from "../../check/shape-kinds.ts";
 import { joinAbs, objOf, getSlot, setSlot, setInstanceProto, type Slot } from "../../objects.ts";
-import { markFreshInstance } from "../../key/instance-id.ts";
+import { markFreshInstance, retagFreshInstance } from "../../key/instance-id.ts";
 import { hostBuiltinCtorOf, evalClassChain, isBuiltinProtoName } from "../runtime/members.ts";
 import {
   protoBrandAbs,
@@ -1470,7 +1470,7 @@ export function $new(
     }
     // R2b：每次 new 产出新实例——brand 形打新鲜实例标（=== 折 false；
     // 构造器 return 既有对象时重打只改该 Abs 引用的 id，别名恒等不受影响）
-    return inst.shape.k === "brand" ? markFreshInstance(inst) : inst;
+    return inst.shape.k === "brand" ? retagFreshInstance(inst) : inst;
   } finally {
     popCtorFrame();
   }

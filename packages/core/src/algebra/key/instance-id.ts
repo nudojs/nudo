@@ -75,8 +75,18 @@ export function migrateExternalSource(from: Abs, to: Abs): void {
   if (isExternallySourced(from)) markExternalObject(to);
 }
 
-/** 创建事件打标：调用点须确保该 Abs 是本事件新产出的对象值 */
+/** 创建事件打标：调用点须确保该 Abs 是本事件新产出的对象值。
+ *
+ * 新产出的对象不在任何既存快照/堆事务基线里，因此不需要触发写屏障；
+ * 该快速路径避免每次对象字面量/数组/实例创建都唤醒懒快照观察者。对既有
+ * 对象重打标（例如构造器返回既有对象）须走 {@link retagFreshInstance}。 */
 export function markFreshInstance(a: Abs): Abs {
+  instanceIds.set(a as object, ++instanceIdSeq);
+  return a;
+}
+
+/** 对既有对象的创建事件重打标：先通知写屏障以保留堆事务/快照回滚语义。 */
+export function retagFreshInstance(a: Abs): Abs {
   noteHeapWrite(a);
   instanceIds.set(a as object, ++instanceIdSeq);
   return a;

@@ -145,7 +145,7 @@ import { DIAG } from "../../../diagnostics/diag-codes.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { getEvalClass, lookupClassValue, fnProtoOf, fnPrototypeSlotOf, classSpecOfAbs, type EvalClassSpec } from "../../../state/class-registry.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
-import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
+import { markFreshInstance, retagFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
 import { NudoThrow, undef, isOobUndef, throwStrictWrite, throwNullishWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../../../state/runtime-state.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import "../ops.ts";
@@ -1225,7 +1225,7 @@ function getBrandMember(ctx: GetCtx): Abs | undefined {
         // 使 `p === t` / getter 内 `this === t` 折确定 false（此前不可判）。
         // 构造点（makeProxyAbs）打标更正确——越界（builtins/error/
         // error-family.ts），此处补最小可判面。
-        if (freshInstanceIdOf(o) === undefined) markFreshInstance(o);
+        if (freshInstanceIdOf(o) === undefined) retagFreshInstance(o);
         const trap = proxyTrapOf(parts.handler, "get");
         if (trap.k === "fn") {
           // Bug 149：符号键的陷阱实参是真 symbol（规范 PropertyKey），不是 "@@X" 串
