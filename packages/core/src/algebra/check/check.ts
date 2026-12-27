@@ -70,6 +70,8 @@ import { extractFn, generalizeFromAst } from "../generalize.ts";
 import { formalParamSignatureNames } from "../format/param-surface.ts";
 import { canSkipLiteralCallScan } from "../key/fn-fp.ts";
 import {
+  beginDepFingerprintEpoch,
+  endDepFingerprintEpoch,
   extractAllLoadSpecs,
   type LoadDepsFingerprint,
 } from "../key/load-deps-fp.ts";
@@ -197,9 +199,17 @@ export function checkSource(
   // 嵌套调用（analyzeFile 内 / 宿主外层已开作用域）零开销复用外层 store。
   // 契约解析会话总是按 checkSource 新开：即使宿主在更外层开了 collector
   // 作用域，两次 check 也不得共享契约缓存 / 诊断 / 跨模块面注册表。
-  return runWithCollectorScopeSync(() =>
-    runWithContractSessionSync(() => checkSourceInScope(filePath, source, phi, opts)),
-  );
+  return runWithCollectorScopeSync(() => {
+    // One synchronous check is a read-only window: package-contract resolution,
+    // module resolution and external generalize summaries may be memoized for
+    // the duration of this call without ever crossing a file write.
+    beginDepFingerprintEpoch();
+    try {
+      return runWithContractSessionSync(() => checkSourceInScope(filePath, source, phi, opts));
+    } finally {
+      endDepFingerprintEpoch();
+    }
+  });
 }
 
 const checkSourceInScope = makeCheckSourceScope(checkSourceInner);

@@ -20,7 +20,12 @@ import { collectEvalGateFailures } from "./check-issues.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
 import { noteEnvPathDeps } from "./env-path-deps.ts";
 import { absolutizeEnvSpec, preloadPathEnvs } from "./evaluator/env-loader.ts";
-import { analysisCacheGet, analysisCacheSet } from "./analysis-file-cache.ts";
+import {
+  analysisCacheGet,
+  analysisCacheSet,
+  clearAnalysisFileCacheStale,
+  isAnalysisFileCacheStale,
+} from "./analysis-file-cache.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import {
   isAnalysisMemoryBudgetArmed,
@@ -306,6 +311,9 @@ export function analyzeFile(
       ),
     );
     const autoBind = contractConfig(projectConfig?.config).autoBind;
+    // 宿主软失效（dirty set）后先重算一次真实依赖指纹：内容等价（例如只改
+    // 注释/空白，稳定键未变）仍可命中旧结果；真实变更则键变而 miss。
+    const revalidate = isAnalysisFileCacheStale(filePath);
     const k = analysisFileCacheKey(
       filePath,
       source,
@@ -318,6 +326,7 @@ export function analyzeFile(
       caseMode,
       // --both-paths 是独立观察面：合成 case 进台账 ⇒ 与默认互斥面分开缓存
       alsoSynthesizeCases,
+      revalidate,
     );
     // Cancelled/budget-aborted analysis must not be served from or written to
     // the memo: the conservative unknown result is not a definitive answer.
@@ -325,6 +334,7 @@ export function analyzeFile(
     if (!k.noCache && !abortedAtEntry) {
       const hit = analysisCacheGet<AnalysisResult>(k.filePath, k.source, k.auxKey);
       if (hit !== undefined) {
+        if (revalidate) clearAnalysisFileCacheStale(filePath);
         return cloneAnalysisResult(hit);
       }
     }
@@ -359,6 +369,7 @@ export function analyzeFile(
     }
     if (!k.noCache && !abortedAtEntry && !isEvalRuntimeAborted()) {
       analysisCacheSet(k.filePath, k.source, k.auxKey, result);
+      if (revalidate) clearAnalysisFileCacheStale(filePath);
     }
     return cloneAnalysisResult(result);
     }),

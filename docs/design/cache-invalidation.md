@@ -49,7 +49,11 @@
 - **常规编辑**（含传递依赖编辑；mtime/size/内容任一变）：内容指纹层自然 miss，宿主不逐出也能看到新 dep。
   依赖内容按 **`stableAnalyzeKeySource`** 投影进键（ABS-18）⇒ 只改依赖**尾部无 `@nudo`
   的注释/空白**不翻转指纹，依赖链可命中复用；`@nudo` 指令与真实代码变化照旧 miss。
-- **宿主逐出仍是义务**——见 §2 残余缺口与 path-env 投毒。
+- **宿主逐出仍是义务**——见 §2 残余缺口与 path-env 投毒。其中
+  `evictAnalysisCachesForFiles` 对整文件 `analysisFileCache` 采用**软失效**：
+  保留条目并标 stale，下次 `analyzeFile` 先绕过 `depGraphFiles` 重算一次真实
+  依赖指纹（`forceFresh`），稳定键未变（如只改注释/空白）则复用旧结果，真实编辑
+  则键变重算；LSP 等直接调用 `evictAnalysisFileCacheForFiles` 仍是硬删除。
 
 ### 1.4 `absModuleCache` 子树内容指纹（DESIGN-002 单一失效源）
 
@@ -136,7 +140,7 @@ Phase 2 模块导出摘要 / Phase 3 类实例摘要 / Phase 4 磁盘跨进程�
 
 | API | 语义 | 何时用 |
 |---|---|---|
-| `evictAnalysisCachesForFiles(entryPaths)` | 按**入口**（dependents）定向逐出 service 层缓存（含 `evictDepGraphFiles` 按变更文件逐出依赖图事实），并 **`clearPathEnvCaches()`** | 依赖内容变更，脏集=以这些文件为入口的 dependents / ABS-18 watch 传真实变更文件 |
+| `evictAnalysisCachesForFiles(entryPaths)` | 按**入口**（dependents）定向逐出 service 层缓存（含 `evictDepGraphFiles` 按变更文件逐出依赖图事实；整文件 analysis 条目为软失效、下次 fresh 指纹复核），并 **`clearPathEnvCaches()`** | 依赖内容变更，脏集=以这些文件为入口的 dependents / ABS-18 watch 传真实变更文件 |
 | `clearAnalysisSessionCaches()` | 清空 service + core 会话 memo（不含 AST LRU） | watch 批前 / vite buildStart / 测试隔离 |
 | `resetAllAnalysisCaches()` | 再丢 AST LRU | 进程复用 / 彻底重置 |
 | `getAnalysisSession().evictForDependents(files)` | 同 `evictAnalysisCachesForFiles` | CLI watch 等 session 宿主 |

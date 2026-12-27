@@ -25,6 +25,7 @@ import { clearEvalCache, evictEvalCacheForFiles, trimEvalCache } from "./eval-ru
 import {
   clearAnalysisFileCache,
   evictAnalysisFileCacheForFiles,
+  markAnalysisFileCacheStaleForFiles,
   trimAnalysisFileCache,
 } from "./analysis-file-cache.ts";
 import {
@@ -55,7 +56,7 @@ import type { NudoConfig } from "./evaluator/config.ts";
 export function evictAnalysisCachesForFiles(files: string[]): void {
   if (files.length === 0) return;
   evictEvalCacheForFiles(files);
-  evictAnalysisFileCacheForFiles(files);
+  markAnalysisFileCacheStaleForFiles(files);
   evictFnAnalysisCacheForFiles(files);
   evictAbsModuleCacheFiles(files);
   evictDepGraphFiles(files);

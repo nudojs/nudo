@@ -20,9 +20,13 @@ type Entry = {
 };
 
 const analysisByFile = new BoundedLruMap<Entry>(getSessionCacheLimits().maxFiles);
+/** Paths whose entry was soft-invalidated by the host: revalidate with a fresh
+ * dependency fingerprint before reusing; unchanged content may hit again. */
+const staleFiles = new Set<string>();
 
 export function clearAnalysisFileCache(): void {
   analysisByFile.clear();
+  staleFiles.clear();
 }
 
 export function getAnalysisFileCacheSize(): number {
@@ -55,7 +59,36 @@ export function analysisCacheSet(filePath: string, source: string, auxKey: strin
 export function evictAnalysisFileCacheForFiles(files: string[]): number {
   let n = 0;
   for (const f of files) {
-    if (analysisByFile.delete(stablePathKey(f))) n++;
+    const key = stablePathKey(f);
+    staleFiles.delete(key);
+    if (analysisByFile.delete(key)) n++;
   }
   return n;
+}
+
+/**
+ * Soft invalidation for host dirty sets: keep the cached result, but require
+ * the next analysis to recompute its dependency fingerprint from disk/loader
+ * before it may reuse the entry. An inert edit (comment/whitespace-only) then
+ * revalidates to the same key and reuses the result; a semantic edit changes
+ * the key and recomputes like a full eviction.
+ */
+export function markAnalysisFileCacheStaleForFiles(files: string[]): number {
+  let n = 0;
+  for (const f of files) {
+    const key = stablePathKey(f);
+    if (analysisByFile.has(key) && !staleFiles.has(key)) {
+      staleFiles.add(key);
+      n++;
+    }
+  }
+  return n;
+}
+
+export function isAnalysisFileCacheStale(filePath: string): boolean {
+  return staleFiles.has(stablePathKey(filePath));
+}
+
+export function clearAnalysisFileCacheStale(filePath: string): void {
+  staleFiles.delete(stablePathKey(filePath));
 }

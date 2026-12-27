@@ -71,6 +71,8 @@ export function analysisFileCacheKey(
   caseMode: DirectiveCaseMode = "all",
   /** --both-paths：独立观察面（合成 case 进台账）⇒ 与默认互斥面分开缓存 */
   alsoSynthesizeCases?: AlsoSynthesizeCases,
+  /** 软失效条目复核：依赖指纹绕过 depGraphFiles 命中，真正重读当前内容 */
+  forceFreshDeps?: boolean,
 ): { filePath: string; source: string; auxKey: string; noCache?: boolean } {
   let cases = "-";
   if (activeCases && activeCases.size > 0) {
@@ -122,7 +124,12 @@ export function analysisFileCacheKey(
   let depSeg = "-";
   let noCache = false;
   try {
-    const fp = loadModuleDepsFingerprint(source, effectiveLoader, filePath);
+    const fp = loadModuleDepsFingerprint(
+      source,
+      effectiveLoader,
+      filePath,
+      forceFreshDeps ? { forceFresh: true } : undefined,
+    );
     if (fp.truncated || fp.readError) {
       noCache = true;
       depSeg = `${fp.truncated ? "trunc" : "readerr"}:${fp.paths.length}`;
