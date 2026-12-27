@@ -121,7 +121,7 @@ jobs:
 
       # Release must not publish untested code：等待同 head_sha 的 CI run
       # 完成 且 conclusion=success。CI 门禁是原先内联 Lint+Test 的严格
-      # 超集（额外含 benchmark / verify:examples / verify:docs）。
+      # 超集（额外含 benchmark / OSS benchmark gate / verify:examples / verify:docs）。
       - name: Wait for CI gate (same SHA)
         id: cigate
         if: steps.csdetect.outputs.has == 'false' && steps.unpublished.outputs.any == 'true'

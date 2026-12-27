@@ -21,10 +21,10 @@ concurrency:
 
 # 矩阵（build 只跑一次，dist 经 nudo-dist artifact 共享；构建产物另
 # 经 actions/cache 跨 run 复用——源码未变的 PR 直接命中缓存跳过 tsup）：
-#   push main         → lint / build / test×2 shard（全量 − e2e/oracle，无 --changed）+ benchmark
+#   push main         → lint / build / test×2 shard（全量 − e2e/oracle，无 --changed）+ benchmark + OSS benchmark gate
 #   push dev|ci       → lint / build / test×2 shard（--changed − e2e/oracle 快速通道）
-#   pull_request      → lint / build / test-pr×2 shard（--changed 子集 − e2e/oracle + fs-input，唯一测试门禁）
-#   schedule/dispatch → build / test:coverage×2 shard + coverage-merge（全量，含 e2e/oracle + 硬阈值）/ benchmark / node-matrix
+#   pull_request      → lint / build / test-pr×2 shard（--changed 子集 − e2e/oracle + fs-input）+ OSS benchmark gate
+#   schedule/dispatch → build / test:coverage×2 shard + coverage-merge（全量，含 e2e/oracle + 硬阈值）/ benchmark / node-matrix / OSS benchmark gate（仅 dispatch）
 #
 # 慢通道（2026-11-17 决策，快速迭代期）：
 # - 进程级 e2e（`*.e2e.test.ts`，CLI spawn）与外部 oracle（`*.oracle.test.ts`，
@@ -39,7 +39,9 @@ concurrency:
 # coverage（v8 插桩 + 阈值聚合，慢 30–60%）只在 nightly / dispatch 跑全量 +
 # 硬阈值；PR 不再产出覆盖率报告（2026-11-17：PR 门禁只看用例红绿，codecov
 # 数据由 nightly 提供；避免为插桩多付一份墙钟）。
-# main push 的发布门禁 = 全量测试（2 shard，无 --changed）+ lint + benchmark。
+# main push 的发布门禁 = 全量测试（2 shard，无 --changed）+ lint + benchmark + OSS benchmark gate。
+# PR 合并门禁同样包含 OSS benchmark gate（ci.yml 内同一 workflow；release 的
+# wait-ci-green.sh 等待整个 CI 绿，所以发布也不会越过 OSS gate）。
 # verify:examples / verify:docs 跑真实 CLI（CI 设 NUDO_TEST_CLI=dist 跑
 # build job 的构建产物，本地默认 tsx 直连包源码）——输入面含包源码，ts 或
 # docs 变更都要跑；两者都没动的 push（version-bump 合并、workflow/benchmark
@@ -626,8 +628,8 @@ jobs:
   # 收紧前提：在 GH runner 上重跑 `pnpm run benchmark:baseline`（或固定 perf
   # runner）后，把 runner 侧倍率作为 workflow env 传入——不要只改数字。
   # 仅 main push + 夜间：计时门禁在共享 runner 上噪声大，PR/dev/ci 跑它
-  # 既慢又易误红；OSS 真包门禁（benchmark:oss + benchmark:oss:gate）挂在
-  # benchmark.yml（main-only）。
+  # 既慢又易误红；OSS 真包门禁（benchmark:oss + benchmark:oss:gate）见下方
+  # oss-benchmark job：PR 合并前、main push 发布前与手动 dispatch 跑。
   benchmark:
     name: Benchmark gate
     if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
@@ -660,6 +662,59 @@ jobs:
 
       - name: Gate against baseline
         run: pnpm run benchmark:gate
+
+  # OSS 真包语料门禁：合并前（PR）与发布前（main push，Release 的
+  # wait-ci-green.sh 等本 workflow 全绿）都必须通过。envelope 是绝对毫秒上限、
+  # 对共享 runner 噪声敏感；D6=B 规定只在超信封或用户报告回归时刷新基线
+  # （见 benchmark/oss/README.md）。生成报告随 artifact 上传以便失败定位。
+  oss-benchmark:
+    name: OSS benchmark gate
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Setup pnpm
+        # v4
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+
+      - name: Setup Node.js
+        # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download built dist
+        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nudo-dist
+
+      - name: Run OSS benchmark
+        run: pnpm run benchmark:oss
+
+      - name: OSS baseline gate
+        run: pnpm run benchmark:oss:gate
+
+      - name: Upload results
+        if: always()
+        # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: benchmark-oss-results
+          path: |
+            docs/reports/oss-perf-baseline.json
+            docs/reports/oss-perf-baseline.md
+          if-no-files-found: warn
+          retention-days: 7
 
   # 引擎版本冒烟：全部发布包 engines 声明 node>=22（2026-10 收紧；Node 20
   # 已于 2026-04-30 EOL），日常 CI 只跑 Node 24，声明下限从未被验证
