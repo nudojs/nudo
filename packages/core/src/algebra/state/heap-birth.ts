@@ -23,8 +23,9 @@ let trackingDepth = 0;
  *   WeakMap 语义一致：副本是未登记的 fresh 节点，由构造点显式 noteHeapBorn）；
  * - 重设（仅测试 reset）用 epoch 前缀隔离旧序号，无需遍历清对象。
  */
-const HEAP_BIRTH = Symbol("nudo.heapBirth");
-const HEAP_SHARED = Symbol("nudo.heapShared");
+const HEAP_MARK = Symbol("nudo.heapMark");
+/** Shared objects carry a sentinel code; birth entries carry epoch+seq >= 0. */
+const HEAP_SHARED_CODE = -1;
 let birthEpochBase = 0;
 const BIRTH_EPOCH_SPAN = 0x100000000;
 const BIRTH_DESC: PropertyDescriptor = {
@@ -34,7 +35,7 @@ const BIRTH_DESC: PropertyDescriptor = {
   configurable: true,
 };
 const SHARED_DESC: PropertyDescriptor = {
-  value: true,
+  value: HEAP_SHARED_CODE,
   writable: false,
   enumerable: false,
   configurable: false,
@@ -44,19 +45,14 @@ let sharedFallback = new WeakSet<object>();
 let hasSharedFallback = false;
 
 export function markHeapShared(obj: object): void {
-  if ((obj as Record<symbol, unknown>)[HEAP_SHARED] === true) return;
+  if ((obj as Record<symbol, unknown>)[HEAP_MARK] === HEAP_SHARED_CODE) return;
   if (hasSharedFallback && sharedFallback.has(obj)) return;
   try {
-    Object.defineProperty(obj, HEAP_SHARED, SHARED_DESC);
+    Object.defineProperty(obj, HEAP_MARK, SHARED_DESC);
   } catch {
     sharedFallback.add(obj);
     hasSharedFallback = true;
   }
-}
-
-function isHeapShared(obj: object): boolean {
-  if ((obj as Record<symbol, unknown>)[HEAP_SHARED] === true) return true;
-  return hasSharedFallback && sharedFallback.has(obj);
 }
 
 type EstimableShape = {
@@ -164,10 +160,9 @@ export function noteHeapBorn(obj: object): void {
   ) {
     return;
   }
-  if (isHeapShared(obj)) return;
-  if ((obj as Record<symbol, unknown>)[HEAP_BIRTH] !== undefined) return;
+  if ((obj as Record<symbol, unknown>)[HEAP_MARK] !== undefined) return;
   BIRTH_DESC.value = birthEpochBase + ++allocationSeq;
-  Object.defineProperty(obj, HEAP_BIRTH, BIRTH_DESC);
+  Object.defineProperty(obj, HEAP_MARK, BIRTH_DESC);
 }
 
 export function currentHeapAllocationSeq(): number {
@@ -175,9 +170,9 @@ export function currentHeapAllocationSeq(): number {
 }
 
 export function heapAllocationSeqOf(obj: object): number | undefined {
-  if (isHeapShared(obj)) return undefined;
-  const code = (obj as Record<symbol, unknown>)[HEAP_BIRTH];
-  if (typeof code !== "number") return undefined;
+  const code = (obj as Record<symbol, unknown>)[HEAP_MARK];
+  if (typeof code !== "number" || code === HEAP_SHARED_CODE) return undefined;
+  if (hasSharedFallback && sharedFallback.has(obj)) return undefined;
   const rel = code - birthEpochBase;
   return rel >= 0 && rel < BIRTH_EPOCH_SPAN ? rel : undefined;
 }

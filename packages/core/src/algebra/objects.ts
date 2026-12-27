@@ -912,6 +912,29 @@ function evalGetterDomain(get: (t: Abs) => Abs, recv: Abs): Abs {
   }
 }
 
+function isSumLeafKind(k: string): boolean {
+  return k === "prim" || k === "never" || k === "any" || k === "unknown";
+}
+
+function hasNonTrivialPred(x: Abs): boolean {
+  return !!x.pred && x.pred.op !== "true";
+}
+
+function allSumMembersPrimOfType(
+  members: Abs[] | undefined,
+  single: Abs,
+  type: string,
+): boolean {
+  if (members === undefined) {
+    return single.shape.k === "prim" && (single.shape as { type: string }).type === type;
+  }
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i]!;
+    if (m.shape.k !== "prim" || (m.shape as { type: string }).type !== type) return false;
+  }
+  return true;
+}
+
 /** 值级 join：同型双字面量保留为枚举 sum；其余 prim 同型收成 path。
  *
  * `keyCache`：一次列表折叠内的去重键缓存（见 {@link joinValuesFold}）；
@@ -948,8 +971,7 @@ export function joinValues(
     }
     // 同 prim 但带 pred 证据（min/max 界等）：收成 bare path 会丢界，
     // 条件返回 `return 0; return clamp(n)` 证不出后置。保留 sum 逐臂对账。
-    const hasPred = (x: Abs): boolean => !!x.pred && x.pred.op !== "true";
-    if (hasPred(a) || hasPred(b)) {
+    if (hasNonTrivialPred(a) || hasNonTrivialPred(b)) {
       return makeSum(a, b, keyCache);
     }
     return abs(a.shape, undefined, undefined, confJoin(confJoin(a.conf, b.conf), "path"));
@@ -976,18 +998,21 @@ export function makeSum(
   // 228 成员 × ~550 字符），且收起后成员不再回流到 `cursor++` 之类的一元算术
   // （分发对 228 个成员各算一次）。成员非 sum 是 flattenSum 不变量 ⇒ 一跳判定。
   if (a.shape.k === "sum" || b.shape.k === "sum") {
-    const m1 = a.shape.k === "sum" ? a.shape.members : [a];
-    const m2 = b.shape.k === "sum" ? b.shape.members : [b];
-    if (m1.length + m2.length > SUM_MEMBER_COLLAPSE_WIDTH) {
-      const first = m1[0]!;
+    const aMembers = a.shape.k === "sum" ? a.shape.members : undefined;
+    const bMembers = b.shape.k === "sum" ? b.shape.members : undefined;
+    const aLen = aMembers?.length ?? 1;
+    const bLen = bMembers?.length ?? 1;
+    if (aLen + bLen > SUM_MEMBER_COLLAPSE_WIDTH) {
+      const first = aMembers ? aMembers[0]! : a;
       let samePrim = first.shape.k === "prim";
       if (samePrim) {
         const type = (first.shape as { type: string }).type;
-        const allOfType = (ms: Abs[]): boolean =>
-          ms.every(
-            (m) => m.shape.k === "prim" && (m.shape as { type: string }).type === type,
-          );
-        if (!allOfType(m1) || !allOfType(m2)) samePrim = false;
+        if (
+          !allSumMembersPrimOfType(aMembers, a, type) ||
+          !allSumMembersPrimOfType(bMembers, b, type)
+        ) {
+          samePrim = false;
+        }
       }
       if (samePrim) return abs(first.shape, undefined, undefined, "path");
     }
@@ -1105,35 +1130,75 @@ const MAX_SUM_KEY_PATHS = 256;
 /** 结构路径数（按对象身份断环，不记忆共享访问——与键生成同口径）。 */
 function sumKeyPathCost(a: Abs, cap: number, stack: Set<object>): number {
   if (cap <= 0) return 1;
+  const s = a.shape;
+  const k = s.k;
+  if (k === "prim" || k === "never" || k === "any" || k === "unknown") return 1;
   if (stack.has(a)) return 1;
   stack.add(a);
   try {
-    const s = a.shape;
-    const kids: Abs[] = [];
-    if (s.k === "arr") kids.push(s.element);
-    else if (s.k === "tuple") {
-      kids.push(...s.elements);
-      if (s.rest) kids.push(s.rest);
-    } else if (s.k === "sum") kids.push(...s.members);
-    else if (s.k === "obj") {
-      for (const sl of Object.values(s.slots)) kids.push(sl.value);
-      if (s.index) kids.push(s.index.key, s.index.value);
-    } else if (s.k === "fn") {
-      kids.push(...(s.paramTypes ?? []));
-      if (s.returnType) kids.push(s.returnType);
-      if (s.slots) for (const sl of Object.values(s.slots)) kids.push(sl.value);
-    } else if (s.k === "brand") {
-      // 带 qid 的收割身份 brand：键只看 qid + args，不展开 shape。
-      if (s.qid !== undefined) kids.push(...(s.args ?? []));
-      else kids.push(s.shape);
-    } else if (s.k === "eff") {
-      kids.push(s.inner);
-      if (s.rejected) kids.push(s.rejected);
-    }
     let total = 1;
-    for (const k of kids) {
-      total += sumKeyPathCost(k, cap - total, stack);
+    if (k === "arr") {
+      total += sumKeyPathCost(s.element, cap - total, stack);
+    } else if (k === "tuple") {
+      const els = s.elements;
+      for (let i = 0; i < els.length; i++) {
+        total += sumKeyPathCost(els[i]!, cap - total, stack);
+        if (total > cap) return total;
+      }
+      if (s.rest) total += sumKeyPathCost(s.rest, cap - total, stack);
+    } else if (k === "sum") {
+      const members = s.members;
+      for (let i = 0; i < members.length; i++) {
+        total += sumKeyPathCost(members[i]!, cap - total, stack);
+        if (total > cap) return total;
+      }
+    } else if (k === "obj") {
+      for (const key in s.slots) {
+        if (!Object.prototype.hasOwnProperty.call(s.slots, key)) continue;
+        total += sumKeyPathCost(s.slots[key]!.value, cap - total, stack);
+        if (total > cap) return total;
+      }
+      if (s.index) {
+        total += sumKeyPathCost(s.index.key, cap - total, stack);
+        if (total > cap) return total;
+        total += sumKeyPathCost(s.index.value, cap - total, stack);
+      }
+    } else if (k === "fn") {
+      const pts = s.paramTypes;
+      if (pts) {
+        for (let i = 0; i < pts.length; i++) {
+          total += sumKeyPathCost(pts[i]!, cap - total, stack);
+          if (total > cap) return total;
+        }
+      }
+      if (s.returnType) {
+        total += sumKeyPathCost(s.returnType, cap - total, stack);
+        if (total > cap) return total;
+      }
+      if (s.slots) {
+        for (const key in s.slots) {
+          if (!Object.prototype.hasOwnProperty.call(s.slots, key)) continue;
+          total += sumKeyPathCost(s.slots[key]!.value, cap - total, stack);
+          if (total > cap) return total;
+        }
+      }
+    } else if (k === "brand") {
+      // 带 qid 的收割身份 brand：键只看 qid + args，不展开 shape。
+      if (s.qid !== undefined) {
+        const args = s.args;
+        if (args) {
+          for (let i = 0; i < args.length; i++) {
+            total += sumKeyPathCost(args[i]!, cap - total, stack);
+            if (total > cap) return total;
+          }
+        }
+      } else {
+        total += sumKeyPathCost(s.shape, cap - total, stack);
+      }
+    } else if (k === "eff") {
+      total += sumKeyPathCost(s.inner, cap - total, stack);
       if (total > cap) return total;
+      if (s.rejected) total += sumKeyPathCost(s.rejected, cap - total, stack);
     }
     return total;
   } finally {
@@ -1186,9 +1251,9 @@ function sameLeafForSumDedupe(a: Abs, b: Abs): boolean | undefined {
   const sb = b.shape;
   const ak = sa.k;
   const bk = sb.k;
-  const isLeaf = (k: string): boolean =>
-    k === "prim" || k === "never" || k === "any" || k === "unknown";
-  if (!isLeaf(ak) || !isLeaf(bk)) return undefined;
+  // 不同形态的 sumDedupeKey 必然不同（键含 shape 判别），无需构造完整键。
+  if (ak !== bk) return false;
+  if (!isSumLeafKind(ak) || !isSumLeafKind(bk)) return undefined;
   if (a.facets !== undefined || b.facets !== undefined) {
     if (a.facets !== b.facets) return undefined;
   }

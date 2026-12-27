@@ -1701,8 +1701,9 @@ function buildIndex(
         }
       }
       for (const key in n) {
+        if (SKIP_KEYS.has(key)) continue;
+        if (listed?.includes(key) === true) continue;
         if (!Object.hasOwn(n, key)) continue;
-        if (listed?.includes(key) === true || SKIP_KEYS.has(key)) continue;
         visitChildValue((n as AnyNode)[key]);
       }
     };
@@ -2317,8 +2318,9 @@ function buildIndex(
       }
     }
     for (const key in node) {
-      if (!Object.hasOwn(node, key)) continue;
+      if (SKIP_KEYS.has(key)) continue;
       if (listed?.includes(key) === true) continue;
+      if (!Object.hasOwn(node, key)) continue;
       visitBindingKey(node, key, frame, nextFrameBase, type, inType);
     }
   }
@@ -2864,8 +2866,9 @@ function buildIndex(
       }
     }
     for (const key in node) {
+      if (SKIP_KEYS.has(key)) continue;
+      if (listedChildren?.includes(key) === true) continue;
       if (!Object.hasOwn(node, key)) continue;
-      if (listedChildren?.includes(key) === true || SKIP_KEYS.has(key)) continue;
       const value = (node as AnyNode)[key];
       const childInType =
         TYPE_ENTRY_KEYS.has(key) ||
