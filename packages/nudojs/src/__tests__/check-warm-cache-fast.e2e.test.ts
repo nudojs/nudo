@@ -1,10 +1,22 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { runCliTsx as runCli, cliEntry, repoRoot, writeSrcTsconfig } from "./helpers/run-cli.ts";
 import { tmpProject, writeTmpFile } from "./helpers/tmp-project.ts";
 import { planFastCachedCheck } from "../commands/check-fast.ts";
+
+// run-cli 只对子进程清 GITHUB_ACTIONS；进程内 planFastCachedCheck 在 CI 的
+// GITHUB_ACTIONS=true 下会主动禁用快速路径，导致部分批次用例假失败。
+let savedGha: string | undefined;
+beforeEach(() => {
+  savedGha = process.env.GITHUB_ACTIONS;
+  process.env.GITHUB_ACTIONS = "false";
+});
+afterEach(() => {
+  if (savedGha === undefined) delete process.env.GITHUB_ACTIONS;
+  else process.env.GITHUB_ACTIONS = savedGha;
+});
 
 /**
  * Run the CLI with a resolve hook that throws if the full check-command module

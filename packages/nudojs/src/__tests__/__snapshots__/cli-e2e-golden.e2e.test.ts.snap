@@ -1,28 +1,22 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`check — default face golden > L2 entry may-throw: issues + exit 1 1`] = `
-"nudo check  <DIR>/boom.js
-FAILED
-  1 error · 0 warning · 1 info · 1 fn
-
+"nudo check  <DIR>/boom.js  FAILED  1 error · 0 warning · 1 info · 1 fn
 signatures
   boom() => never  throws TypeError
-
 issues
   [ERROR L1 boom] boom (export): may throw TypeError  (nudo:entry-may-throw)
-      actual:   boom() => never    throws TypeError
-      expected: entry total, or @nudo:throws / try-catch
-      → throw TypeError → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
-      fix:  nudo contract --draft  (emit a sidecar draft you can edit)
+    actual:   boom() => never    throws TypeError
+    expected: entry total, or @nudo:throws / try-catch
+    → throw TypeError → @nudo:throws TypeError  |  sidecar: fn({ … }): shape({ <body-read fields> })  |  refine / guard / try-catch
+    fix:  nudo contract --draft  (emit a sidecar draft you can edit)
   [INFO L1] export 'boom' has no contract root and no call-site domain (entry-only)  (nudo:contract-entry-only)
-
 onboarding
-  every error above is an L2 entry may-throw — either an unconstrained entry point or a contracted entry that can throw.
+  every error above is an L2 entry may-throw (unconstrained or contracted entry can throw).
   no @nudo:* directives and no package.json#nudo config found in this project yet. next steps:
-    nudo init                      write a near-strict baseline config (unconstrained L2 → warning)
-    nudo contract --draft <file>   draft a *.nudo.js sidecar contract for one file
-    nudo check --profile near-strict  preview the gate with unconstrained L2 as warnings
-
+  nudo init — write a near-strict baseline config (unconstrained L2 → warning)
+  nudo contract --draft <file> — draft a *.nudo.js sidecar contract for one file
+  nudo check --profile near-strict — preview the gate with unconstrained L2 as warnings
 docs
   nudo:entry-may-throw → https://nudojs.github.io/nudo/docs/reference/diagnostics#nudo-entry-may-throw
   nudo:contract-entry-only → https://nudojs.github.io/nudo/docs/reference/diagnostics#nudo-contract-entry-only
@@ -30,13 +24,9 @@ docs
 `;
 
 exports[`check — default face golden > OK file: signatures + exit 0 1`] = `
-"nudo check  <DIR>/id.js
-OK
-  0 error · 0 warning · 0 info · 1 fn
-
+"nudo check  <DIR>/id.js  OK  0 error · 0 warning · 0 info · 1 fn
 signatures
   id(x: any) => any
-
 (no issues)
 "
 `;
