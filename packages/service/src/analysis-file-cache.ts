@@ -17,16 +17,15 @@ type Entry = {
   source: string;
   auxKey: string;
   value: unknown;
+  /** Host soft-invalidated: revalidate with a fresh dependency fingerprint
+   * before reusing; unchanged content may hit again. */
+  stale?: boolean;
 };
 
 const analysisByFile = new BoundedLruMap<Entry>(getSessionCacheLimits().maxFiles);
-/** Paths whose entry was soft-invalidated by the host: revalidate with a fresh
- * dependency fingerprint before reusing; unchanged content may hit again. */
-const staleFiles = new Set<string>();
 
 export function clearAnalysisFileCache(): void {
   analysisByFile.clear();
-  staleFiles.clear();
 }
 
 export function getAnalysisFileCacheSize(): number {
@@ -59,9 +58,7 @@ export function analysisCacheSet(filePath: string, source: string, auxKey: strin
 export function evictAnalysisFileCacheForFiles(files: string[]): number {
   let n = 0;
   for (const f of files) {
-    const key = stablePathKey(f);
-    staleFiles.delete(key);
-    if (analysisByFile.delete(key)) n++;
+    if (analysisByFile.delete(stablePathKey(f))) n++;
   }
   return n;
 }
@@ -76,9 +73,9 @@ export function evictAnalysisFileCacheForFiles(files: string[]): number {
 export function markAnalysisFileCacheStaleForFiles(files: string[]): number {
   let n = 0;
   for (const f of files) {
-    const key = stablePathKey(f);
-    if (analysisByFile.has(key) && !staleFiles.has(key)) {
-      staleFiles.add(key);
+    const entry = analysisByFile.peek(stablePathKey(f));
+    if (entry && entry.stale !== true) {
+      entry.stale = true;
       n++;
     }
   }
@@ -86,9 +83,10 @@ export function markAnalysisFileCacheStaleForFiles(files: string[]): number {
 }
 
 export function isAnalysisFileCacheStale(filePath: string): boolean {
-  return staleFiles.has(stablePathKey(filePath));
+  return analysisByFile.peek(stablePathKey(filePath))?.stale === true;
 }
 
 export function clearAnalysisFileCacheStale(filePath: string): void {
-  staleFiles.delete(stablePathKey(filePath));
+  const entry = analysisByFile.peek(stablePathKey(filePath));
+  if (entry) entry.stale = false;
 }
