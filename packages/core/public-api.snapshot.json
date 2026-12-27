@@ -1549,6 +1549,7 @@
       "canSkipLiteralCallScan",
       "checkInjectedDomainEvidence",
       "checkIssuesFromDiagnostics",
+      "classWitnessStates",
       "clearDepGraphCache",
       "clearLiveImportRefreshers",
       "clearPureCallMemo",
