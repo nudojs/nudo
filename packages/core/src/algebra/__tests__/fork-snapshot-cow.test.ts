@@ -156,6 +156,22 @@ describe("lazy $snap COW", () => {
     expect(litValue(slotVal(snap, "x"))).toEqual({ ok: true, value: 1 });
   });
 
+  it("large snapshot write path-copies only the ancestor chain and keeps untouched siblings shared", () => {
+    const siblings = Array.from({ length: 40 }, (_, i) => objOf({ v: { value: numLit(i) } }));
+    const target = objOf({ x: { value: numLit(2) } });
+    const spec: Record<string, { value: Abs }> = { target: { value: target } };
+    for (let i = 0; i < siblings.length; i++) spec[`s${i}`] = { value: siblings[i]! };
+    const root = objOf(spec);
+    const snap = $snap(root);
+    noteHeapWrite(target);
+    setSlot((target.shape as ObjShape).slots, "x", { value: numLit(3) });
+    expect(slotVal(snap, "s0")).toBe(siblings[0]);
+    const snapTarget = slotVal(snap, "target");
+    expect(snapTarget).not.toBe(target);
+    expect(litValue(slotVal(snapTarget, "x"))).toEqual({ ok: true, value: 2 });
+    expect(litValue(slotVal(target, "x"))).toEqual({ ok: true, value: 3 });
+  });
+
   it("pending reachability cache is weak and dead snapshots prune without retaining the graph", async () => {
     let inner: Abs | undefined = objOf({ x: { value: numLit(1) } });
     let root: Abs | undefined = objOf({ inner: { value: inner } });
@@ -179,6 +195,143 @@ describe("lazy $snap COW", () => {
     expect(weakSnap.deref()).toBeUndefined();
     prunePendingSnapshotsForTest();
     expect(pendingSnapshotDebugForTest()).toEqual({ groups: 0, records: 0, reachCached: 0 });
+  });
+
+  it("overflow groups stay lazy, path-copy reachable writes, and keep the visible cap bounded", () => {
+    const roots: Abs[] = [];
+    const targets: Abs[] = [];
+    for (let i = 0; i < 1030; i++) {
+      const target = objOf({ v: { value: numLit(i) } });
+      const spec: Record<string, { value: Abs }> = { target: { value: target } };
+      // > SNAPSHOT_FULL_MATERIALIZE_MAX_NODES (8) mutable nodes: reachable
+      // writes use incremental path-copy and must keep untouched siblings shared.
+      for (let j = 0; j < 10; j++) {
+        spec[`s${j}`] = { value: objOf({ v: { value: numLit(i + j) } }) };
+      }
+      roots.push(objOf(spec));
+      targets.push(target);
+    }
+    const snaps = roots.map((r) => $snap(r));
+    expect(pendingSnapshotDebugForTest().groups).toBe(1030);
+
+    const other = objOf({ y: { value: numLit(0) } });
+    noteHeapWrite(other);
+    setSlot((other.shape as ObjShape).slots, "y", { value: numLit(1) });
+    expect(pendingSnapshotDebugForTest().groups).toBeLessThanOrEqual(1024);
+    // Overflow snapshots are not eagerly deep-copied on the first write.
+    expect(slotVal(snaps[0]!, "target")).toBe(targets[0]);
+
+    noteHeapWrite(targets[0]!);
+    setSlot((targets[0]!.shape as ObjShape).slots, "v", { value: numLit(777) });
+    const snapTarget = slotVal(snaps[0]!, "target");
+    expect(snapTarget).not.toBe(targets[0]!);
+    expect(litValue(slotVal(snapTarget, "v"))).toEqual({ ok: true, value: 0 });
+    expect(litValue(slotVal(targets[0]!, "v"))).toEqual({ ok: true, value: 777 });
+    expect(slotVal(snaps[0]!, "s0")).toBe(slotVal(roots[0]!, "s0"));
+
+    // Another untouched overflow group remains lazy/shared.
+    expect(slotVal(snaps[1]!, "target")).toBe(targets[1]);
+    for (let i = 0; i < 5; i++) {
+      noteHeapWrite(other);
+      setSlot((other.shape as ObjShape).slots, "y", { value: numLit(i + 2) });
+    }
+    expect(slotVal(snaps[1]!, "target")).toBe(targets[1]);
+    expect(litValue(slotVal(snapTarget, "v"))).toEqual({ ok: true, value: 0 });
+
+    noteHeapWrite(targets[1]!);
+    setSlot((targets[1]!.shape as ObjShape).slots, "v", { value: numLit(555) });
+    const snap1Target = slotVal(snaps[1]!, "target");
+    expect(snap1Target).not.toBe(targets[1]!);
+    expect(litValue(slotVal(snap1Target, "v"))).toEqual({ ok: true, value: 1 });
+    expect(litValue(slotVal(targets[1]!, "v"))).toEqual({ ok: true, value: 555 });
+  });
+
+  it("new groups and new records after a cached unrelated write are still isolated", () => {
+    const target = objOf({ v: { value: numLit(1) } });
+    const plain = objOf({ p: { value: numLit(0) } });
+    const memo = new WeakMap<object, Abs>();
+    $snap(plain, memo);
+
+    // Prime the negative target cache for a target unreachable from `plain`.
+    noteHeapWrite(target);
+    setSlot((target.shape as ObjShape).slots, "v", { value: numLit(2) });
+
+    // New group snapshot (fresh memo) of a graph that reaches `target`.
+    const wrapper = objOf({ t: { value: objOf({ inner: { value: target } }) } });
+    const snapWrap = $snap(wrapper);
+    // New record added to the existing memo group that also reaches `target`.
+    const wrapper2 = objOf({ t: { value: objOf({ inner: { value: target } }) } });
+    const snapWrap2 = $snap(wrapper2, memo);
+
+    noteHeapWrite(target);
+    setSlot((target.shape as ObjShape).slots, "v", { value: numLit(3) });
+    const snapTarget = slotVal(slotVal(snapWrap, "t"), "inner");
+    expect(snapTarget).not.toBe(target);
+    expect(litValue(slotVal(snapTarget, "v"))).toEqual({ ok: true, value: 2 });
+    const snapTarget2 = slotVal(slotVal(snapWrap2, "t"), "inner");
+    expect(snapTarget2).not.toBe(target);
+    expect(litValue(slotVal(snapTarget2, "v"))).toEqual({ ok: true, value: 2 });
+    expect(litValue(slotVal(target, "v"))).toEqual({ ok: true, value: 3 });
+  });
+
+  it("path-copied groups keep handling later writes to other shared targets", () => {
+    const a = objOf({ v: { value: numLit(1) } });
+    const b = objOf({ v: { value: numLit(2) } });
+    const spec: Record<string, { value: Abs }> = { a: { value: a }, b: { value: b } };
+    for (let i = 0; i < 10; i++) spec[`s${i}`] = { value: objOf({ v: { value: numLit(i) } }) };
+    const root = objOf(spec);
+    const snap = $snap(root);
+
+    noteHeapWrite(a);
+    setSlot((a.shape as ObjShape).slots, "v", { value: numLit(10) });
+    const snapA = slotVal(snap, "a");
+    expect(snapA).not.toBe(a);
+    expect(litValue(slotVal(snapA, "v"))).toEqual({ ok: true, value: 1 });
+
+    // b is still shared after a's path-copy; targeting it must isolate b too.
+    noteHeapWrite(b);
+    setSlot((b.shape as ObjShape).slots, "v", { value: numLit(20) });
+    const snapB = slotVal(snap, "b");
+    expect(snapB).not.toBe(b);
+    expect(litValue(slotVal(snapB, "v"))).toEqual({ ok: true, value: 2 });
+    expect(slotVal(snap, "a")).toBe(snapA);
+    expect(litValue(slotVal(snapA, "v"))).toEqual({ ok: true, value: 1 });
+    expect(litValue(slotVal(a, "v"))).toEqual({ ok: true, value: 10 });
+    expect(litValue(slotVal(b, "v"))).toEqual({ ok: true, value: 20 });
+  });
+
+  it("view reachability follows cloned root slots when the live source root mutates", () => {
+    const oldChild = objOf({ v: { value: numLit(1) } });
+    const rootSpec: Record<string, { value: Abs }> = { c: { value: oldChild } };
+    for (let i = 0; i < 10; i++) rootSpec[`s${i}`] = { value: objOf({ v: { value: numLit(i) } }) };
+    const root = objOf(rootSpec);
+    const snap1 = $snap(root);
+
+    const other = objOf({ y: { value: numLit(0) } });
+    noteHeapWrite(other);
+    setSlot((other.shape as ObjShape).slots, "y", { value: numLit(1) });
+
+    // Mutate the live source root slots: the snapshot view cloned its slots
+    // and still references oldChild; local reach caches must not read live root.
+    noteHeapWrite(root);
+    delete (root.shape as ObjShape).slots.c;
+    noteHeapWrite(oldChild);
+    setSlot((oldChild.shape as ObjShape).slots, "v", { value: numLit(9) });
+    const snapChild = slotVal(snap1, "c");
+    expect(snapChild).not.toBe(oldChild);
+    expect(litValue(slotVal(snapChild, "v"))).toEqual({ ok: true, value: 1 });
+    expect(litValue(slotVal(oldChild, "v"))).toEqual({ ok: true, value: 9 });
+
+    // A snapshot created after the root gained a new child sees that child.
+    const newChild = objOf({ v: { value: numLit(5) } });
+    noteHeapWrite(root);
+    setSlot((root.shape as ObjShape).slots, "newC", { value: newChild });
+    const snap2 = $snap(root);
+    noteHeapWrite(newChild);
+    setSlot((newChild.shape as ObjShape).slots, "v", { value: numLit(6) });
+    const snapNew = slotVal(snap2, "newC");
+    expect(snapNew).not.toBe(newChild);
+    expect(litValue(slotVal(snapNew, "v"))).toEqual({ ok: true, value: 5 });
   });
 });
 
@@ -348,27 +501,29 @@ describe("generator capture lazy COW + restore isolation (live & eager)", () => 
 
 describe("Phase 2 emitted protocol", () => {
   it("fork/switch use shallow baselines and arm-end shallow views; loop/gen use $snap + unpack/restore $copy", () => {
+    // legacy 词法快照协议（cell-backed 默认路径不再走这些槽位）。
+    const legacy = { cellPrototype: false } as const;
     const forkSrc = `export function f(c) { let o = { x: 0 }; if (c) { o = { x: 1 }; } return o.x; }`;
-    const forkJs = transpileSource(forkSrc, { source: forkSrc });
+    const forkJs = transpileSource(forkSrc, { source: forkSrc, ...legacy });
     expect(forkJs).toContain("const __fk0_o = $forkBaseline(o, __fkCopyMemo);");
     expect(forkJs).toContain("o = $forkArmInit(__fk0_o, __fkArmMemo);");
     expect(forkJs).toContain("$forkArmSnap(o, __fk0_o)");
     expect(forkJs).not.toContain("$copy(__fk0_o");
 
     const swSrc = `export function f(c) { let o = { x: 0 }; switch (c) { case 1: o = { x: 1 }; break; default: o = { x: 2 }; } return o.x; }`;
-    const swJs = transpileSource(swSrc, { source: swSrc });
+    const swJs = transpileSource(swSrc, { source: swSrc, ...legacy });
     expect(swJs).toContain("let __sw0_o = $forkBaseline(o, __swCopyMemo);");
     expect(swJs).toContain("o = $forkArmInit(__sw0_o, __swArmMemo);");
     expect(swJs).toContain("$forkArmSnap(o, __sw0_o)");
     expect(swJs).not.toContain("$copy(__sw0_o");
 
     const loopSrc = `export function f(xs) { let s = 0; for (const x of xs) { s = s + x; } return s; }`;
-    const loopJs = transpileSource(loopSrc, { source: loopSrc });
+    const loopJs = transpileSource(loopSrc, { source: loopSrc, ...legacy });
     expect(loopJs).toContain('$snap(s, __packCopyMemo)');
     expect(loopJs).toContain('$copy($get(__lp, "s"), __unpackCopyMemo)');
 
     const genSrc = `export function f() { let n = 0; function* g() { n = n + 1; yield 1; } const it = g(); it.next(); return n; }`;
-    const genJs = transpileSource(genSrc, { source: genSrc });
+    const genJs = transpileSource(genSrc, { source: genSrc, ...legacy });
     expect(genJs).toContain("$snap(n, __gSnapMemo)");
     expect(genJs).toContain("$copy(__gSnapVals[0], __gRestoreMemo)");
   });

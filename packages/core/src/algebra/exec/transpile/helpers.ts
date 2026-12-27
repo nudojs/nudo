@@ -41,6 +41,7 @@ export {
 
 export {
   indent,
+  nodeSourceKey,
   litToStringOf,
   foldStaticStringExpr,
   foldRequireSpecArg,
@@ -73,6 +74,7 @@ export {
   collectFreeAssignedNamesLexical,
   collectForkBindingNames,
   collectForkBindingNamesScoped,
+  collectForkBindingNamesDetailed,
   collectForkBindingNamesForEmit,
   collectForkBindingNamesForEmitDetailed,
   assertForkDynamicWritesSafe,
@@ -87,6 +89,7 @@ export {
   mergeScopeFns,
   collectScopeShadowNames,
   leadingConstAliasGroups,
+  leadingSnapshotAliasGroups,
   filterAliasGroups,
   mergeAliasGroups,
   expandAliasNames,

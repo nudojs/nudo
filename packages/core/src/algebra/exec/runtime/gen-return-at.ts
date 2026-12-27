@@ -16,8 +16,11 @@
 import type { Abs } from "../../abs.ts";
 
 export type GenReturnAt = (k: number, v: Abs) => Abs | undefined;
+/** `.throw(e)` forwarded into a delegate generator at consumed yield count `k`. */
+export type GenThrowAt = (k: number, e: Abs) => Abs | undefined;
 
 const registry = new WeakMap<object, GenReturnAt>();
+const throwRegistry = new WeakMap<object, GenThrowAt>();
 
 export function registerGenReturnAt(gen: Abs, fn: GenReturnAt): void {
   registry.set(gen as object, fn);
@@ -25,4 +28,12 @@ export function registerGenReturnAt(gen: Abs, fn: GenReturnAt): void {
 
 export function genReturnAtOf(gen: Abs): GenReturnAt | undefined {
   return registry.get(gen as object);
+}
+
+export function registerGenThrowAt(gen: Abs, fn: GenThrowAt): void {
+  throwRegistry.set(gen as object, fn);
+}
+
+export function genThrowAtOf(gen: Abs): GenThrowAt | undefined {
+  return throwRegistry.get(gen as object);
 }

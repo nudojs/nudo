@@ -67,14 +67,14 @@ describe("export --format dts from package contract", () => {
     );
     try {
       const first = runCliTsx(
-        ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        ["export", "api.nudo.js", "--format", "dts"],
         { cwd: dir },
       );
       expect(first.status, first.stderr).toBe(0);
       expect(first.stdout).toContain("export declare function one(x: number): number;");
       expect(existsSync(join(dir, ".nudo/cache/package-contract"))).toBe(true);
       const second = runCliTsx(
-        ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        ["export", "api.nudo.js", "--format", "dts"],
         { cwd: dir },
       );
       expect(second.status, second.stderr).toBe(0);
@@ -91,14 +91,14 @@ describe("export --format dts from package contract", () => {
     try {
       const out = join(dir, "types");
       const r = runCliTsx(
-        ["export", "api.nudo.js", "--format", "dts", "--out", out, "--dts-gate", "off", "--json"],
+        ["export", "api.nudo.js", "--format", "dts", "--out", out, "--json"],
         { cwd: dir },
       );
       expect(r.status, r.stderr).toBe(0);
       const doc = JSON.parse(r.stdout);
       expect(doc.format).toBe("dts");
-      expect(doc.dtsAuthority).toBe("nudo");
-      expect(doc.dtsValidity).toEqual({ skipped: "dts gate off", diagnostics: [] });
+      expect(doc.dtsAuthority).toBeUndefined();
+      expect(doc.dtsValidity).toBeUndefined();
       expect(doc.written).toHaveLength(1);
       expect(doc.written[0]).toMatch(/types[\\/]api\.d\.ts$/);
       const written = readFileSync(join(out, "api.d.ts"), "utf-8");
@@ -124,7 +124,7 @@ export const f = fn({ x: bounded() }, number());
     });
     try {
       const r = runCliTsx(
-        ["export", "loop.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        ["export", "loop.nudo.js", "--format", "dts"],
         { cwd: dir },
       );
       expect(r.status, r.stderr).toBe(0);
@@ -157,7 +157,7 @@ export const f = fn({ x: bounded() }, number());
       );
       expect(bagJson.status).toBe(1);
       const doc = JSON.parse(bagJson.stdout);
-      expect(doc.dtsAuthority).toBe("nudo");
+      expect(doc.dtsAuthority).toBeUndefined();
       expect(doc.diagnostics[0].code).toBe("nudo:contract-not-projectable");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -177,7 +177,7 @@ export const oldSide = fn({ x: number() }, number()).deprecated("sidecar reason"
     });
     try {
       const pkg = runCliTsx(
-        ["export", "api.nudo.js", "--format", "dts", "--dts-gate", "off"],
+        ["export", "api.nudo.js", "--format", "dts"],
         { cwd: dir },
       );
       expect(pkg.status, pkg.stderr).toBe(0);
@@ -185,7 +185,7 @@ export const oldSide = fn({ x: number() }, number()).deprecated("sidecar reason"
       expect(pkg.stdout).toContain("/**\n * @deprecated\n */\nexport declare const oldValue: string;");
 
       const side = runCliTsx(
-        ["export", "side.js", "--format", "dts", "--dts-gate", "off"],
+        ["export", "side.js", "--format", "dts"],
         { cwd: dir },
       );
       expect(side.status, side.stderr).toBe(0);

@@ -116,6 +116,8 @@ import { typedArrayEnumKeyView } from "./enum-entries.ts";
 import { proxyPartsOf, proxyTrapOf } from "../../state/match-iter.ts";
 import { proxyTargetInnerObj, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { noteHeapBytes } from "../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
 import { isSymbolAbs } from "../../key/symbol-id.ts";
 import { isNullishLitAbs } from "../../state/abs-predicates.ts";
 
@@ -251,6 +253,9 @@ function assignSourceKeyCardinality(src: Abs): "none" | "some" | "unknown" {
   if (isNullishLitAbs(src)) return "none";
   const s = src.shape;
   if (s.k === "obj") {
+    // 索引签名源的键域无界（抽象键写 / Object.fromEntries / 声明索引）⇒
+    // 可能含任意新键；frozen 目标不得当「零可枚举键」静默跳过。
+    if (s.index !== undefined) return "unknown";
     if (enumOwnKeys(src, s.slots).length > 0) {
       // 有已知键：但 open 尾键不可判 ⇒ 整体仍不确定
       return s.open ? "unknown" : "some";
@@ -297,7 +302,8 @@ export function primTargetAssignThrows(
     const s = src.shape;
     let keys: Iterable<string> | undefined;
     if (s.k === "obj") {
-      if (s.open) {
+      // 索引签名键域无界：可能含 canonical 下标 < L（String wrapper 只读）
+      if (s.open || s.index !== undefined) {
         may = true;
         break;
       }
@@ -911,6 +917,7 @@ function applyPropertyDescriptorCore(
       string,
       { value: Abs; internal?: boolean; symbolKey?: boolean }
     >;
+    const hadSlot = getSlot(slots, key) !== undefined;
     if (!accessorPresent && valueF.present) {
       const prev = getSlot(slots, key);
       setSlot(slots, key, {
@@ -926,6 +933,13 @@ function applyPropertyDescriptorCore(
     } else if (!exists) {
       // 空描述符也定义键（值 undefined）
       setSlot(slots, key, { value: undefAbs() });
+    }
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !hadSlot &&
+      getSlot(slots, key) !== undefined
+    ) {
+      noteHeapBytes(48);
     }
     // 机制变化（accessor→data）：旧 getter/setter 随键删除（否则写门仍见
     // 旧 setter、读仍走旧 getter）
@@ -1531,10 +1545,12 @@ export function assignIntoBrandInner(
     if ((st === "sealed" || st === "nonext") && brandKeyIsNew(target, k)) {
       throwAssignTypeError();
     }
-    if (getSlot(slots, k) !== undefined && getPropFlags(inner)?.get(k)?.writable === false) {
+    const hadSlot = getSlot(slots, k) !== undefined;
+    if (hadSlot && getPropFlags(inner)?.get(k)?.writable === false) {
       throw new NudoThrow(errorTypeAbs("TypeError"));
     }
     setSlot(slots, k, symbolKey ? { value: v, symbolKey: true } : { value: v });
+    if (activeEvalRuntimeBudgetCount !== 0 && !hadSlot) noteHeapBytes(48);
   }
 }
 
@@ -1672,6 +1688,78 @@ function assignFrozenObjFromInstance(target: Abs, src: Abs): boolean {
   return true;
 }
 
+/** 索引签名域（shape.index 的 assign 辅助视图）。 */
+type AssignIndexSig = { key: Abs; value: Abs; fromWrite?: boolean };
+
+/** 索引签名域合并（与 objects.ts spread 的索引合并同口径：key/value 并域，
+ *  任一侧 fromWrite ⇒ 保留——任意键读继续并 undefined）。 */
+function mergeAssignIndexSig(
+  prev: AssignIndexSig | undefined,
+  next: AssignIndexSig,
+): AssignIndexSig {
+  if (!prev) return { ...next };
+  return {
+    key: joinAbs(prev.key, next.key),
+    value: joinAbs(prev.value, next.value),
+    ...(prev.fromWrite === true || next.fromWrite === true ? { fromWrite: true } : {}),
+  };
+}
+
+/**
+ * 目标形状无法表示索引签名（tuple / brand / fn）或源键集不可判时的保守
+ * 降级（原 srcSlots === undefined 臂抽出的单一实现）：标记自有键集不完备；
+ * obj 标 open；tuple 就地降 arr（partial，元素域 = 已知元素 ∪ rest ∪ 未知）。
+ */
+function markAssignTargetOpen(target: Abs): void {
+  noteHeapWrite(target);
+  markKeySetOpenAbs(target);
+  if (target.shape.k === "obj") {
+    target.shape.open = true;
+  } else if (target.shape.k === "tuple") {
+    const els = target.shape.elements;
+    const joined = els.length ? els.reduce((x, y) => joinAbs(x, y)) : str();
+    target.shape = {
+      k: "arr",
+      element: joinAbs(joinAbs(joined, target.shape.rest ?? unknown), str()),
+    };
+    if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
+    target.conf = "partial";
+    clearStaleTermPred(target);
+  }
+}
+
+/** holder 自有只读数据属性 / 无 setter 自有访问器（索引源未知键可能命中）。 */
+function holderHasReadonlyOwnProperty(holder: Abs): boolean {
+  if (holder.shape.k === "obj") {
+    const slots = (holder.shape as ObjShape).slots;
+    const flags = getPropFlags(holder);
+    for (const k of Object.keys(slots)) {
+      if (flags?.get(k)?.writable === false) return true;
+    }
+  } else if (holder.shape.k === "fn") {
+    const flags = getPropFlags(holder);
+    for (const k of Object.keys(holder.shape.slots ?? {})) {
+      if (flags?.get(k)?.writable === false) return true;
+    }
+  }
+  const acc = accessorTable.get(holder as object);
+  if (acc) {
+    for (const a of acc.values()) {
+      if (!a.set) return true;
+    }
+  }
+  return false;
+}
+
+/** 索引源键域不可判 ⇒ 可能命中目标只读自有属性（逐键 [[Set]] may TypeError）。 */
+function assignIndexMayHitReadonly(target: Abs): boolean {
+  if (target.shape.k === "brand") {
+    const inner = target.shape.shape;
+    if (inner && inner.shape.k === "obj" && holderHasReadonlyOwnProperty(inner)) return true;
+  }
+  return holderHasReadonlyOwnProperty(target);
+}
+
 /** obj 目标 × obj 源：逐键 [[Set]]（分类共享 classifyAssignSet）就地写。 */
 function mergeAssignObject(
   target: Abs,
@@ -1715,7 +1803,9 @@ function mergeAssignObject(
     if (plan.act === "throw") throwAssignTypeError();
     if (plan.act === "write") {
       // Bug 295：源槽的 symbolKey 标记随拷贝迁移（原生复制的是 symbol 键）
+      const hadSlot = getSlot(ts.slots, k) !== undefined;
       setSlot(ts.slots, k, srcSlot.symbolKey ? { value: v, symbolKey: true } : { value: v });
+      if (activeEvalRuntimeBudgetCount !== 0 && !hadSlot) noteHeapBytes(48);
     } else if (plan.act === "open") {
       ts.open = true;
     } else if (plan.act === "proto") {
@@ -1726,6 +1816,14 @@ function mergeAssignObject(
     // "ignore"：__proto__ setter 对原始值静默忽略
   }
   if (ss.open) ts.open = true;
+  // 源索引签名：键域无界，目标须保守并域（与 spread 合并同口径——key/value
+  // 并域 + 任一侧 fromWrite 保留），不得只拷已知槽而丢弃任意键域；已存在
+  // 目标索引在源无索引时原样保留（assign 只增/覆写，不清既有域）。
+  if (ss.index !== undefined) {
+    ts.index = mergeAssignIndexSig(ts.index, ss.index);
+    // 索引源的未知键确实被拷贝 ⇒ 目标自有键集不完备（键家族折 partial）。
+    markKeySetOpenAbs(target);
+  }
   // BUG-201：源的自有键集不完备（抽象计算键写 `s[k]=1` / 已标标记的合并源）
   // ⇒ 结果同口径不完备。槽表只含**已知**键，抽象键 / index 键不在其中——不
   // 传播就折「只含已知键」的 exact，而同一源经 `{...s}` 折 `string[]`（原生
@@ -1827,6 +1925,7 @@ function assignFnFromEntries(
     if (!isUserFnSlotOwner(target)) continue;
     // 槽位形态与 `$set` 的 fn 臂（setFnMember）一致：fn 形状的槽表类型不带
     // symbolKey 标记位。
+    if (activeEvalRuntimeBudgetCount !== 0 && !own) noteHeapBytes(48);
     setSlot(target.shape.slots!, k, { value: v });
     target.conf = confJoin(target.conf, v.conf);
     clearStaleTermPred(target);
@@ -1914,6 +2013,9 @@ function assignArrayTarget(
   }
   elements.length = len;
   target.shape = { k: "tuple", elements, holes: holes.length > 0 ? holes : undefined };
+  if (activeEvalRuntimeBudgetCount !== 0 && len > origLen) {
+    noteHeapBytes((len - origLen) * 16 + 32);
+  }
   clearStaleTermPred(target);
 }
 
@@ -1997,6 +2099,7 @@ export function performObjectAssign(args: Abs[]): Abs {
       }
     }
     if (src.shape.k === "obj") {
+      const srcIndex = src.shape.index;
       if (acc.shape.k === "obj") {
         mergeAssignObject(acc, src, st);
         acc.conf = confJoin(acc.conf, src.conf);
@@ -2013,6 +2116,25 @@ export function performObjectAssign(args: Abs[]): Abs {
         // 无写臂的 frozen 目标形状（arr / 非 obj 内层的 brand…）：
         // 键集已知非空 ⇒ 任何 [[Set]] 都失败（原生 TypeError）
         throwAssignTypeError();
+      }
+      if (srcIndex !== undefined) {
+        // 目标形状不能表示索引签名（tuple / brand / fn / arr…）：保守 open /
+        // partial 降级，不得静默丢弃任意索引键域；obj 目标已在
+        // mergeAssignObject 里合并 shape.index。
+        if (acc.shape.k !== "obj") markAssignTargetOpen(acc);
+        // 索引源贡献未知/可能新键：sealed/nonext 目标可能建键失败（不得
+        // 假定「无新键」）；普通目标自有只读属性也可能被未知键命中。
+        if (st === "sealed" || st === "nonext") {
+          recordMayThrow({
+            kind: "TypeError",
+            cause: "Object.assign to non-extensible target may add index properties",
+          });
+        } else if (st !== "frozen" && assignIndexMayHitReadonly(acc)) {
+          recordMayThrow({
+            kind: "TypeError",
+            cause: "Object.assign index source may write a non-writable property",
+          });
+        }
       }
       continue;
     }
@@ -2041,17 +2163,7 @@ export function performObjectAssign(args: Abs[]): Abs {
       // 不得折「无变化」假精确
       // BUG-1071：抽象/未知源的实际写入可能新增任意自有键 ⇒ 结果自有键集
       // 不完备（键家族 / 原型链读面据此折 partial，不得折精确继承值）。
-      noteHeapWrite(acc);
-      markKeySetOpenAbs(acc);
-      if (acc.shape.k === "obj") {
-        acc.shape.open = true;
-      } else if (acc.shape.k === "tuple") {
-        const els = acc.shape.elements;
-        const joined = els.length ? els.reduce((x, y) => joinAbs(x, y)) : str();
-        acc.shape = { k: "arr", element: joinAbs(joinAbs(joined, acc.shape.rest ?? unknown), str()) };
-        acc.conf = "partial";
-        clearStaleTermPred(acc);
-      }
+      markAssignTargetOpen(acc);
       continue;
     }
     if (acc.shape.k === "obj" || acc.shape.k === "tuple") {

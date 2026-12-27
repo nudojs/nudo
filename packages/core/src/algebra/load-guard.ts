@@ -85,6 +85,34 @@ export function guardLoadModule(
   return copyLoaderCapabilities(capabilitiesFrom, guarded);
 }
 
+/** Package-contract resolver capability read from host loaders (duck-typed). */
+type LoaderPackageContractCapability = {
+  fingerprintForSpec?: (spec: string, fromFile: string) => string | undefined;
+};
+
+/**
+ * True when the host loader's package-contract resolver reports a declared
+ * contract (or a malformed-contract error) for this bare specifier. Ordinary
+ * bare packages have no fingerprint and must not trigger external JS source
+ * loading. Resolver failures fail closed (keep loading so contract-load
+ * diagnostics still surface).
+ */
+export function loaderNeedsPackageSourceForSpec(
+  load: ((spec: string, fromFile: string) => string | undefined) | undefined,
+  spec: string,
+  fromFile: string,
+): boolean {
+  const contract = (
+    load as unknown as { packageContract?: LoaderPackageContractCapability } | undefined
+  )?.packageContract;
+  if (!contract?.fingerprintForSpec) return false;
+  try {
+    return contract.fingerprintForSpec(spec, fromFile) !== undefined;
+  } catch {
+    return true;
+  }
+}
+
 /** Host loader capabilities attached as function properties (guarded/wrapped loaders must retain them). */
 const LOADER_CAPABILITY_KEYS = ["resolvePath", "loadExternalModule", "packageContract"] as const;
 

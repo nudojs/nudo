@@ -19,6 +19,8 @@ import { markLiveContainer } from "../runtime/containers/obj.ts";
 import { fromIdxAbs } from "../../builtins.ts";
 import { markDomainShared } from "../../len-sharing.ts";
 import { $lit, callAtFunctionBoundary } from "../../state/runtime-state.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { $arrMutContainer, toIOI, sortTupleAbs } from "../runtime/containers/arr-methods.ts";
 import { $narrowTypeOf } from "../runtime/narrow.ts";
 import { callHostGlobalFn } from "../calls.ts";
@@ -265,6 +267,7 @@ function makeArrCtx(arr: Abs, method: string, args: Abs[]): ArrCtx {
   // 它作为回调调用的宿主 this（字面量对象透传，回调体 $rawThis 原样接到）；
   // 缺省 undefined ≡ 现状（strict 普通调用的 this）
   const callFn = (fn: unknown, thisVal: Abs | undefined, ...fnArgs: Abs[]): Abs => {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     // sum 成员分发与 applyCallbackAbs 共用 dispatchSumArg（首个 sum 下标语义）
     const sum = dispatchSumArg(fnArgs, (next) => callFn(fn, thisVal, ...next));
     if (sum.handled) return sum.result;

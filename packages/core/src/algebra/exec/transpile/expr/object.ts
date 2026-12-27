@@ -221,6 +221,8 @@ export function transpileObjectExpr(
             argsBinding: omBindFromArgs ? argsSlot : undefined,
             // Bug 52：方法体是新生成器边界——外层 try 不覆盖体内 yield
             yieldTryCtx: 0,
+            yieldCatchWrites: undefined,
+            genCatchReplayRoot: prop.generator === true,
             // Bug 201：async 方法体的 await 发射 `yield`（真挂起点）
             inAsyncBody: omAsyncGen,
             inGenLive: omGenLive,

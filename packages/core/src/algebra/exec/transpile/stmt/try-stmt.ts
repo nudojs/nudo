@@ -15,11 +15,15 @@ import {
   copyConstScope,
   finalizerBits,
   unionForkShadowNames,
+  nodeSourceKey,
 } from "../helpers.ts";
 import {
   emitDestructure,
+  emitBindingAccessorLine,
+  emitPatternBindingAccessors,
   matchOptionalRequire,
   catchMayRethrow,
+  genOuterFreeWriteNames,
 } from "../emit.ts";
 import { transpileFnBodyStmts, aliasesWithout } from "./fn-body.ts";
 import {
@@ -32,6 +36,7 @@ import {
   YIELD_CATCH_RETHROWS,
   YIELD_CATCH_THROWS,
   YIELD_FINALLY_THROWS,
+  YIELD_FINALLY_UNSAFE,
 } from "../../yield-bits.ts";
 import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
 
@@ -166,17 +171,37 @@ export function emitTryStatement(
       }
     });
   }
+  const finUnsafe =
+    stmt.finalizer != null && !finalizerReplaySafe(stmt.finalizer as Node);
   const finBits = stmt.finalizer
     ? YIELD_TRY_FINALLY |
       (fin!.yields ? YIELD_FINALLY_YIELDS : 0) |
       (fin!.returns ? YIELD_FINALLY_RETURNS : 0) |
-      (finalizerThrows ? YIELD_FINALLY_THROWS : 0)
+      (finalizerThrows ? YIELD_FINALLY_THROWS : 0) |
+      (finUnsafe ? YIELD_FINALLY_UNSAFE : 0)
     : 0;
   // R1a：catch 静态事实（finalizerBits 同口径：含 yield / 含 return /
   // 可能 rethrow）——描述**最近** enclosing catch 的吸收结局，故本 try
   // 带 handler 时替换外层 catch 事实位（外层 catch 只有在内层重抛后才
   // 可达，此时结局不可分类 → 64 降级）。内层可能 rethrow 且外层还有
   // catch → 二次吸收路径外层事实未标注，同样置 64。
+  // Catch body may mutate outer bindings when a consumer `.throw()` is
+  // absorbed by this handler. Catch bodies are not replayed, so record the
+  // (alias-expanded) write names for the runtime to widen conservatively.
+  const catchWrites = stmt.handler
+    ? (() => {
+        const paramNames = new Set<string>();
+        if (stmt.handler!.param) collectPatternNames(stmt.handler!.param, paramNames);
+        return genOuterFreeWriteNames(stmt.handler!.body as { type?: string; body?: unknown }, paramNames, opts);
+      })()
+    : [];
+  const activeCatchWrites =
+    catchWrites.length === 0
+      ? opts.yieldCatchWrites
+      : [
+          ...(opts.yieldCatchWrites ?? []),
+          ...catchWrites.filter((n) => !(opts.yieldCatchWrites ?? []).includes(n)),
+        ];
   const catchFacts = stmt.handler
     ? (() => {
         const cb = finalizerBits(stmt.handler!.body as Node);
@@ -213,6 +238,30 @@ export function emitTryStatement(
     finVar !== undefined
       ? [...(opts.yieldFinalizers ?? []), finVar]
       : opts.yieldFinalizers;
+  // Replayable catch body for fallback generator `.throw()`: terminal try/catch
+  // chain in a generator root, replay-safe catch body (no yield/return/break/
+  // continue/await/var), and a try block containing yields. Outer active
+  // catches are allowed: the runtime replays the chain (inner → outer) and
+  // falls back conservatively only when an unreplayable catch is reached.
+  const catchReplayVar =
+    stmt.handler != null &&
+    opts.genCatchReplayTryKeys?.has(nodeSourceKey(stmt)) === true &&
+    hasLocalYield(stmt.block) &&
+    finalizerReplaySafe(stmt.handler.body as Node)
+      ? internalTmpName(`__nudoCatch_${tmpNo}`, opts)
+      : undefined;
+  const catchReplayFinalCount = activeFinals?.length ?? 0;
+  const outerCatchReplays = opts.yieldCatchReplay ?? [];
+  const catchReplayChain =
+    stmt.handler && hasLocalYield(stmt.block)
+      ? [
+          ...outerCatchReplays,
+          {
+            ...(catchReplayVar !== undefined ? { fn: catchReplayVar } : {}),
+            finalCount: catchReplayFinalCount,
+          },
+        ]
+      : outerCatchReplays;
   const innerYieldCtx =
     ((opts.yieldTryCtx ?? 0) & ~(YIELD_CATCH_RETURNS | YIELD_CATCH_YIELDS | YIELD_CATCH_RETHROWS | YIELD_CATCH_THROWS)) | finBits | catchFacts;
   const tryOpts: TranspileOptions = {
@@ -226,6 +275,10 @@ export function emitTryStatement(
     tryRethrowCatch: stmt.handler ? catchMayRethrow(stmt.handler) : false,
     yieldTryCtx: innerYieldCtx,
     ...(activeFinals !== undefined ? { yieldFinalizers: activeFinals } : {}),
+    ...(activeCatchWrites !== undefined && activeCatchWrites.length > 0
+      ? { yieldCatchWrites: activeCatchWrites }
+      : {}),
+    ...(catchReplayChain.length > 0 ? { yieldCatchReplay: catchReplayChain } : {}),
   };
   // Bug 148：try 体是**块作用域**——其内声明的 const 在本作用域内不可再赋
   // （此前名单缺失 ⇒ 赋值直写不抛 + throws 域折 never ⇒ L2 假绿）。
@@ -310,6 +363,27 @@ export function emitTryStatement(
         : transpileStatement(stmt.handler.body as unknown as Statement, d, o);
   if (stmt.handler) {
     const catchBody = transpileCatchBody(depth + 1, catchOpts);
+    if (catchReplayVar !== undefined) {
+      const errParam = internalTmpName(`__nudoCatchErr_${tmpNo}`, opts);
+      const thunkLines = [`${pad}const ${catchReplayVar} = (${errParam}) => {`];
+      if (patternParam) {
+        thunkLines.push(`${indent(depth + 1)}let ${catchTmp} = ${errParam};`);
+        emitDestructure(
+          patternParam,
+          catchTmp,
+          "let",
+          indent(depth + 1),
+          catchOpts,
+          thunkLines,
+          opts.destrTmpSeq ?? { n: 0 },
+        );
+      } else if (!optionalBinding) {
+        thunkLines.push(`${indent(depth + 1)}let ${catchParam} = ${errParam};`);
+      }
+      thunkLines.push(catchBody);
+      thunkLines.push(`${pad}};`);
+      lines.unshift(...thunkLines);
+    }
     // Bug 1058：派生临时名（soft 载体 / catch 值 / take-since 序列 /
     // rethrow 载体 / post 序列）同样避开用户标识符——它们由 markName
     // 派生，markName 已避让，但派生名自身仍可能与用户词形相撞。
@@ -338,6 +412,13 @@ export function emitTryStatement(
           ? ""
           : `${indent(depth + 1)}let ${catchParam} = ${xsName}.reduce((a, b) => $join(a, b));`,
     );
+    // Module-top catch parameter captured by a later-exported closure: rebind
+    // it (plain param or destructured sub-bindings) before shared injected
+    // baseline restoration so the closure observes post-write state.
+    if (!patternParam && !optionalBinding) {
+      const accessor = emitBindingAccessorLine(opts, indent(depth + 1), catchParam, false);
+      if (accessor !== undefined) lines.push(accessor);
+    }
     lines.push(`${indent(depth + 1)}try {`);
     if (patternParam) {
       // 模式参绑定入守卫区：$iterCheck/$get 抛出的 TypeError 经 rethrow
@@ -351,6 +432,7 @@ export function emitTryStatement(
         lines,
         opts.destrTmpSeq ?? { n: 0 },
       );
+      emitPatternBindingAccessors(catchOpts, patternParam, indent(depth + 2), lines);
     }
     lines.push(catchBody);
     lines.push(`${indent(depth + 1)}} catch (${rethrowName}) {`);
@@ -410,6 +492,10 @@ export function emitTryStatement(
           ? ""
           : `${indent(depth + 2)}let ${catchParam} = ${postName}.reduce((a, b) => $join(a, b));`,
     );
+    if (!patternParam && !optionalBinding) {
+      const accessor = emitBindingAccessorLine(opts, indent(depth + 2), catchParam, false);
+      if (accessor !== undefined) lines.push(accessor);
+    }
     if (patternParam) {
       emitDestructure(
         patternParam,
@@ -420,6 +506,7 @@ export function emitTryStatement(
         lines,
         opts.destrTmpSeq ?? { n: 0 },
       );
+      emitPatternBindingAccessors(catchOpts, patternParam, indent(depth + 2), lines);
     }
     if (catchHasReturn) {
       const postRet = internalTmpName(`__ret_${markName}`, opts);

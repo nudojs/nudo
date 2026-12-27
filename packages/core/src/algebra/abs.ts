@@ -43,7 +43,7 @@ export type Shape =
       k: "obj";
       /** 槽形与 objects.ts Slot 同构（含 Bug 84 internal 私有槽标记 /
        *  Bug 73 symbolKey 计算符号键标记 / Bug 66 inherited 原型链解析槽） */
-      slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean; internal?: boolean; symbolKey?: boolean; inherited?: boolean }>;
+      slots: Record<string, { value: Abs; optional?: boolean; readonly?: boolean; internal?: boolean; symbolKey?: boolean; inherited?: boolean; cell?: boolean }>;
       /** `fromWrite`：索引域来自计算键**写**累积（非声明索引签名）⇒ 只有被写过的键
        *  保证存在，任意键读要并 undefined（见 `$idxSet` / 读面 / objects.ts ObjShape）。 */
       index?: { key: Abs; value: Abs; fromWrite?: boolean };

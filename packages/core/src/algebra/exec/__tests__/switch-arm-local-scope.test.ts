@@ -45,9 +45,14 @@ import { transpileSource } from "../transpile.ts";
 import { callLit } from "../../__tests__/eval-helpers.ts";
 import { litValue } from "../../abs.ts";
 
-/** 转译源并取发射文本。 */
+/**
+ * 转译源并取发射文本。本文件钉住的是 switch 级的**静态快照/join 协议**
+ * （cell 模式默认取代词法绑定槽位，协议本身仍由显式 opt-out 路径保留）；
+ * 因此发射断言固定 `cellPrototype: false`，引擎求值仍走默认 cell 路径，
+ * 两条路径的值由 native oracle 共同锚定。
+ */
 function emit(src: string): string {
-  return transpileSource(src, { source: src });
+  return transpileSource(src, { source: src, cellPrototype: false });
 }
 
 /** 引擎求值（`f(arg)` 的字面量值；非字面量即红）。 */

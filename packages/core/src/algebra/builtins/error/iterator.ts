@@ -47,6 +47,9 @@ import { defaultLeakBudget } from "../../diagnostics/leak.ts";
 import { NudoThrow, isNudoThrow } from "../../diagnostics/nudo-throw.ts";
 import { errorTypeAbs, recordMayThrow } from "../../diagnostics/may-throw.ts";
 import { litTruth } from "../../state/runtime-state.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { noteHeapBytes } from "../../state/heap-birth.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { TUPLE_MATERIALIZE_CAP } from "../../containers.ts";
 import { registerGenElements, registerGenDrain, matchIterElements, genDrainViewOf } from "../../state/match-iter.ts";
 import {
@@ -161,6 +164,7 @@ function drainPulls(pull: () => IterStep): IterRest {
   const els: Abs[] = [];
   let tail: Abs | undefined;
   for (;;) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     const s = pull();
     if (s.k === "done") break;
     if (s.k === "maybe") {
@@ -390,6 +394,7 @@ function makeLazyIterator(
     noteIterTouch(iterRef);
     if (peekLazyOpaque()) return;
     while (!drained && tail === undefined && pending.length < n) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const s = pull();
       if (s.k === "value") {
         pending.push(s.value);
@@ -620,6 +625,9 @@ function makeLazyIterator(
   setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
   const helpers = iteratorHelperSlots(iter);
   for (const [k, v] of Object.entries(helpers)) setSlot(slots, k, v);
+  if (activeEvalRuntimeBudgetCount !== 0) {
+    noteHeapBytes(Object.keys(helpers).length * 48);
+  }
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   for (const k of Object.keys(helpers)) setPropFlags(iter, k, { enumerable: false });
@@ -649,8 +657,12 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
   const helperFn = (apply: (args: Abs[]) => Abs): Abs =>
     absFunction([], { body: noBody, apply }, { ctor: false });
   /** 已校验回调的调用（创建期校验对齐原生「先校验后迭代」）。 */
-  const runCb = (fn: Abs | undefined, cbArgs: Abs[]): Abs =>
-    fn === undefined ? unknown : applyCallbackValue(fn, cbArgs, emptyEnv(), pTrue, defaultLeakBudget);
+  const runCb = (fn: Abs | undefined, cbArgs: Abs[]): Abs => {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+    return fn === undefined
+      ? unknown
+      : applyCallbackValue(fn, cbArgs, emptyEnv(), pTrue, defaultLeakBudget);
+  };
   /** 终端面元素序列：长度不可判时尾部域作为代表元素并入（sound 单代表）。 */
   const terminalItems = (r: IterRest): Abs[] =>
     r.tail === undefined ? r.els : [...r.els, r.tail];
@@ -827,6 +839,7 @@ function iteratorHelperSlots(src: Abs): Record<string, { value: Abs }> {
               skipped = true;
               // 跳过 limit 个元素（原生惰性跳过；源先耗尽 ⇒ done）
               for (let k = 0; k < limit; k++) {
+                if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
                 const s = pullSrc();
                 if (s.k === "done") return s;
                 if (s.k === "maybe") return { k: "maybe", value: unknown };
@@ -1431,6 +1444,9 @@ export function collectionIteratorAbs(els: Abs[], live?: CollectionLiveEntries):
   setSlot(slots, "@@iterator", { value: selfIteratorFn(iter) });
   const helperSlots = iteratorHelperSlots(iter);
   for (const [k, v] of Object.entries(helperSlots)) setSlot(slots, k, v);
+  if (activeEvalRuntimeBudgetCount !== 0) {
+    noteHeapBytes(Object.keys(helperSlots).length * 48);
+  }
   setPropFlags(iter, "next", { enumerable: false });
   setPropFlags(iter, "@@iterator", { enumerable: false });
   // Bug 198 根治点：live 迭代器**不登记静态侧表**（见上注释）——元素面

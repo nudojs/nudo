@@ -7,6 +7,13 @@ import {
   registerCollectorScopeParticipant,
 } from "../../collector-scope.ts";
 import { bumpEvalForkBudget, noteLoopTruncation } from "../../call-budget.ts";
+import { activeEvalRuntimeBudgetCount, isEvalRuntimeAbort } from "../../state/eval-runtime-budget.ts";
+import {
+  enterEvalRuntimeEvaluation,
+  exitEvalRuntimeEvaluation,
+  runWithEvalRuntimeEvaluation,
+  runtimeStepBoundary,
+} from "../../state/eval-runtime-guard.ts";
 import type { Abs } from "../../abs.ts";
 import { abs, confJoin, litValue, never, unknown } from "../../abs.ts";
 import "../../term.ts";
@@ -20,7 +27,7 @@ import {
   unknownKeyMapWriteCount,
 } from "../../collections.ts";
 import { joinAbs, objOf } from "../../objects.ts";
-import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, withAbstractForkArm, loopExitsAls, pushThrowExit, throwExitsAls, throwExitsMark } from "../../state/runtime-state.ts";
+import { NudoThrow, isNudoThrow, undef, asAbsVal, litTruth, isDefinitelyTrue, isDefinitelyFalse, currentExecPhi, swapExecPhi, withExecPhi, isNudoReturn, isNudoBreak, isNudoContinue, confPartial, confPartialPacked, NudoReturn, NudoLoopSignal, swapAbstractForkArm, withAbstractForkArm, loopExitsAls, pushThrowExit, throwExitsAls, throwExitsMark } from "../../state/runtime-state.ts";
 import { $arr } from "./containers/arr-make.ts";
 import { $copy } from "./containers/obj.ts";
 import {
@@ -85,6 +92,24 @@ export interface GenYieldCollector {
    * 用挂起点快照的绑定重放 `finally` 的副作用。
    */
   finals: Array<readonly (() => void)[]>;
+  /**
+   * Per-yield catch-write name sets (outermost→innermost active catches):
+   * `.throw()` into catch widens these bindings to unknown when the catch
+   * body cannot be replayed.
+   */
+  catchWrites: Array<readonly string[]>;
+  /**
+   * Per-yield active catch replay chain (outermost→innermost), each entry
+   * `[fn, finalCount]` (runtime fallback `.throw()`). `fn === undefined` marks
+   * an unreplayable catch; the runtime stays conservative when it is active.
+   */
+  catchReplays: Array<readonly (readonly [((err: Abs) => void) | undefined, number])[] | undefined>;
+  /** Per-yield flag: delegate `yield*` sits in a provably terminal tail. */
+  starTailSafe: boolean[];
+  /** Per-yield flag: delegate `yield*` has a pure/constant continuation. */
+  starResumeSafe: boolean[];
+  /** True when collecting an async generator body (async `yield*` hint). */
+  asyncMode?: boolean;
 }
 
 /** 生成器 yield 收集：抽象分支时标记路径敏感，禁止 exact 元组出货。
@@ -135,7 +160,16 @@ export function withIsolatedYields<T>(fn: () => T): { v: T; ys: GenYieldCollecto
   const yieldStack = yieldStackSlot.get();
   const top = yieldStack[yieldStack.length - 1];
   if (!top) return { v: fn(), ys: null };
-  const armYs: GenYieldCollector = { els: [], ctxs: [], finals: [] };
+  const armYs: GenYieldCollector = {
+    els: [],
+    ctxs: [],
+    finals: [],
+    catchWrites: [],
+    catchReplays: [],
+    starTailSafe: [],
+    starResumeSafe: [],
+    asyncMode: top.asyncMode,
+  };
   yieldStack[yieldStack.length - 1] = armYs;
   try {
     return { v: fn(), ys: armYs };
@@ -153,6 +187,11 @@ export function mergeArmYields(armYsList: Array<GenYieldCollector | null>): void
   if (concrete.length === 1) {
     top.els.push(...concrete[0]!.els);
     top.ctxs.push(...concrete[0]!.ctxs);
+    top.finals.push(...concrete[0]!.finals);
+    top.catchWrites.push(...concrete[0]!.catchWrites);
+    top.catchReplays.push(...concrete[0]!.catchReplays);
+    top.starTailSafe.push(...concrete[0]!.starTailSafe);
+    top.starResumeSafe.push(...concrete[0]!.starResumeSafe);
     return;
   }
   // 多臂：join 各臂 yield 序列，并标记路径敏感
@@ -166,6 +205,11 @@ export function mergeArmYields(armYsList: Array<GenYieldCollector | null>): void
   for (const ys of concrete) {
     top.els.push(...ys.els);
     top.ctxs.push(...ys.ctxs);
+    top.finals.push(...ys.finals);
+    top.catchWrites.push(...ys.catchWrites);
+    top.catchReplays.push(...ys.catchReplays);
+    top.starTailSafe.push(...ys.starTailSafe);
+    top.starResumeSafe.push(...ys.starResumeSafe);
   }
 }
 
@@ -308,6 +352,51 @@ export function boundedPhi(p: Phi, q: Phi): Phi {
 }
 
 export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs {
+  enterEvalRuntimeEvaluation();
+  try {
+    return $forkInner(test, consequent, alternate);
+  } finally {
+    exitEvalRuntimeEvaluation();
+  }
+}
+
+/** Fork arm under Φ + abstract-arm flag + optional isolated yield collector.
+ * Direct enter/exit avoids per-arm closures on the hot $fork path. */
+function runForkArmWithScopes(
+  armPhi: Phi,
+  isolateYields: boolean,
+  arm: () => Abs,
+): { v: ForkArm; ys: GenYieldCollector | null } {
+  const prevPhi = swapExecPhi(armPhi);
+  const prevAbstract = swapAbstractForkArm(true);
+  try {
+    if (!isolateYields) return { v: runForkArm(arm), ys: null };
+    const yieldStack = yieldStackSlot.get();
+    const top = yieldStack[yieldStack.length - 1];
+    if (!top) return { v: runForkArm(arm), ys: null };
+    const armYs: GenYieldCollector = {
+      els: [],
+      ctxs: [],
+      finals: [],
+      catchWrites: [],
+      catchReplays: [],
+      starTailSafe: [],
+      starResumeSafe: [],
+      asyncMode: top.asyncMode,
+    };
+    yieldStack[yieldStack.length - 1] = armYs;
+    try {
+      return { v: runForkArm(arm), ys: armYs };
+    } finally {
+      yieldStack[yieldStack.length - 1] = top;
+    }
+  } finally {
+    swapAbstractForkArm(prevAbstract);
+    swapExecPhi(prevPhi);
+  }
+}
+
+function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Abs {
   // Promise executor 内分叉：各臂 resolve 需 join（见 evalPromiseCtor）
   notePromiseExecutorFork();
   // 缺参/宿主裸值：先收成 Abs，否则 litTruth 读 .shape 炸掉、被 executor catch 成 unknown
@@ -333,13 +422,6 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
   const phiTrue = tCons ? boundedPhi(p, tCons) : p;
   // 假臂 Φ 惰性：隐式 else 不跑 body，用不到 ¬test
   let phiFalse: Phi | undefined;
-  const falsePhi = (): Phi => {
-    if (phiFalse === undefined) {
-      const tNeg = falseConstraint(testAbs);
-      phiFalse = tNeg ? boundedPhi(p, tNeg) : p;
-    }
-    return phiFalse;
-  };
 
   const exits = loopExitsAls.getStore();
   const isolateYields = yieldCollectorDepth > 0;
@@ -361,25 +443,12 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
     try {
       // 抽象双臂：臂内 break/continue 信号标记 abstract（兄弟臂未执行，
       // 循环捕获点据此宽化循环携带绑定，Bug 47/48）
-      if (isolateYields) {
-        const r = withExecPhi(phiTrue, () =>
-          withIsolatedYields(() => withAbstractForkArm(() => runForkArm(consequent))),
-        );
-        a = copyEscapedForkArm(r.v, throwMarkA);
-        armYsList.push(r.ys);
-        armAFallsThrough = r.v.kind === "val";
-        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
-          markIterArmTerminated(r.v.kind);
-        }
-      } else {
-        const rv = withExecPhi(phiTrue, () =>
-          withAbstractForkArm(() => runForkArm(consequent)),
-        );
-        a = copyEscapedForkArm(rv, throwMarkA);
-        armAFallsThrough = rv.kind === "val";
-        if (rv.kind === "ret" || rv.kind === "throw" || rv.kind === "loop") {
-          markIterArmTerminated(rv.kind);
-        }
+      const r = runForkArmWithScopes(phiTrue, isolateYields, consequent);
+      a = copyEscapedForkArm(r.v, throwMarkA);
+      armYsList.push(r.ys);
+      armAFallsThrough = r.v.kind === "val";
+      if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+        markIterArmTerminated(r.v.kind);
       }
     } finally {
       if (!armAFallsThrough) markIterArmTerminated();
@@ -400,25 +469,16 @@ export function $fork(test: Abs, consequent: () => Abs, alternate?: () => Abs): 
       const throwMarkB = throwExitsMark();
       let armBFallsThrough = false;
       try {
-        if (isolateYields) {
-          const r = withExecPhi(falsePhi(), () =>
-            withIsolatedYields(() => withAbstractForkArm(() => runForkArm(alternate))),
-          );
-          b = copyEscapedForkArm(r.v, throwMarkB);
-          armYsList.push(r.ys);
-          armBFallsThrough = r.v.kind === "val";
-          if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
-            markIterArmTerminated(r.v.kind);
-          }
-        } else {
-          const rv = withExecPhi(falsePhi(), () =>
-            withAbstractForkArm(() => runForkArm(alternate)),
-          );
-          b = copyEscapedForkArm(rv, throwMarkB);
-          armBFallsThrough = rv.kind === "val";
-          if (rv.kind === "ret" || rv.kind === "throw" || rv.kind === "loop") {
-            markIterArmTerminated(rv.kind);
-          }
+        if (phiFalse === undefined) {
+          const tNeg = falseConstraint(testAbs);
+          phiFalse = tNeg ? boundedPhi(p, tNeg) : p;
+        }
+        const r = runForkArmWithScopes(phiFalse, isolateYields, alternate);
+        b = copyEscapedForkArm(r.v, throwMarkB);
+        armYsList.push(r.ys);
+        armBFallsThrough = r.v.kind === "val";
+        if (r.v.kind === "ret" || r.v.kind === "throw" || r.v.kind === "loop") {
+          markIterArmTerminated(r.v.kind);
         }
       } finally {
         if (!armBFallsThrough) markIterArmTerminated();
@@ -513,14 +573,16 @@ export function $for(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: ForLoopOpts,
 ): Abs {
-  // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
-  // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
-  pushLoopLeafFrame(opts?.pack);
-  try {
-    return forUnrolled(init, test, step, body, maxIters, opts);
-  } finally {
-    popLoopLeafFrame();
-  }
+  return runWithEvalRuntimeEvaluation(() => {
+    // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
+    // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
+    pushLoopLeafFrame(opts?.pack);
+    try {
+      return forUnrolled(init, test, step, body, maxIters, opts);
+    } finally {
+      popLoopLeafFrame();
+    }
+  });
 }
 
 function forUnrolled(
@@ -604,6 +666,7 @@ function forUnrolled(
   let extended = false;
   let concreteExhausted = false;
   for (let i = 0; i < limit; i++) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     const t = test(state);
     if (isDefinitelyFalse(t)) {
       snapCounter();
@@ -821,7 +884,7 @@ function widenLoopJoinInner(a: Abs): Abs {
     for (const [k, slot] of Object.entries(s.slots)) {
       const w = widenValue(slot.value);
       if (w !== slot.value) changed = true;
-      slots[k] = { value: w };
+      slots[k] = w === slot.value ? slot : { ...slot, value: w };
     }
     return changed ? abs({ ...s, slots }, undefined, undefined, a.conf) : a;
   }
@@ -856,13 +919,15 @@ export function $whileSeq(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: WhileSeqOpts,
 ): void {
-  // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
-  pushLoopLeafFrame(opts?.pack);
-  try {
-    whileSeqUnrolled(test, body, maxIters, opts);
-  } finally {
-    popLoopLeafFrame();
-  }
+  runWithEvalRuntimeEvaluation(() => {
+    // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
+    pushLoopLeafFrame(opts?.pack);
+    try {
+      whileSeqUnrolled(test, body, maxIters, opts);
+    } finally {
+      popLoopLeafFrame();
+    }
+  });
 }
 
 function whileSeqUnrolled(
@@ -932,6 +997,7 @@ function whileSeqUnrolled(
     if (brk !== undefined || leaves.some((l) => l.kind === "break")) sawAbstractBreak = true;
   };
   for (let i = 0; i < limit; i++) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     const t = test();
     if (isDefinitelyFalse(t)) {
       applyExitJoin(false);
@@ -1327,6 +1393,7 @@ export function $isForkExit(e: unknown): boolean {
  * 信号透传到循环捕获点（catch 体只吞真异常）。
  */
 export function $catchVal(e: unknown): Abs {
+  if (isEvalRuntimeAbort(e)) throw e;
   if (isNudoThrow(e)) return e.absValue;
   if (e instanceof NudoLoopSignal) throw e;
   if (e instanceof Error) {

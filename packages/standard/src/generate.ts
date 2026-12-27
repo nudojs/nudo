@@ -14,6 +14,7 @@ import {
   analyzeProjectionEntry,
   isSupportedProjectionBrand,
   projectionBrandRegistryImport,
+  projectionPredicateJs,
   walkProjectionAbs,
   type ProjectionObjMeta,
   type ProjectionObjSlot,
@@ -233,6 +234,15 @@ function makeRenderState(brandRegistry: boolean): RenderState {
         kind === "promise" ? `__isBrand(v, "Promise")` : `__isGenerator(v)`;
       return addChecker(state, [
         `if (!${check}) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
+        `return null;`,
+      ]);
+    },
+    pred: (a, base, predicate) => {
+      if (predicate.op === "true") return base;
+      return addChecker(state, [
+        `const r = ${base}(v, path);`,
+        `if (r !== null) return r;`,
+        `if (!(${projectionPredicateJs(predicate, "v")})) return __issue(path, ${json(expectedLabel(a))}, __kind(v));`,
         `return null;`,
       ]);
     },

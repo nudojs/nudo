@@ -4,7 +4,7 @@
  * 声明通道只发布 **JavaScript 可表达**的签名：函数 / 方法的形参名、可选性、
  * 默认值证据、剩余参数、返回 Abs。TypeScript 专有的注解发布（形参注解 /
  * 返回注解 / 类型谓词 / `this` 接收者 / 重载子句）不属于本通道——`.ts` 输入
- * 的声明权威是 `tsc`（见 `export/dts-authority.ts`）。
+ * 同样走 Abs/contract 单向投影（不读 TS 类型注解）。
  */
 import type { Abs, LiteralValue, Pred } from "@nudojs/core";
 import {

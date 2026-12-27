@@ -69,6 +69,32 @@ parser ──▶ core
 
 外延投影丢 term/pred 时不得假装 exact。
 
+## 宿主同源与内建类型名单（dts 宿主同源决策 D2/D3）
+
+- **宿主同源（D2）**：模块说明符解析（core `moduleSpecifier` 表 / `nodeNextSpecRewrites`、service
+  `moduleResolveCandidates`，CJS 与 ESM 分表）、求值失败诊断折叠、agent 机器面信封与渲染、
+  LSP 符号 / 导航面（读保留 TS 节点的 `keepTs` AST）各留**一份实现**；CLI / LSP / vite / agent
+  只调用共享实现。门禁：`pnpm run host:parity`（同一夹具在 CLI / LSP / vite / agent 四个 dist
+  宿主上结论一致，六条 case：侧车 / 求值失败 / test 信封 / what-if / 签名帮助 / 补充诊断通道）
+  与 `face:matrix` 一变量对照。
+- **内建类型名单数据驱动（D3）**：`scripts/gen-lib-global-types.mjs` 从已安装 `typescript` 的
+  `lib/lib.*.d.ts` 生成 `packages/core/src/algebra/contract/lib-global-types.generated.ts`
+  （对象类型名 / 可迭代类型名 / 值名表），并生成 `packages/env/src/dom-surfaces.generated.ts`
+  （DOM 宿主名字集）；`--check` 挂 `lint:hygiene`。注解折叠 default 臂先查生成表；service 的
+  `TS_TYPE_TOKENS` / `isRuntimeGlobalCtorName` 读同一来源；手写模型只保留结构可表达且常用的类型。
+- **守卫降级单一路径（D4）**：短路路径（三元 / `&&` / `||`）与 `if` / `switch` 的守卫收窄同走
+  `typeNarrowCallOf` 与单一谓词事实层（`stmt/predicates-*`），不各自拼窄化调用。
+- **Abs brand 声明面身份（harvest）**：收割产物的 brand 形状可带 `qid`（包 + 命名空间链 + 声明名）
+  与结构化 `args`；`absKey` 对带 `qid` 的 brand 只按 `b:<qid><args>` 取键、不展开成员面（没有
+  `qid` 的用户类 / 内建 brand 仍走结构键）。身份只挂在物化态，递归守卫出口的 open 态不带；
+  α 实例化的别名副本不带身份。任何派生/改写后的 brand 不再携带 `qid`（退回结构键）。健全性靠
+  就地写屏障：副本生成点登记身份子树（`tagIdentitySubtreePair`），容器就地写统一入口摘掉
+  相关身份（`noteInPlaceWrite`），env 离开收割器时全量登记（内存收割 + 磁盘读回）；
+  从未被复制的单例无需登记。磁盘序列化透传 `qid`/`args` 与全部槽位 flag
+  （`HARVEST_DISK_ABI = nudo-harvest-disk-v17`，有界 DAG 节点表格式：每个不同 Abs 只存一次、
+  引用按 id；`MAX_HARVEST_DISK_DAG_NODES = 2^22` 不同节点 / `MAX_HARVEST_DISK_DAG_BYTES = 64 MiB`
+  输出预算，流式写临时文件成功才原子落盘；超限整包不落盘、冷收割）。
+
 ## 模块边界
 
 - **algebra 无 fs/path**：模块解析、harvest、scan 在 service/cli/scripts。
@@ -161,15 +187,15 @@ parser ──▶ core
   名字序列与入口表。`packages/service/src/emit/callable-projection.ts`
   （body-read-types / contract-draft 共享）同样经 `collectTopLevelFunctions` /
   `entryInfosOf` 读索引，旧 `walk-top-callables.ts` 已删。
-- **绑定表 / 导出槽已收口到索引**：service `collectBindings`
-  （`analyzer-ast.ts`）投影 `SemanticIndex.topLevelBindingDecls`（经
+- **绑定表 / 导出槽 / 类构造器与单 CJS 函数导出已收口到索引**：
+  service `collectBindings`（`analyzer-ast.ts`）投影 `SemanticIndex.topLevelBindingDecls`（经
   `entry-face.ts` 的 `topLevelBindingDeclsOf`，不再遍历 `Program.body`）；core
   `algebra/contract/export-slot.ts` 的 `resolveExportSlotCall` 只查索引的
   `exportSpecifiers` / `exportSlotInfos` / `cjsObjectExportMembers` /
-  `cjsSlotAliases`，不再枚举 AST 导出形态。**残余非索引 AST 最小扫描**（受控
-  清单，不是第二份入口普查）只剩 `entry-face.ts` 的
-  `findSingleModuleExportsFunction`（单条顶层 `module.exports = fn` 判定）与
-  `classConstructorNodeOf`（类体构造器节点最小扫描，仅接收类节点）。新入口形态
+  `cjsSlotAliases`，不再枚举 AST 导出形态。类构造器与单顶层
+  `module.exports = <function>` 事实也在索引（`classConstructorNodes` /
+  `singleCjsFunctionExport`），`entry-face.ts` 的 `classConstructorNodeOf` /
+  `findSingleModuleExportsFunction` 只读索引，无残余非索引 AST 扫描；新入口形态
   只在索引一处登记。
 - 索引 `entries` / `entryInfos` 只收**模块顶层**的可调用形态：函数体内嵌套声明、
   getter / setter 访问器都不得成为公共入口（否则名字解析不到 ⇒ 假

@@ -82,6 +82,84 @@ export type EntrySemantics = {
   relational?: readonly string[];
 };
 
+/**
+ * Runtime validator domains keep contract predicate annotations across
+ * `contractParam` widen. `widenParamAbs` strips term/pred because declaration
+ * text cannot encode most predicates; validator projections must still see
+ * them (the shared support traversal decides which predicate subset is
+ * executable and fails closed on the rest). Structural widening still decides
+ * shapes; annotations are only reattached where a widened node corresponds to
+ * the original contract node.
+ */
+function retainContractPredicates(original: Abs, widened: Abs): Abs {
+  let nextShape = widened.shape;
+  const o = original.shape;
+  const w = widened.shape;
+  if (o.k === "arr" && w.k === "arr") {
+    const element = retainContractPredicates(o.element, w.element);
+    if (element !== w.element) nextShape = { ...w, element };
+  } else if (o.k === "tuple" && w.k === "tuple" && o.elements.length === w.elements.length) {
+    const elements = o.elements.map((el, i) => retainContractPredicates(el, w.elements[i]!));
+    const rest =
+      o.rest !== undefined && w.rest !== undefined
+        ? retainContractPredicates(o.rest, w.rest)
+        : w.rest;
+    if (elements.some((el, i) => el !== w.elements[i]) || rest !== w.rest) {
+      nextShape = {
+        ...w,
+        elements,
+        ...(rest !== undefined ? { rest } : {}),
+      };
+    }
+  } else if (
+    o.k === "sum" &&
+    w.k === "sum" &&
+    o.members.length === w.members.length
+  ) {
+    const members = o.members.map((m, i) => retainContractPredicates(m, w.members[i]!));
+    if (members.some((m, i) => m !== w.members[i])) nextShape = { ...w, members };
+  } else if (o.k === "obj" && w.k === "obj") {
+    const slots = Object.create(null) as typeof w.slots;
+    let slotsChanged = false;
+    for (const [key, slot] of Object.entries(w.slots)) {
+      const originalSlot = o.slots[key];
+      if (originalSlot === undefined) {
+        slots[key] = slot;
+        continue;
+      }
+      const value = retainContractPredicates(originalSlot.value, slot.value);
+      if (value !== slot.value) {
+        slots[key] = { ...slot, value };
+        slotsChanged = true;
+      } else {
+        slots[key] = slot;
+      }
+    }
+    let index = w.index;
+    if (o.index !== undefined && w.index !== undefined) {
+      // Keep the widened index key bare: index-key support requires a
+      // primitive string/number shape without term/pred annotations; the
+      // runtime checks only the value domain of each indexed property.
+      const value = retainContractPredicates(o.index.value, w.index.value);
+      if (value !== w.index.value) {
+        index = { ...w.index, value };
+      }
+    }
+    if (slotsChanged || index !== w.index) {
+      nextShape = { ...w, slots, ...(index !== undefined ? { index } : {}) };
+    }
+  }
+  let out: Abs = nextShape === w ? widened : { ...widened, shape: nextShape };
+  if (original.pred !== undefined) {
+    out = {
+      ...out,
+      ...(original.term !== undefined ? { term: original.term } : {}),
+      pred: original.pred,
+    };
+  }
+  return out;
+}
+
 function contractPublishedParamAbs(a: Abs, isRest: boolean): Abs {
   const kind = contractPublicationKind(a, isRest);
   if (kind === "any") {
@@ -92,7 +170,7 @@ function contractPublishedParamAbs(a: Abs, isRest: boolean): Abs {
     const lit = contractLiteralPublishedAbs(a);
     if (lit !== undefined) return lit;
   }
-  const widened = widenForSite(a, "contractParam");
+  const widened = retainContractPredicates(a, widenForSite(a, "contractParam"));
   return isRest ? restParamBindingAbs(widened) : widened;
 }
 

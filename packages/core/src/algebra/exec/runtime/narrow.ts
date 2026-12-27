@@ -30,7 +30,8 @@ import { leqAbs } from "../../leq.ts";
 import { isNullishLitAbs, definitelyNotNullishShape, typeofName } from "../../surface.ts";
 import { currentExecPhi } from "../../state/phi.ts";
 import { getEvalClass } from "../../state/class-registry.ts";
-import { noteHeapBorn } from "../../state/heap-birth.ts";
+import { noteHeapBorn, noteHeapFilledSlots } from "../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
 
 /**
@@ -602,6 +603,7 @@ function classInstanceAbsOf(name: string): Abs | undefined {
       // 字段初始化依赖构造实参 / 抛错 ⇒ 不播种该槽（保守）。
     }
   }
+  if (activeEvalRuntimeBudgetCount !== 0) noteHeapFilledSlots(slots);
   return inst;
 }
 

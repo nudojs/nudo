@@ -18,11 +18,42 @@ import {
   unionTruncationTexts,
   unnamedEntryTexts,
 } from "@nudojs/core/internal";
+import type { EvalRuntimeAbortRecord } from "@nudojs/core";
 import type { Diagnostic, FunctionAnalysis } from "./analyzer-types.ts";
 import type { EnvHarvestConflict } from "./eval-run.ts";
 import { findModuleImportLoc } from "./analyzer-diagnose.ts";
 import { entryVariantIssueForFile } from "./entry-variants.ts";
 import { collectUnnamedExportMembers, locFromNode } from "./analyzer-ast.ts";
+
+/**
+ * Runtime budget / cooperative-cancellation aborts observed during analysis →
+ * explicit warning diagnostics. The gate additionally fails closed through the
+ * `eval-aborted` fallback channel (see check-issues foldEvalGateFailures).
+ */
+export function evalRuntimeAbortDiagnostics(
+  records: readonly EvalRuntimeAbortRecord[],
+  filePath: string,
+): Diagnostic[] {
+  const issues: Diagnostic[] = [];
+  for (const r of records) {
+    issues.push({
+      range: {
+        start: { line: 0, column: 0 },
+        end: { line: 0, column: 0 },
+      },
+      severity: "warning",
+      code: DIAG.evalAborted,
+      message:
+        `evaluation aborted — ${filePath} ${r.message}; affected results fall back to unknown`,
+      suggestions: [
+        r.kind === "cancel"
+          ? "cancellation was requested during analysis; rerun without aborting"
+          : "raise the runtime budget (maxSteps/maxWrites/maxAllocations/maxHeapBytes/maxWallMs or NUDO_EVAL_MAX_*) or simplify the analyzed code",
+      ],
+    });
+  }
+  return issues;
+}
 
 export function envHarvestConflictDiagnostics(
   conflicts: readonly EnvHarvestConflict[],

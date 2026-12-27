@@ -156,6 +156,12 @@ const MAX_LOAD_DEP_NODES = 64;
  */
 export type LoadDepsFingerprintOpts = {
   /**
+   * 调用方已持有一条被宿主标脏的缓存条目，需要一次真正读盘的复核：
+   * 跳过 depGraphFiles 的内容命中（仍回填本轮读到的内容）。默认 false，
+   * 不改变任何现有指纹语义。
+   */
+  forceFresh?: boolean;
+  /**
    * ambient 侧车探测专用 loader（**推测性**读）。
    * 调用方（check.ts）传**未经降级闸**的 loader：读失败只标 readError，
    * 不记入分析错误。缺省 = 用 `loadModule`（旧行为）。
@@ -613,6 +619,7 @@ export function loadModuleDepsFingerprint(
   // 走原 tryLoadDeps 路径。图命中仍需 resolve 复核。
   const mainLoaderIdentity = (opts?.loaderIdentity ?? loadModule) as object;
   const mainHooks = diskHooksFor(mainLoaderIdentity);
+  const forceFreshGraph = opts?.forceFresh === true;
   const ambientLoader = opts?.ambientLoadModule ?? loadModule;
   const ambientHooks =
     opts?.ambientLoadModule === undefined || opts?.ambientLoaderIdentity !== undefined
@@ -656,7 +663,7 @@ export function loadModuleDepsFingerprint(
     }
     const spath = stablePathKey(resolved.path);
     const key = `${hooks.id}\0${spath}`;
-    const hit = depGraphFiles.get(key);
+    const hit = forceFreshGraph ? undefined : depGraphFiles.get(key);
     if (
       hit !== undefined &&
       hit.path === resolved.path &&

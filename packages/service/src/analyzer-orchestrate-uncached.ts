@@ -21,6 +21,7 @@ import {
   type Abs,
   extractDeclaredThrows,
   localNamedExports,
+  type EvalRuntimeAbortRecord,
 } from "@nudojs/core";
 import {
   DIAG,
@@ -29,6 +30,8 @@ import {
   runInActiveCollectorScopeSync,
   fnFingerprints,
   setAbsTruncationCollector,
+  setEvalRuntimeAbortCollector,
+  isEvalRuntimeAborted,
   defaultExportLocalName,
   hashSource,
   stableAnalyzeKeySource,
@@ -47,6 +50,7 @@ import {
 } from "./evaluator/call-record.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
 import { withServiceContractSessionSync } from "./contract-session.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { pathEnvPreloadFingerprint, absolutizeEnvSpec } from "./evaluator/env-loader.ts";
 import {
   mockDirectivesToAbsSeeds,
@@ -133,6 +137,7 @@ import {
   dualEntryDiagnostics,
   envHarvestConflictDiagnostics,
   truncationDiagnostics,
+  evalRuntimeAbortDiagnostics,
   unnamedExportMemberDiagnostics,
 } from "./analyzer-orchestrate-uncached-diagnostics.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
@@ -326,6 +331,12 @@ export function analyzeFileUncachedInner(
     if (reason) reasons.add(reason);
     truncations.set(label, reasons);
   });
+  // Runtime budget / cooperative-cancellation aborts → explicit warning diag.
+  const abortRecords = new Map<string, EvalRuntimeAbortRecord>();
+  const prevAbortCollector = setEvalRuntimeAbortCollector((r) => {
+    const key = `${r.kind}\u0000${r.message}`;
+    if (!abortRecords.has(key)) abortRecords.set(key, r);
+  });
 
   // fileDirectives 已在 dirDiags 通道一并抽取（错位标签告警同域去重）
   const fileEnvNames = fileDirectives
@@ -345,10 +356,14 @@ export function analyzeFileUncachedInner(
     projectEnvBaseDir,
   );
   // 顺序：项目级先、文件级后（文件级相对名仍按**文件目录**解析）。
-  const envNames =
+  // 打包器配置文件（vite/tsup/esbuild.config.*）无条件并入内置 node 上下文；
+  // 即使 CLI check 通过 prepared.envNames 传入自己的名单也合并（去重）。
+  const envNames = withBundlerConfigEnv(
+    filePath,
     prepared?.envNames !== undefined
       ? [...prepared.envNames]
-      : [...new Set([...projectEnvSpec, ...fileEnvNames])];
+      : [...new Set([...projectEnvSpec, ...fileEnvNames])],
+  );
   const analysisCfg = analysisConfig(projectConfig?.config);
   const callSiteBudget = analysisCfg.callSiteBudget;
 
@@ -572,7 +587,11 @@ export function analyzeFileUncachedInner(
     // job there, so skip the duplicate symbolic function pass and caches.
     setEnvHarvestConflictCollector(prevHarvestConflictCollector);
     setAbsTruncationCollector(prevTruncationCollector);
+    setEvalRuntimeAbortCollector(prevAbortCollector);
     for (const issue of envHarvestConflictDiagnostics(envHarvestConflicts, source)) {
+      diagnostics.push(issue);
+    }
+    for (const issue of evalRuntimeAbortDiagnostics([...abortRecords.values()], filePath)) {
       diagnostics.push(issue);
     }
     return {
@@ -1169,8 +1188,13 @@ export function analyzeFileUncachedInner(
   // 快照落盘**之前**——刷新改的就是快照里的对象，刷新新落的诊断也要进各自
   // 函数的快照（否则命中回放的那一轮少这几条）。
   // 模块值通道（`export const add5 = makeAdder(5)` / 对象字面量成员）没有漏斗
-  // 登记 ⇒ 绑定表的 Abs 在这里补登记。
-  for (const b of bindings.values()) registerFnReturnTrials(b.abs, caseEnv);
+  // 登记 ⇒ 绑定表的 Abs 在这里补登记。只登记**导出名**：私有辅助函数 /
+  // 仅本文件 import 的绑定值不进公共签名或 dts 面（它们的试算是纯成本，
+  // 且 import 的值在定义模块自己的分析里已经补过）。
+  for (const [name, b] of bindings) {
+    if (!exportedFnNames.has(name)) continue;
+    registerFnReturnTrials(b.abs, caseEnv);
+  }
   for (const d of flushFnReturnTrials(caseEnv)) {
     const pendingWrite = d.owner === undefined ? undefined : pendingFnWritesByAnalysis.get(d.owner);
     if (pendingWrite) pendingWrite.diagnostics.push(...d.diags);
@@ -1188,7 +1212,9 @@ export function analyzeFileUncachedInner(
   // info（同一调用在 1st 与 3rd 结果不同）。按对象身份求交 = 只保留**仍在**
   // 最终诊断里的条目；合成期间新推入的条目同样在这个集合里。
   const liveDiagnostics = new Set(diagnostics);
+  const runtimeAborted = isEvalRuntimeAborted();
   for (const p of pendingFnWrites) {
+    if (runtimeAborted) break;
     fnAnalysisCacheSet(p.key, {
       analysis: p.analysis,
       diagnostics: p.diagnostics.filter((d) => liveDiagnostics.has(d)),
@@ -1220,6 +1246,10 @@ export function analyzeFileUncachedInner(
   // BUG-099：截断诊断（与 core check 面同码同级同措辞）。
   setAbsTruncationCollector(prevTruncationCollector);
   for (const issue of truncationDiagnostics(truncations, functionResults)) {
+    diagnostics.push(issue);
+  }
+  setEvalRuntimeAbortCollector(prevAbortCollector);
+  for (const issue of evalRuntimeAbortDiagnostics([...abortRecords.values()], filePath)) {
     diagnostics.push(issue);
   }
   for (const issue of unnamedExportMemberDiagnostics(ast)) {

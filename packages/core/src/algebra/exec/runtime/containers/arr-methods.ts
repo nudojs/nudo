@@ -46,6 +46,9 @@ import {
 import { NudoSilentWrite } from "../../../state/runtime-state.ts";
 import { invalidateLenTerm, tupleWidenElement } from "./tuple-view.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
+import { noteHeapBytes } from "../../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 
 import { ARR_MUTATORS } from "../../method-names.ts";
 
@@ -193,6 +196,7 @@ export function copyWithinTuple(
       const count = win.e - win.s;
       // 源存在性按**原始** holes 快照判定（集合在循环中会变）
       for (let kk = 0; kk < count; kk++) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
         const k = backwards ? count - 1 - kk : kk;
         const from = win.s + k;
         const to = win.t + k;
@@ -665,27 +669,47 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
   const vals = args.map((a) => asAbsVal(a));
   const readIdx = (i: number): Abs | undefined => getSlot(slots, String(i))?.value;
   const writeIdx = (i: number, v: Abs): void => {
-    setSlot(slots, String(i), { value: v });
+    const key = String(i);
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !Object.prototype.hasOwnProperty.call(slots, key)
+    ) {
+      noteHeapBytes(48);
+    }
+    setSlot(slots, key, { value: v });
   };
   const delIdx = (i: number): void => {
     delete slots[String(i)];
   };
   const setLen = (n: number): void => {
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !Object.prototype.hasOwnProperty.call(slots, "length")
+    ) {
+      noteHeapBytes(48);
+    }
     setSlot(slots, "length", { value: numLit(n) });
   };
   if (method === "push") {
-    for (let i = 0; i < vals.length; i++) writeIdx(len + i, vals[i]!);
+    for (let i = 0; i < vals.length; i++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      writeIdx(len + i, vals[i]!);
+    }
     setLen(len + vals.length);
     return arr;
   }
   if (method === "unshift") {
     const n = vals.length;
     for (let k = len - 1; k >= 0; k--) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const v = readIdx(k);
       if (v !== undefined) writeIdx(k + n, v);
       else delIdx(k + n);
     }
-    for (let i = 0; i < n; i++) writeIdx(i, vals[i]!);
+    for (let i = 0; i < n; i++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      writeIdx(i, vals[i]!);
+    }
     setLen(len + n);
     return arr;
   }
@@ -704,6 +728,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
       return arr;
     }
     for (let k = 1; k < len; k++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const v = readIdx(k);
       if (v !== undefined) writeIdx(k - 1, v);
       else delIdx(k - 1);
@@ -731,15 +756,28 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     // 尾段，写回接收者并把 length 设为 len - skip + items.length。
     // 逐位物化（头段 + items + 尾段）——避免搬移时互相覆盖。
     const next: (Abs | undefined)[] = [];
-    for (let k = 0; k < a; k++) next.push(readIdx(k));
-    for (const it of items) next.push(it);
-    for (let k = a + skip; k < len; k++) next.push(readIdx(k));
+    for (let k = 0; k < a; k++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      next.push(readIdx(k));
+    }
+    for (const it of items) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      next.push(it);
+    }
+    for (let k = a + skip; k < len; k++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      next.push(readIdx(k));
+    }
     for (let k = 0; k < next.length; k++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const v = next[k];
       if (v !== undefined) writeIdx(k, v);
       else delIdx(k);
     }
-    for (let k = next.length; k < len; k++) delIdx(k);
+    for (let k = next.length; k < len; k++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      delIdx(k);
+    }
     setLen(next.length);
     return arr;
   }
@@ -748,6 +786,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     // DeletePropertyOrThrow + length ⇒ 数组样接收者与真数组同义（此前记
     // may-throw 并把未改动的接收者当结果交回：既伪报抛、又给旧值）。
     for (let i = 0, j = len - 1; i < j; i++, j--) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const l = readIdx(i);
       const r = readIdx(j);
       if (r !== undefined) writeIdx(i, r);
@@ -766,6 +805,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     if (s === null || e === null) {
       // 窗口不可判定：任一索引槽可能被写 ⇒ 逐槽 join 新值（不得保留旧精度）
       for (let i = 0; i < len; i++) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
         const cur = readIdx(i);
         writeIdx(i, cur === undefined ? v : joinAbs(cur, v));
       }
@@ -773,7 +813,10 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     }
     const start = Math.max(Math.min((s ?? 0) < 0 ? len + (s ?? 0) : (s ?? 0), len), 0);
     const end = Math.max(Math.min((e ?? len) < 0 ? len + (e ?? len) : (e ?? len), len), 0);
-    for (let i = start; i < end; i++) writeIdx(i, v);
+    for (let i = start; i < end; i++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      writeIdx(i, v);
+    }
     return arr;
   }
   if (method === "copyWithin" || method === "sort") {
@@ -784,6 +827,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     const els: Abs[] = [];
     const holes: number[] = [];
     for (let i = 0; i < len; i++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       const cur = readIdx(i);
       if (cur === undefined) {
         holes.push(i);
@@ -811,6 +855,7 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     if (outShape.k === "tuple" && outShape.elements.length === len) {
       const outHoles = new Set(outShape.holes ?? []);
       for (let i = 0; i < len; i++) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
         if (outHoles.has(i)) delIdx(i);
         else writeIdx(i, outShape.elements[i]!);
       }
@@ -819,7 +864,10 @@ function mutateArrayLike(arr: Abs, method: string, args: Abs[]): Abs {
     // 降级（元素域 / 比较器不可判）：旧值**不得**当作结果——逐槽宽化到
     // 元素 join（原生会重排，任何单槽都可能是任一元素）。
     const joined = els.length > 0 ? els.reduce((x, y) => joinAbs(x, y)) : unknown;
-    for (let i = 0; i < len; i++) writeIdx(i, joined);
+    for (let i = 0; i < len; i++) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+      writeIdx(i, joined);
+    }
     return arr;
   }
   return arr;
@@ -974,6 +1022,7 @@ function $arrMutContainerInner(arr: Abs, method: string, args: Abs[]): Abs {
             if (getSlot(slots, String(len - 1)) !== undefined) throwStrictWrite();
           } else {
             for (let i = 0; i < len; i++) {
+              if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
               if (getSlot(slots, String(i)) !== undefined) throwStrictWrite();
             }
           }

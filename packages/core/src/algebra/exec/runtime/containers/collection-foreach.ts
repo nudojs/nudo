@@ -20,13 +20,17 @@ import {
   undef,
 } from "../../../state/runtime-state.ts";
 import { MAX_CONCRETE_LOOP_ITERS } from "../loop-budget.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
+import { runWithEvalRuntimeEvaluation, runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 
 
 export function $collectionForEach(recv: Abs, cb: unknown, thisArg?: Abs): Abs | undefined {
+  return runWithEvalRuntimeEvaluation(() => {
   // Bug 202：原生 %Map/Set.prototype.forEach% 以 `Call(callbackfn, thisArg, …)`
   // 调用回调（与 Array.prototype.forEach 的第二实参同一语义）——thisArg 必须
   // 透传到回调调用位：宿主包装函数走 Reflect.apply、Abs fn 走 $call 第三参。
   const invokeCb = (args: Abs[]): void => {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     if (typeof cb === "function") {
       callAtFunctionBoundary(() => {
         Reflect.apply(cb as (...a: Abs[]) => unknown, thisArg as never, args);
@@ -74,4 +78,5 @@ export function $collectionForEach(recv: Abs, cb: unknown, thisArg?: Abs): Abs |
     return undef();
   }
   return undefined;
+  });
 }

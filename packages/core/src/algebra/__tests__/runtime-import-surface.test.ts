@@ -10,7 +10,7 @@
 import {describe, expect, it} from "vitest";
 import * as execSurface from "../exec/index.ts";
 import {runtimeImportOf as facadeRuntimeImportOf, transpileSource} from "../exec/transpile.ts";
-import {RUNTIME_IMPORT_NAMES, RUNTIME_IMPORT_RE, runtimeImportOf, MODULE_FACE_ONLY_OPS} from "../exec/transpile/runtime-import.ts";
+import {RUNTIME_IMPORT_NAMES, RUNTIME_IMPORT_RE, runtimeImportOf, MODULE_FACE_ONLY_OPS, CELL_PROTO_RUNTIME_OPS} from "../exec/transpile/runtime-import.ts";
 import {rtAllBindings} from "../exec/rt.ts";
 import {RUNTIME_IMPORT_RE as RUN_RUNTIME_IMPORT_RE} from "../exec/run.ts";
 import {compiledBodyOf} from "../exec/body-fn.ts";
@@ -101,15 +101,28 @@ describe("runtime import surface", () => {
   });
 
   it("transpileSource 产物里的每个 `$` 符号都在 import 清单（语料漂移守卫）", () => {
-    const listed = new Set(RUNTIME_IMPORT_NAMES);
+    const listed = new Set([...RUNTIME_IMPORT_NAMES, ...CELL_PROTO_RUNTIME_OPS]);
+    const baseLine = runtimeImportOf("@nudojs/core/exec");
+    const baseNames = importNamesOf(baseLine).names;
     const emitted = new Set<string>();
     for (const src of CORPUS) {
       for (const opts of OPTION_VARIANTS) {
         const code = transpileSource(src, opts);
-        // 第一行 import 必须就是真值源拼的那行（transpileFile 不再另写清单）
+        // 第一行 import 必须就是真值源拼的那行：默认清单 + 本单元实际发射的
+        // cell 原型算子（`runtimeImportOf(..., extraNames)` 按需追加，默认产物
+        // 逐字不变）；transpileFile 不再另写清单。
         const firstImport = code.split("\n").find((l) => l.startsWith("import {"));
-        expect(firstImport).toBe(runtimeImportOf("@nudojs/core/exec"));
-        for (const n of emittedRuntimeNames(code)) emitted.add(n);
+        expect(firstImport).toBeDefined();
+        const parsedImport = importNamesOf(firstImport!);
+        const extras = parsedImport.names.filter((n) => !baseNames.includes(n));
+        for (const n of extras) expect(CELL_PROTO_RUNTIME_OPS).toContain(n);
+        expect(firstImport).toBe(runtimeImportOf(parsedImport.spec, undefined, extras));
+        for (const n of emittedRuntimeNames(code)) {
+          if (CELL_PROTO_RUNTIME_OPS.includes(n)) {
+            expect(parsedImport.names, `cell 算子 ${n} 未进入 import 行`).toContain(n);
+          }
+          emitted.add(n);
+        }
       }
     }
     const unknown = [...emitted].filter((n) => !listed.has(n)).sort();
@@ -127,6 +140,8 @@ describe("runtime import surface", () => {
       "$catchReturn",
       // B1：fork/switch/生成器归并回写的 Abs 判据（宿主绑定不回写）
       "$rebindable",
+      // Phase 4 cell-backed 词法绑定（默认路径按需追加到 import 行）
+      ...CELL_PROTO_RUNTIME_OPS,
     ]) {
       expect(emitted.has(n), `语料未触发 ${n}（扩展语料或查发射点）`).toBe(true);
     }
@@ -201,6 +216,9 @@ const CORPUS: readonly string[] = [
   `const a = [1, , 3]; const b = [...xs];`,
   // 收窄 / nullish 删除
   `function f(x) { if (typeof x === "string") return x; if (x != null) return x; return 1; }`,
+  // Phase 4 cell-backed 词法绑定（默认路径：$cellNew/$cellGet/$cellSet/$cellPostUpdate*）
+  `function f(c) { let n = 0; const set = () => { n = 5; }; if (c) set(); return n; }`,
+  `function f() { let n = 0; const read = () => n; n++; n--; return read(); }`,
   // 模块面 / 动态导入 / import.meta
   `const u = import.meta.url;`,
   `async function f() { return await import("./x.js"); }`,

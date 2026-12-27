@@ -457,15 +457,21 @@ export function computeTranspileMeta(
     opts.target === "host" || opts.runtimeImport === null
       ? null
       : (opts.runtimeImport ?? DEFAULT_RUNTIME_IMPORT);
-  // 源 AST 由 parseSource 进程内缓存复用；除 runtimeImportName 外全部字段只依赖
-  // AST。按 File 身份缓存基表并每次克隆返回（防调用方改数组污染缓存）。
+  const cellExports =
+    opts.cellExports !== undefined && opts.cellExports.size > 0
+      ? new Map(opts.cellExports)
+      : undefined;
+  const extra = cellExports === undefined ? {} : { cellExports };
+  // 源 AST 由 parseSource 进程内缓存复用；除 runtimeImportName / cellExports（
+  // 调用方选项）外全部字段只依赖 AST。按 File 身份缓存基表并每次克隆返回
+  // （防调用方改数组污染缓存）。
   const cached = metaBaseCache.get(file as object);
   if (cached !== undefined) {
-    return { ...cloneMetaBase(cached), runtimeImportName };
+    return { ...cloneMetaBase(cached), runtimeImportName, ...extra };
   }
   const base = computeTranspileMetaBase(file);
   metaBaseCache.set(file as object, base);
-  return { ...cloneMetaBase(base), runtimeImportName };
+  return { ...cloneMetaBase(base), runtimeImportName, ...extra };
 }
 
 function computeTranspileMetaBase(file: File): TranspileMetaBase {

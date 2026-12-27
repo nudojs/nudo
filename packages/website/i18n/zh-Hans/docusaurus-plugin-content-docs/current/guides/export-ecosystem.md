@@ -1,6 +1,6 @@
 ---
 slug: /guides/export-ecosystem
-description: "用 nudo export 桥接到生态 —— TypeScript 声明（.d.ts）输出：TypeScript 输入走编译器发射，JavaScript 输入走观测签名。"
+description: "用 nudo export 桥接到生态 —— TypeScript 声明（.d.ts）输出：TypeScript 与 JavaScript 输入都走同一 Abs/contract 单向投影。"
 ---
 
 # Export：通向生态的桥
@@ -9,7 +9,7 @@ description: "用 nudo export 桥接到生态 —— TypeScript 声明（.d.ts�
 
 > **schema 管边界；Nudo 管内部。**
 
-`nudo check` 只做校验。产物来自 **`nudo export`**：它输出 TypeScript 声明文件（`.d.ts`）——TypeScript 输入走 TypeScript 编译器自己的发射，JavaScript 输入走 Abs 的单向、有损投影——还可选输出从同一语义入口层投影出的运行时校验器模块（`guard` / `schema` / `standard`）。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
+`nudo check` 只做校验。产物来自 **`nudo export`**：它输出 TypeScript 声明文件（`.d.ts`）——JavaScript 与 TypeScript 输入都走 Abs/contract 的单向、有损投影（不读 TS 类型注解，无 `tsc` 权威/有效性闸门）——还可选输出从同一语义入口层投影出的运行时校验器模块（`guard` / `schema` / `standard`）。门禁的真理源仍是 Abs；没有任何东西把投影读回来。
 
 ```text
 JS or TS code (+ optional sidecar contract) → Abs → nudo export → .d.ts / runtime validators
@@ -27,7 +27,7 @@ nudo export <path> [--format dts|guard|schema|standard] [--out dir] [--include-r
 
 | 格式 | 产物 | 投影输入 | 何时用 |
 |---|---|---|---|
-| `dts` | TypeScript 声明（默认） | 契约与调用点证据：参数放宽，返回保持精度；TypeScript 输入走编译器自己的发射 | JS 包给 TS 编辑器 / npm 的类型 |
+| `dts` | TypeScript 声明（默认） | 契约与调用点证据：参数放宽，返回保持精度；TypeScript 与 JavaScript 输入走同一 Abs/contract 投影 | JS 包给 TS 编辑器 / npm 的类型 |
 | `guard` | 零 import ESM 运行时校验器（`validate<Ident>` / `is<Ident>` / `assert<Ident>` 及返回版） | 经共享语义入口层的契约与调用点证据；仅文档化支持子集，不支持的 entry fail-closed 并产生诊断 | 不依赖校验器运行时的运行时守卫 |
 | `schema` | zod ESM 模块（`import { z } from "zod";`、`<Ident>Args` / `<Ident>Return`） | 同一语义入口层；不支持的 entry 变 `z.never()` 并产生诊断；`zod` v4 运行时由消费方提供（`zod@^4`，测试使用 `^4.6.7`） | API 边界的 zod schema |
 | `standard` | 零 import ESM Standard Schema v1 对象（`<Ident>Args` / `<Ident>Return` 带 `~standard`） | 同一语义入口层；不支持的 entry fail-closed 并产生诊断 | Standard Schema v1 消费方 |
@@ -89,7 +89,7 @@ createUser({ name: "Ada", age: 36 });
 
 ## TypeScript 声明（`--format dts`）
 
-TS 家族输入的声明文本是 **TypeScript 编译器自己的发射**（`dts authority: tsc`），按导出面裁剪。下面描述的观测投影是回落通道：JavaScript 输入、`--dts-authority nudo`、CJS 风格的 TypeScript 输入，或 nudo 无法识别的导出面。走该通道时，每个函数一个放宽后的签名。纯调用点观测到的字面量会放宽到基类型，避免把消费方钉死在某一次采样值上；逐 case 精确结果保留在 JSDoc 里：
+TypeScript 与 JavaScript 输入的声明文本都是单向 **Abs/contract 投影**（`export --format dts`）：TS 类型注解被剥除并忽略（不读取），命令从不导入 `typescript`，无 tsc 权威或运行时有效性闸门。每个函数一条放宽后的签名；纯调用点观测到的字面量会放宽到基类型，避免把消费方钉死在某一次采样值上，逐 case 精确结果保留在 JSDoc 里。TypeScript 专有导出不发布，在 stderr / `--json` 的 `unpublishedExports` 点名；同名已有运行时值导出时不报告：
 
 ```bash
 nudo export src/api/inline.js --format dts
@@ -104,30 +104,30 @@ nudo export src/api/inline.js --format dts
 export declare function createUser(input: { name: string; age: number }): { id: number; name: string; age: number };
 ```
 
-多个 case 时签名仍保持单个——参数跨 case 取并集并放宽；每个 case 的精确结果保留在 `Case:` JSDoc 行里（调试用外延笔记，不是契约产品）。写 `.d.ts` 文件到目录：`nudo export <file> --format dts --out <dir>`。
+多个 case 时签名保持单一 —— 形参合并并跨 case 拓宽；每个 case 的精确结果保留在 `Case:` JSDoc 行（调试用外延注记，不是契约产物）。写入目录生成 `.d.ts`：`nudo export <file> --format dts --out <dir>`。
 
-`dts` 投影的是**模块导出面**——只有 `export` / `export default` / CJS `exports` 绑定会出现，非导出的顶层函数保持内部。nudo 通道上，契约与调用点喂同一份签名（与 `nudo check` 同数据源）；`@nudo:case` 调试见证**不进**发布面——`nudo export` 与门禁一样以 `caseMode: "none"` 分析：**没有**契约/调用点证据的参数保持 `any`——正是 `nudo check` 对无约束入口参数打印的值。
+`dts` 投影**模块导出面** —— 只出现 `export` / `export default` / CJS `exports` 绑定；非导出顶层函数保持内部。契约与调用点证据喂入同一签名（与 `nudo check` 同数据源）；`@nudo:case` 调试见证**不**进入发布面 —— `nudo export` 以 `caseMode: "none"` 分析，与门禁一致：既无契约又无调用点证据的形参保持 `any` —— 即 `nudo check` 对未约束入口形参打印的值。
 
-### 声明权威
+### 声明投影
 
-| 输入 | 通道 | `.d.ts` 内容 |
+| 输入 | 通道 | `.d.ts` 里有什么 |
 |---|---|---|
-| `.ts` / `.mts` / `.cts`，默认 `auto` | TypeScript 编译器（`dts authority: tsc`） | 导出面的编译器声明文本，逐字保留——重载仍是重载，`interface` / `enum` / `namespace` 都在 |
-| JavaScript，默认 `auto` | nudo | 每函数一条观测签名；没有证据的参数为 `any` |
-| TypeScript，`--dts-authority nudo` · CJS 风格 TS | nudo | 只发布观测到的声明——TypeScript 专有导出不进入并在 stderr 点名（`--json` 下是 `unpublishedExports`）；重载收敛为观测到的签名 |
+| `.ts` / `.mts` / `.cts` / `.tsx` | nudo Abs/contract | 与 JS 输入同一条单向投影 —— 不读 TS 类型注解；每函数一条观测签名；TS 专有导出（`interface` / `type` / `enum` / `namespace` / 类型再导出）不发布，在 stderr（`--json` 下是 `unpublishedExports`）点名 |
+| `.js` / `.mjs` / `.cjs` | nudo Abs/contract | 每函数一条观测签名；无证据形参为 `any` |
+| 包契约 `*.nudo.js` / `*.nudo.mjs` | nudo contract 投影 | 契约导出经共享 dts 面投影（参数/返回/overload/类/值/default） |
 
-nudo 通道的产物是**观测视图**：可能比它替代的注解更不精确，Abs 没观测到的声明不会被发布。`typescript` 解析不到或声明发射失败时，`auto` / `tsc` 是 **fail-closed**——不写任何文件、退出 `1`，`action:` 行给出安装 peer 依赖或改走 `--dts-authority nudo` 两条路。完整选项面：[CLI 参考](../api/cli-reference.md#nudo-export)。
+产物是**观测视图**：可能比它替代的注解更不精确，Abs 没观测到的声明不会被发布。没有 `tsc` 权威，也没有运行时有效性闸门；`.d.ts` 有效性由测试把 TypeScript 编译器当作 oracle 校验。完整选项面：[CLI 参考](../api/cli-reference.md#nudo-export)。
 
 ## 校验 vs 投影
 
 | | `nudo check` | `nudo export` |
 |---|---|---|
-| 角色 | Abs 上的静态蕴含门禁 | 出货 `.d.ts` 声明（TypeScript 输入走 tsc 自己的发射，JS 输入走观测投影）与 `guard` / `schema` / `standard` 运行时校验器 |
+| 角色 | Abs 上的静态蕴含门禁 | 出货 `.d.ts` 声明（JS 与 TS 输入同一 Abs/contract 单向投影）与 `guard` / `schema` / `standard` 运行时校验器 |
 | 方向 | 读源码 + 契约 | 写产物；没人把它们读回来 |
-| 失败形态 | L1/L2 错误退出 `1` | usage / IO 错误、dts 权威失败（fail-closed）、nudo 通道 `.d.ts` 被判无效、或任何投影诊断时退出 `1` |
+| 失败形态 | L1/L2 错误退出 `1` | usage / IO 错误或任何投影诊断（fail-closed）时退出 `1` |
 | watch | 支持 `--watch` | 一次性出货命令 |
 
-Abs 只算一次；`check` 门禁它，`export` 出货投影产物（其中视图来自 Abs，但 tsc 通道的 `.d.ts` 是编译器自己的文本）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
+Abs 只算一次；`check` 门禁它，`export` 出货投影产物（JS 与 TS 输入都是视图）。绝不把投影当作第二套类型语言 —— 改源码契约或代码，再重新 export。
 
 ## 分工
 
@@ -172,7 +172,7 @@ jobs:
 }
 ```
 
-`export` 成功退出 `0`；usage / IO 错误、dts 权威失败（不落盘）、nudo 通道 `.d.ts` 未过有效性闸门、或任何投影诊断（不打印也不落盘）时退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
+`export` 成功退出 `0`；usage / IO 错误或任何投影诊断（不打印也不落盘）时退出 `1` —— 它不会重跑契约门禁。与 `check` 配对（固化了 `call@` 用例时可再加 `health`）。流水线用的机器可读事实来自 `nudo check --json` / `nudo test --json`——见 [CLI 参考](../api/cli-reference.md#nudo-check)。配方：[Recipes](./recipes.md)。
 
 ## 采用备注
 

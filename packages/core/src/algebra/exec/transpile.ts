@@ -53,6 +53,7 @@ import {
   registerConstFnScope,
   internalTmpName,
   leadingConstAliasGroups,
+  leadingSnapshotAliasGroups,
   shadowedIntrinsicsOf,
   mergeScopeFns,
   collectScopeShadowNames,
@@ -67,6 +68,61 @@ import { staticExportDeclNamesOfProgram } from "./export-names.ts";
 import { lowerCellPrototype } from "./transpile/cell-prototype.ts";
 export { transpileBodyNode } from "./transpile/stmt.ts";
 export { transpileExpression } from "./transpile/expr.ts";
+
+/**
+ * 本次转译是否启用 cell-backed 词法绑定降级（Phase 4 cell 模型）。
+ *
+ * 默认**开启**；显式 opt-out 两条：`opts.cellPrototype === false` 或环境变量
+ * `NUDO_CELL_PROTOTYPE=0`（环境变量 0 优先——调用方未逐次传选项的宿主也能
+ * 整体关掉）。缓存键必须用本函数算出的**有效模式**，不能只看原始 option。
+ */
+export function cellPrototypeEnabled(
+  opts: Pick<TranspileOptions, "cellPrototype"> = {},
+): boolean {
+  return opts.cellPrototype !== false && process.env.NUDO_CELL_PROTOTYPE !== "0";
+}
+
+/**
+ * Cell lowering 结果的小容量 LRU（按源 File 身份 + 影响降级选项的键）：
+ * 热转译同一 AST 时复用已克隆/改写的树，同时让发射器以同一克隆节点身份
+ * 命中其节点级 WeakMap 缓存（scope-collect 的 mutated/hoist/free-writes
+ * 等）。仅保留最近 8 份结果，冷分析遍历大量文件时不会放大对照 AST 的驻留。
+ *
+ * 键必须覆盖所有影响 `lowerCellPrototype` 产物的选项：有效 target
+ * （host 才允许导出绑定 cell 化）与 `userIdents` 集合内容（生成 cell 名
+ * 避让它们）。其余发射选项只读 AST。
+ */
+function lowerCellPrototypeCached(
+  file: File,
+  opts: TranspileOptions,
+): ReturnType<typeof lowerCellPrototype> {
+  const extra = opts.userIdents;
+  let key = opts.target === "host" ? "host" : "other";
+  if (extra !== undefined && extra.size > 0) {
+    key += `\u0000${[...extra].sort().join("\u0000")}`;
+  }
+  const hit = loweredCellCache.get(file);
+  if (hit !== undefined && hit.key === key) {
+    // 刷新 LRU 顺序（Map 插入序）。
+    loweredCellCache.delete(file);
+    loweredCellCache.set(file, hit);
+    return hit.result;
+  }
+  const result = lowerCellPrototype(file, opts);
+  if (hit !== undefined) loweredCellCache.delete(file);
+  loweredCellCache.set(file, { key, result });
+  if (loweredCellCache.size > MAX_LOWERED_CELL_CACHE) {
+    const oldest = loweredCellCache.keys().next().value;
+    if (oldest !== undefined) loweredCellCache.delete(oldest);
+  }
+  return result;
+}
+
+const MAX_LOWERED_CELL_CACHE = 8;
+const loweredCellCache = new Map<
+  File,
+  { key: string; result: ReturnType<typeof lowerCellPrototype> }
+>();
 
 export function transpileSource(source: string, opts: TranspileOptions = {}): string {
   const file = parseSource(source, opts.filename ? { filename: opts.filename } : undefined);
@@ -119,33 +175,37 @@ function transpileFileDetailed(
   opts: TranspileOptions,
   wantMeta: boolean,
 ): { code: string; meta: TranspileMeta | null } {
-  // Phase 4 原型 flag（默认关）：只在开启且存在可 cell 化绑定时克隆改写 AST；
-  // 原 parseSource 缓存树保持只读。改写后把生成 cell 名并入 userIdents，让
-  // 发射器内部临时名与 hygiene 占位名避开它们。
+  // Phase 4 cell 降级现已**默认开启**（默认走 cell-backed store-passing 词法
+  // 绑定）；显式 `cellPrototype: false` 或 `NUDO_CELL_PROTOTYPE=0` opt-out。
+  // 只在有效开启且存在可 cell 化绑定时克隆改写 AST（原 parseSource 缓存树
+  // 保持只读）。改写后把生成 cell 名并入 userIdents，让发射器内部临时名与
+  // hygiene 占位名避开它们。
   let targetFile = file;
   let emitOpts = opts;
   let extraRuntimeImports: readonly string[] | undefined;
-  const cellPrototypeOn =
-    opts.cellPrototype === true ||
-    (opts.cellPrototype !== false && process.env.NUDO_CELL_PROTOTYPE === "1");
-  if (cellPrototypeOn) {
-    const lowered = lowerCellPrototype(file, opts);
+  if (cellPrototypeEnabled(opts)) {
+    const lowered = lowerCellPrototypeCached(file, opts);
     if (lowered.changed) {
       targetFile = lowered.file;
       extraRuntimeImports = CELL_PROTO_RUNTIME_OPS;
       emitOpts = {
         ...opts,
         userIdents: new Set([...(opts.userIdents ?? []), ...lowered.generatedNames]),
+        ...(lowered.exportCells.size > 0 ? { cellExports: lowered.exportCells } : {}),
+        cellNames: lowered.generatedNames,
       };
     }
   }
   // 元数据按需计算：默认 esm target 的既有调用方不为未使用字段付扫描成本；
   // host target 需要 imports 面生成 live refresh，必须算。
+  // cell 化会改写导出声明形态（`export let x` → cell 声明、`export var x` →
+  // `$cellSet` 语句），元数据必须从**源 AST**（降级前）计算以保留源导出名 /
+  // 顶层声明名；发射仍使用降级后的 targetFile。
   const meta =
-    wantMeta || emitOpts.target === "host" ? computeTranspileMeta(targetFile, emitOpts) : null;
+    wantMeta || emitOpts.target === "host" ? computeTranspileMeta(file, emitOpts) : null;
   // 静态导出名按**源名**算（占位化之前；见下方算子名卫生）。
   const staticExportSourceNames =
-    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(targetFile.program);
+    meta?.staticExportNames ?? staticExportDeclNamesOfProgram(file.program);
   // BUG-164：算子名卫生（模块级 α-重命名）。**就地**改源 AST 里与运行时算子
   // 同名的用户标识符 ⇒ 占位名（发射后原样还原，见 finally）。无冲突时原样
   // 返回且不碰 AST（产物逐字不变）。
@@ -285,6 +345,7 @@ function emitModuleUnit(
   // 本层自有组 = 前导连续 const 声明里的直接别名（同函数体边界口径）；
   // 嵌套函数体按 fn-body.ts 的口径**继承**本组并按自身遮蔽名过滤。
   const moduleAliasGroups = leadingConstAliasGroups(emitBody);
+  const moduleSnapshotAliasGroups = leadingSnapshotAliasGroups(emitBody);
   // BUG-149：模块顶层**值绑定**名（function / class / var-let-const）。同名
   // `namespace` 与之是 TS **声明合并**（源里只有一个值绑定）⇒ namespace 分支
   // 不得再发 `const <名> = $unknown()`（重复词法声明 ⇒ 整模块 fail-closed +
@@ -321,6 +382,7 @@ function emitModuleUnit(
     // **总是覆写**（含空数组）：模块是最外层作用域边界——外层组不得漏进
     // 模块作用域（同 fn-body.ts 的作用域边界口径）。
     aliasGroups: moduleAliasGroups,
+    snapshotAliasGroups: moduleSnapshotAliasGroups,
     ...(shadowedIntrinsics ? { shadowedIntrinsics } : {}),
     // 顶层函数 `export ` 前缀判据（空集也传——缺省语义是「不发 export」）
     exportedDeclNames,

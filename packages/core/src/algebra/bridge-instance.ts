@@ -30,6 +30,7 @@ import { absFunction } from "./abs-fn.ts";
 import { $new } from "./exec/class.ts";
 import { abstractMethodsOfClassNode, type NudoAbstractMethod } from "../strip-types.ts";
 import { buildSemanticIndex } from "./scan/semantic-index.ts";
+import { classWitnessStates } from "./generalize/class-instance-projection.ts";
 import { isDomainShared, markDomainShared } from "./len-sharing.ts";
 import type { File } from "@babel/types";
 
@@ -162,4 +163,41 @@ export function instanceForMethodBridge(
   const out = withAbstractMethodStubs(inst, clsNode);
   if (out !== inst && isDomainShared(inst)) return markDomainShared(out);
   return out;
+}
+
+/** 实例方法见证的候选状态（构造后的 fresh 状态 + 其他成员变异后的状态）。 */
+export function instanceStatesForMethodBridge(
+  clsAbs: Abs,
+  clsName: string,
+  ctorArgs: Abs[],
+  isolate?: <T>(body: () => T) => T,
+  abstractCtx?: { file?: File; source?: string },
+  targetMember?: string,
+  omitCollapsedState = false,
+) {
+  const base = instanceForMethodBridge(clsAbs, clsName, ctorArgs, isolate, abstractCtx);
+  return classWitnessStates(base, clsAbs, clsName, {
+    ...(targetMember !== undefined ? { targetMember } : {}),
+    ...(abstractCtx?.file ? { file: abstractCtx.file } : {}),
+    ...(abstractCtx?.source !== undefined ? { source: abstractCtx.source } : {}),
+    ...(omitCollapsedState ? { omitCollapsedState: true } : {}),
+  });
+}
+
+/** 静态方法 / 静态 getter 见证的候选状态（类值状态 + 其他静态成员变异后状态）。 */
+export function staticStatesForMethodBridge(
+  clsAbs: Abs,
+  clsName: string,
+  abstractCtx?: { file?: File; source?: string },
+  targetMember?: string,
+  omitCollapsedState = false,
+) {
+  return classWitnessStates(clsAbs, clsAbs, clsName, {
+    static: true,
+    cloneBase: true,
+    ...(targetMember !== undefined ? { targetMember } : {}),
+    ...(abstractCtx?.file ? { file: abstractCtx.file } : {}),
+    ...(abstractCtx?.source !== undefined ? { source: abstractCtx.source } : {}),
+    ...(omitCollapsedState ? { omitCollapsedState: true } : {}),
+  });
 }

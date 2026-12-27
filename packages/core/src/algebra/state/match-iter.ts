@@ -13,6 +13,9 @@ import { getSlot, joinAbs } from "../objects.ts";
 import { NudoThrow } from "../diagnostics/nudo-throw.ts";
 import { noteHeapWrite } from "./heap-barrier.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
+import { currentEvalStore } from "./eval-store.ts";
+import { isEvalRuntimeAborted, withEvalRuntimeAbortSuppressed } from "./eval-runtime-guard.ts";
+import { registerCollectorScopeCloseHook } from "../collector-scope.ts";
 import {
   copyIterForkState,
   hasIterForkState,
@@ -199,17 +202,43 @@ export function fireGenTrigger(a: Abs, forDrain = false): void {
  * 数字下标）与 dts 元素域（service 纯投影、导出期无消费点）都会退化。
  * 已在首个消费点触发过的壳此时是 WeakMap miss，幂等无副作用。
  */
-const pendingGenShells: Abs[] = [];
+const pendingGenShells: Array<{ val: Abs; store: object }> = [];
 export function notePendingGen(val: Abs): void {
-  pendingGenShells.push(val);
+  pendingGenShells.push({ val, store: currentEvalStore() });
 }
 /** 求值入口收口：把所有尚未触发的延迟体跑完（含触发过程中新建的壳）。 */
 export function drainPendingGens(): void {
-  while (pendingGenShells.length > 0) {
-    const batch = pendingGenShells.splice(0, pendingGenShells.length);
-    for (const g of batch) fireGenTrigger(g, true);
+  drainPendingGensMatching(null);
+}
+/** 只排空指定 EvalStore 中登记的壳（顶层 scope 收口用，避免并发作用域互踩）。 */
+export function drainPendingGensForStore(store: object): void {
+  drainPendingGensMatching(store);
+}
+function drainPendingGensMatching(store: object | null): void {
+  for (;;) {
+    let fired = false;
+    for (let i = 0; i < pendingGenShells.length; ) {
+      const entry = pendingGenShells[i]!;
+      if (store !== null && entry.store !== store) {
+        i++;
+        continue;
+      }
+      pendingGenShells.splice(i, 1);
+      fireGenTrigger(entry.val, true);
+      fired = true;
+    }
+    if (!fired) return;
   }
 }
+// 顶层 collector 作用域收口时排空本作用域登记的延迟生成器壳（直接经
+// runTranspiled / $call 构造且从不消费、也不走 callTranspiledExportFull 的
+// 路径不再把空壳留到下一次求值收口）。嵌套作用域幂等共享 store，不重复开。
+registerCollectorScopeCloseHook(() => {
+  const store = currentEvalStore();
+  const drain = (): void => drainPendingGensForStore(store);
+  if (isEvalRuntimeAborted()) withEvalRuntimeAbortSuppressed(drain);
+  else drain();
+});
 
 /** 生成器消费视图（Bug 54）：迭代消费（spread / for-of / Array.from /
  *  解构 / yield*）从当前位取剩余元素并推进生成器状态——与 next() 同步，
@@ -218,11 +247,17 @@ export function drainPendingGens(): void {
  *  exact（R1b）= 剩余列表是**线性收集序列**（非路径敏感拼接）——消费端
  *  重组数组时可越过 TUPLE_LITERAL_CAP 出 exact 元组（仅 Abs 形状面 widened
  *  的对象无此位，退 arr join）。 */
-interface GenIterView {
+export interface GenIterView {
   drain: () => Abs[];
   peek: (i: number) => Abs | undefined;
   peekAll: () => Abs[];
   exact?: boolean;
+  /** 已交付的 yield 数（yield* 委托映射剩余段号用）。 */
+  consumed?: () => number;
+  /** 每个 yield 点的 try 上下文位（yield* 委托 .throw 的保守分类用）。 */
+  yieldCtxs?: readonly number[];
+  /** 生成器体延迟效果（fallback GenDeferred / live 段状态快照）。 */
+  delegateInfo?: () => GenDeferred | undefined;
 }
 const genDrainTables = new WeakMap<object, GenIterView>();
 

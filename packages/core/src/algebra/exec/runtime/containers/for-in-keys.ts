@@ -117,6 +117,12 @@ export function $forInKeys(o: Abs): Abs {
     if (pk !== undefined) return pk;
   }
   if (shape.k === "obj") {
+    // 索引签名（shape.index）：键域无界（声明签名 / 抽象键写累积）⇒ 实际
+    // 自有键可能含任意索引键，不得折「仅已知槽」的 exact 键序列——诚实降级
+    // 为抽象字符串键数组（body 0..N 次），与 open 源 / any 接收者同口径。
+    if (shape.index !== undefined) {
+      return abs({ k: "arr", element: str() }, undefined, undefined, "partial");
+    }
     // Bug 18：open obj（Object.create(proto) / setPrototypeOf / spread 开面
     // 产物）原型链未跟踪（Object.create 不记 protoTable）——可携带任意
     // 可枚举继承键，不得断言精确（可能为空的）自有键序列（for-in over

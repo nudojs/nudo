@@ -349,6 +349,22 @@ export function add(a, b) { … }   // 签名报成 unknown —— 没被分析
 
 Context: [L2 —— 入口 throws](../guides/check.md#l2--entry-throws) · [`nudo:module-throw`](#nudo-module-throw)
 
+### `nudo:eval-aborted` {#nudo-eval-aborted}
+
+| | |
+|--|--|
+| **含义** | 求值停在运行时预算或协作取消边界；受影响结果保守回落 `unknown` |
+| **层** | 分析器面 warning；check 门禁 fail-closed（文件/入口未能判定时 error） |
+| **展示** | `evaluation aborted — <file> evaluation runtime budget exceeded (...); affected results fall back to unknown` |
+
+```text
+evaluation runtime budget exceeded (steps: 4 > maxSteps=3)
+```
+
+运行时预算（`EvalRuntimeBudget` / `runTranspiled` 选项 / `NUDO_EVAL_MAX_STEPS`、`NUDO_EVAL_MAX_WRITES`、`NUDO_EVAL_MAX_ALLOCATIONS`、`NUDO_EVAL_MAX_HEAP_BYTES`、`NUDO_EVAL_MAX_WALL_MS`）与协作取消（`AbortSignal` / `withEvalCancelSignal`）在生成/运行时边界中止求值，而不是无界运行。`maxHeapBytes` 是累计分配/扩展估算，不是 live RSS。分析器报本条 warning 解释 unknown 的成因；check 门禁把未完成的求值按 fail-closed 处理，而不是静默通过。
+
+**修复：** 抬高运行时预算、简化被分析代码/循环，或去掉取消信号后重跑。预算/取消状态按求值作用域独立（一个 store 的预算不会泄漏到另一个）。
+
 ### `nudo:top-level-call-throws` {#nudo-top-level-call-throws}
 
 | | |
@@ -371,9 +387,10 @@ export function add(a, b) { return a + b; }   // 仍然可分析
 
 判据按**被调者身份**：只有「模块初始化期直调注入模块表里的值」才吸收。你自己
 顶层代码的确定抛、句法上无条件的 `throw` 不受影响（`nudo:module-throw`、
-`nudo:module-eval-aborted` 照旧）。模块体里包住该调用的 `try` 看不到这次被吸收
-的抛——调用折 `unknown`，`catch` 分支不执行（引擎在模块作用域观察不到原生
-`catch` 帧）；被调**函数体内**的 `try` 帧照常生效。
+`nudo:module-eval-aborted` 照旧）。模块体里包住该调用的 `try` 会被尊重：建模内
+抛进入 `catch`，该调用不被吸收，也不产生 `nudo:top-level-call-throws` warning。
+模块体求值使用隔离的退出作用域，模块级 `try/catch` 与 throw 出口不会泄漏给
+调用方；被调**函数体内**的 `try` 帧也照常生效。
 
 **修复：** 若调用在装载期真的会抛，修掉成因；若只在引擎下抛，给分析 mock 掉
 那个依赖（`@nudo:mock` / `@nudo:mock-module`），调用点就会正常求值。

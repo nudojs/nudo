@@ -20,6 +20,7 @@
  * 叶子模块：只依赖 Abs 类型，containers / builtins / exec 三层均可导入。
  */
 import type { Abs } from "./abs.ts";
+import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./state/heap-side-tables.ts";
 
 const domainShared = new WeakSet<Abs>();
 
@@ -33,3 +34,21 @@ export function markDomainShared<T extends Abs>(a: T): T {
 export function isDomainShared(a: Abs): boolean {
   return domainShared.has(a);
 }
+
+// Heap transaction classification: monotonic conservative identity marker.
+// A snapshot/COW view must inherit the marker so equality / self-sub / len
+// memo gates stay sound; rollback only ever adds (never deletes) it because a
+// marker added while an arm observed a shared domain value is still sound in
+// the sibling/baseline view (conservative: more `unknown`, never wrong-exact).
+registerHeapSideCodec({
+  name: "domain-shared",
+  capture(target) {
+    return domainShared.has(target) ? true : HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) domainShared.add(target);
+  },
+  merge(states, baseline) {
+    return baseline === true || states.some((s) => s === true) ? true : HEAP_SIDE_ABSENT;
+  },
+});

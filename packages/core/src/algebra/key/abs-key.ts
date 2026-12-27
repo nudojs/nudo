@@ -97,26 +97,29 @@ export function predKey(p: Pred, rename?: VarRename): string {
 // shape
 // ---------------------------------------------------------------------------
 
-/** obj 槽标志位（顺序固定：?, r, i, h, s）。键名由 JSON 引号自定界。 */
+/** obj 槽标志位（顺序固定：?, r, i, h, s, c）。键名由 JSON 引号自定界。 */
 type SlotFlagFields = {
   optional?: boolean;
   readonly?: boolean;
   internal?: boolean;
   inherited?: boolean;
   symbolKey?: boolean;
+  cell?: boolean;
 };
 
 function slotFlags(slot: SlotFlagFields): string {
   return `${slot.optional ? "?" : ""}${slot.readonly ? "r" : ""}${
     slot.internal ? "i" : ""
-  }${slot.inherited ? "h" : ""}${slot.symbolKey ? "s" : ""}`;
+  }${slot.inherited ? "h" : ""}${slot.symbolKey ? "s" : ""}${
+    slot.cell ? "c" : ""
+  }`;
 }
 
 /**
  * Shape 结构键。
  *
  * 覆盖字段（与 abs.ts::Shape 一一对应）：
- * - obj：slots（value + optional/readonly/internal/inherited/symbolKey）、
+ * - obj：slots（value + optional/readonly/internal/inherited/symbolKey/cell）、
  *   index{key,value}、open
  * - tuple：elements、rest、**holes**（[1,,3] ≠ [1, undefined, 3]）
  * - fn：params、name、paramTypes、returnType、slots（value + optional/

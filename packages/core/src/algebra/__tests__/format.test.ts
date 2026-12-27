@@ -27,6 +27,37 @@ describe("formatShape brand/eff/fn", () => {
     expect(formatShape(a)).toBe("(x) => number");
   });
 
+  it("construct-only fn renders new prefix; callable+ctor keeps call signature", () => {
+    const ret = abs(str().shape, undefined, undefined, "exact");
+    const ctorOnly = abs(
+      {
+        k: "fn",
+        params: ["x"],
+        paramTypes: [num()],
+        returnType: ret,
+        ctor: true,
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    ctorOnly.facets = { callable: false };
+    expect(formatShape(ctorOnly)).toBe("new (number) => string");
+    const both = abs(
+      {
+        k: "fn",
+        params: ["x"],
+        paramTypes: [num()],
+        returnType: ret,
+        ctor: true,
+      },
+      undefined,
+      undefined,
+      "exact",
+    );
+    expect(formatShape(both)).toBe("(number) => string");
+  });
+
   it("fn rest param label renders ...name: type", () => {
     const strT = str();
     const a = abs(

@@ -3136,11 +3136,12 @@ function packageContractFingerprintForSpecUncached(
       }
     }
     const loaded = loadContractRuntime(detailed.path, detailed.pkgDir, trusted, runtimeCache);
-    if (loaded.ok || scan.errors.length > 0 || scan.entries.length > 0) {
-      return hashText(
-        `${fingerprintForScan(scan, trusted, keySet, runtimeCache)}|${loaded.fingerprint}`,
-      );
-    }
+    // Any resolved declared entry (exact or legacy pattern) owns a fingerprint,
+    // even when its contract fails to load; otherwise the gate would skip the
+    // source needed to surface the nudo:contract-load diagnostic.
+    return hashText(
+      `${fingerprintForScan(scan, trusted, keySet, runtimeCache)}|${loaded.fingerprint}`,
+    );
   }
   if (scan.errors.length > 0 || scan.entries.length > 0) {
     return fingerprintForScan(scan, trusted, keySet, runtimeCache);

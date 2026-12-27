@@ -42,7 +42,7 @@ import type {
 
 import {
   collectForkBindingNames,
-  collectForkBindingNamesScoped,
+  collectForkBindingNamesDetailed,
   collectPatternNames,
   collectVarHoistNames,
 } from "./helpers.ts";
@@ -163,9 +163,10 @@ function shouldStripAnalyzeStatement(
       // 与 emitIfStatement 的块包装判据同源（词法绑定写）；analyze 层剥除
       // 还必须保留会改堆状态的臂（成员写 / mutator / 被调写堆）——纯堆变异
       // 虽不生成 fork 绑定槽，仍改变顶层对象的可观察状态，剥掉会自信错值。
+      // cell-backed 绑定写（`$cellSet` 等）同样是堆状态，被调展开后也要计。
       return (
-        collectForkBindingNamesScoped([stmt.consequent], scopeFns, false).length === 0 &&
-        collectForkBindingNamesScoped([stmt.alternate], scopeFns, false).length === 0
+        !armHasTopLevelEffect(stmt.consequent, scopeFns) &&
+        !armHasTopLevelEffect(stmt.alternate, scopeFns)
       );
     case "LabeledStatement":
       // 标签循环在发射期标签并入内层（无包装语句）：`for` / `while` 直接
@@ -179,6 +180,16 @@ function shouldStripAnalyzeStatement(
     default:
       return false;
   }
+}
+
+/** 顶层 if 臂是否有可观察效应（自由写 / 成员写 / 被调写 / cell 写）。 */
+function armHasTopLevelEffect(
+  arm: Statement | null | undefined,
+  scopeFns?: ReadonlyMap<string, unknown>,
+): boolean {
+  if (!arm) return false;
+  const detailed = collectForkBindingNamesDetailed([arm], scopeFns, undefined, false, false);
+  return detailed.names.length > 0 || detailed.hasCellWrites === true;
 }
 
 function shouldStripAnalyzeExpression(

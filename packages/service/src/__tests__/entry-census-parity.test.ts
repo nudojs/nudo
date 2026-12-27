@@ -26,7 +26,14 @@ import { describe, expect, it } from "vitest";
 import { parse, programBody } from "@nudojs/parser";
 import { boolLit, createEnvironment, numLit, strLit, unknown as absUnknown, type Abs } from "@nudojs/core";
 import { buildSemanticIndex, type EntryForm, type EntryInfo, type SemanticIndex } from "@nudojs/core/internal";
-import { collectBindings, collectTopLevelFunctions, locFromNode } from "../analyzer-ast.ts";
+import {
+  classConstructorNodeOf,
+  classNodeOfName,
+  collectBindings,
+  collectTopLevelFunctions,
+  findSingleModuleExportsFunction,
+  locFromNode,
+} from "../analyzer-ast.ts";
 import type { BindingInfo, SourceLocation } from "../analyzer-types.ts";
 
 const repoRoot = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -476,5 +483,53 @@ describe("绑定表等价：service collectBindings = 语义索引顶层值声�
     const bindings = new Map<string, BindingInfo>([["keep", { abs: absUnknown }]]);
     collectBindings(ast.program.body[0]!, createEnvironment(), bindings, ABS_BINDS);
     expect([...bindings.keys()]).toEqual(["keep"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 类构造器 / 单 CJS 函数导出事实：service helper 只读索引（不再扫类体 / Program.body）
+// ---------------------------------------------------------------------------
+
+describe("类构造器 / 单 CJS 函数导出：service helper = 语义索引事实", () => {
+  it("classConstructorNodeOf 返回索引同一构造器节点；默认 / 继承构造器为 undefined", () => {
+    const src = `export class WithCtor {
+  constructor(a) { this.a = a; }
+}
+export class Inherited extends WithCtor {
+  m() { return 1; }
+}
+export class DefaultCtor {
+  m() { return 1; }
+}`;
+    const ast = parse(src, { filename: "ctor-parity.ts" });
+    const index = buildSemanticIndex(ast);
+    const cls = classNodeOfName(ast, "WithCtor");
+    expect(cls).toBeDefined();
+    const ctor = classConstructorNodeOf(ast, cls);
+    expect(ctor).toBe(index.classConstructorNodes.get(cls!.start!));
+    expect(ctor?.type).toBe("ClassMethod");
+    expect(classConstructorNodeOf(ast, classNodeOfName(ast, "Inherited"))).toBeUndefined();
+    expect(classConstructorNodeOf(ast, classNodeOfName(ast, "DefaultCtor"))).toBeUndefined();
+    // 非 File 根没有索引 ⇒ undefined
+    expect(classConstructorNodeOf(ast.program.body[0]!, cls)).toBeUndefined();
+  });
+
+  it("findSingleModuleExportsFunction 与索引 singleCjsFunctionExport 同一节点", () => {
+    const cases = [
+      { source: "module.exports = function (x) { return x; };", type: "FunctionExpression" },
+      { source: "module.exports = exports.foo = (x) => x;", type: "ArrowFunctionExpression" },
+      { source: "module.exports = function () {};\nmodule.exports = () => 1;", type: null },
+      { source: "module.exports = { run() {} };", type: null },
+      { source: "exports.foo = function () {};", type: null },
+    ] as const;
+    for (const c of cases) {
+      const ast = parse(c.source, { filename: "cjs-single-parity.js" });
+      const expected = buildSemanticIndex(ast).singleCjsFunctionExport;
+      const actual = findSingleModuleExportsFunction(ast);
+      expect(actual).toBe(expected);
+      expect(actual?.type ?? null).toBe(c.type);
+    }
+    const ast = parse("module.exports = function () {};", { filename: "cjs-single-root.js" });
+    expect(findSingleModuleExportsFunction(ast.program.body[0]!)).toBeNull();
   });
 });

@@ -130,6 +130,13 @@ export interface BaseEmitOpts {
    * slot）。直接调用 `transpileStatement` 的低层单元不传 ⇒ 不发 setter。
    */
   hostImportRefresh?: true;
+  /**
+   * @internal 模块顶层绑定携带写回 setter（`$recordBinding(name, value,
+   * (v) => { name = v })`）——run.ts 模块求值在注入模块图隔离恢复前重绑
+   * 被写节点对应的模块作用域绑定。直接调用 transpileModule 不传 ⇒ 产物
+   * 逐字不变。
+   */
+  hostModuleBindingSetters?: true;
   maxLoopIters?: number;
   /** 宽松全局：标识符调用 callee 未声明 → undefined（$callNamed 保守
    *  unknown），模块不因 ReferenceError 中断——调用点发现的 exec 采集用
@@ -244,12 +251,21 @@ export interface BaseEmitOpts {
    */
   recordPositions?: boolean;
   /**
-   * **实验性** Phase 4 词法绑定 cell 化原型（默认关；也可用环境变量
-   * `NUDO_CELL_PROTOTYPE=1` 开启）。仅对单个函数内被嵌套函数捕获且可变的
-   * 简单 `let` 绑定发射 `$cellNew/$cellGet/$cellSet`；未覆盖的捕获可变绑定
-   * 仍走既有 fork-callee fail-closed。用于验证 cell 模型收益/风险，非稳定 API。
+   * Phase 4 cell-backed 词法绑定降级开关（**默认开启**）。显式 `false` 或
+   * 环境变量 `NUDO_CELL_PROTOTYPE=0` opt-out（环境变量 0 优先）。覆盖捕获
+   * 可变 `let`/`var`/形参/解构、经典 `for` 头、`for-of/in` 头、`catch`
+   * 形参、host target 导出绑定；直接 `eval`/`with` 与未覆盖绑定仍走既有
+   * fail-closed 路径。
    */
   cellPrototype?: boolean;
+  /**
+   * Phase 4 cell 原型：host target 下被 cell 化的模块级导出绑定映射
+   * （源导出绑定名 → 生成 cell 变量名）。由降级步骤产出并经发射器 / meta
+   * 线程化；ESM target 导出不 cell 化，故通常为空。
+   */
+  cellExports?: ReadonlyMap<string, string>;
+  /** 本次降级生成的全部 cell 变量名（用于生成器快照/capture 区分普通绑定与 cell）。 */
+  cellNames?: ReadonlySet<string>;
 }
 
 /**
@@ -302,6 +318,39 @@ export interface FlowCtx {
    * 只在生成器体内的 try/finally（finalizer 无控制流）里非空。
    */
   yieldFinalizers?: readonly string[];
+  /**
+   * 每个 yield 点所在活动 catch（含嵌套外层）可能写的自由绑定名——`.throw()`
+   * 注入并被 catch 吸收时，runtime 用 `hooks.widen` 把这些绑定保守放宽到
+   * unknown（catch 体未重放，避免保留 native 不可能的精确定值）。
+   */
+  yieldCatchWrites?: readonly string[];
+  /**
+   * Active catch body replay descriptors (outer → inner) for fallback
+   * generator `.throw()`. Each entry's `fn` is a generated `(err) => { ... }`
+   * thunk (when the catch body is replay-safe); `finalCount` records how many
+   * active finalizers existed when entering that catch, so the runtime can
+   * order inner pre-catch finalizers before it and outer finalizers after it.
+   * An entry without `fn` marks an unreplayable active catch (conservative
+   * fallback if reached).
+   */
+  yieldCatchReplay?: readonly { fn?: string; finalCount: number }[];
+  /**
+   * Root marker for a generator function body (set at the four `$gen`
+   * emission sites). `transpileFnBodyStmts` consumes it once at the function
+   * body boundary to compute which direct top-level try / delegate `yield*`
+   * nodes sit in a provably safe tail position.
+   */
+  genCatchReplayRoot?: boolean;
+  /** Direct terminal try keys safe for catch replay (nodeSourceKey). */
+  genCatchReplayTryKeys?: ReadonlySet<string>;
+  /** Terminal-position delegate `yield*` keys (nodeSourceKey). */
+  genTailSafeYieldStarKeys?: ReadonlySet<string>;
+  /**
+   * Delegate `yield*` keys whose following statements are a pure/constant
+   * continuation (literal yields / side-effect-free reads / constant return),
+   * so resuming an absorbed delegate `.throw()` stays exact.
+   */
+  genResumeSafeYieldStarKeys?: ReadonlySet<string>;
   /** 分支/循环体内深度（赋值记录 conditional 标记；inLoop 也计入） */
   conditionalFlow?: number;
   /**
@@ -405,6 +454,12 @@ export interface FlowCtx {
    * 据此扩展 snapshot 集合。
    */
   aliasGroups?: ReadonlyArray<readonly string[]>;
+  /**
+   * 生成器快照用别名组（前导声明段，含 `let`/`var` 直接别名）：只用于
+   * `genOuterFreeWriteNames` 的 capture/restore 名字扩展，不用于 fork/pack
+   * 绑定假设（见 `leadingSnapshotAliasGroups`）。
+   */
+  snapshotAliasGroups?: ReadonlyArray<readonly string[]>;
   /**
    * 本作用域可解析的**命名函数**表（名 → FunctionDeclaration 节点）。
    *
@@ -693,6 +748,12 @@ export type TranspileMeta = {
    */
   stableFnNames: string[];
   declaredNames: string[];
+  /**
+   * Phase 4 cell 原型（host target）：被 cell 化的模块级导出绑定映射
+   * （源导出绑定名 → 生成 cell 变量名）；静态导出描述符据此经 `$cellGet`
+   * 读取当前 cell 值。未发生 cell 化导出时不出现。
+   */
+  cellExports?: ReadonlyMap<string, string>;
   /**
    * 本单元**会被赋值**、且不是模块级声明的标识符名：成员写的根
    * （`process.exitCode = 1` 的 `process`）、直接赋值 / 自增、for-in·of 的非声明

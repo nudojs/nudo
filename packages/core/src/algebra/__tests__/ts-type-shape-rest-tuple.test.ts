@@ -218,10 +218,10 @@ describe("注解面的协议成员与构造签名", () => {
 
   it("构造签名是 fn 形状且不带裸调用面（`facets.callable = false`）；与调用签名并存时按调用签名发布", () => {
     const ctor = typed("new (x: number) => string")!;
-    expect(formatShape(abs(ctor.shape, undefined, undefined, "exact"))).toBe("(number) => string");
+    expect(formatShape(ctor)).toBe("new (number) => string");
     expect(ctor.facets?.callable).toBe(false);
     const both = typed("{ (x: number): string; new (x: number): string }")!;
-    expect(formatShape(abs(both.shape, undefined, undefined, "exact"))).toBe("(number) => string");
+    expect(formatShape(both)).toBe("(number) => string");
     expect(both.facets?.callable).toBeUndefined();
   });
 
@@ -232,11 +232,20 @@ describe("注解面的协议成员与构造签名", () => {
     expect(typed("TextEncoder")?.shape).toMatchObject({ k: "brand", name: "TextEncoder" });
     expect(shaped("HTMLElement")).toBe("{  }");
     expect(typed("Uint9Array")).toBeUndefined();
+    const r = call(
+      `export function f(u) { return u.BYTES_PER_ELEMENT; }`,
+      "f",
+      [typed("Uint8Array")!],
+    );
+    expect(formatShape(r.result)).toBe("1");
   });
 
-  it("`typeof <宿主全局值>`：对象值是开放对象，函数值是 any；谁都没声明的名字映射失败", () => {
+  it("`typeof <宿主全局值>`：对象值是开放对象，标准全局函数按声明映射，谁都没声明的名字映射失败", () => {
     expect(shaped("typeof console")).toBe("{  }");
-    expect(shaped("typeof parseInt")).toBe("any");
+    expect(shaped("typeof parseInt")).toBe("(string, radix?: number) => number");
+    expect(shaped("typeof parseFloat")).toBe("(string) => number");
+    expect(shaped("typeof isNaN")).toBe("(number) => boolean");
+    expect(shaped("typeof encodeURIComponent")).toBe("(string | number | boolean) => string");
     expect(typed("typeof notDeclaredAnywhere")).toBeUndefined();
   });
 

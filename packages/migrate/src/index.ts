@@ -45,7 +45,6 @@ export {
   type MigrateVerifyCheckResult,
   type MigrateVerifyDtsResult,
   type MigrateVerifyDtsTargetResult,
-  type MigrateVerifyDtsValidity,
   type MigrateVerifyL2Result,
   type MigrateVerifyMessage,
   type MigrateVerifyOptionsRecord,

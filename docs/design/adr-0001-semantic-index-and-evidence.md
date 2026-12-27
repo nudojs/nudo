@@ -47,7 +47,7 @@
 
 ## 3. 硬约束（不可协商）
 
-1. **单轨 Abs**：`AGENT.md:9` 与 `plans/2026-11-09-abs-improvement-plan.md:10` 明确规定「不新增第二 IR」；dts / LSP / 序列化是**单向、有损**的外延渲染，「Nothing reads a projection back」。因此 `SemanticIndex` 是**绑定与入口元数据**，`Evidence<T>` 是**分析期证据标签**；两者都不是值 IR，不参与求值、`leqAbs`、`formatShape`、Abs 缓存 ABI。Abs 仍是唯一类型表示。
+1. **单轨 Abs**：`AGENT.md:9` 与 `limitations.md` §1（单轨 Abs 纪律）明确规定「不新增第二 IR」；dts / LSP / 序列化是**单向、有损**的外延渲染，「Nothing reads a projection back」。因此 `SemanticIndex` 是**绑定与入口元数据**，`Evidence<T>` 是**分析期证据标签**；两者都不是值 IR，不参与求值、`leqAbs`、`formatShape`、Abs 缓存 ABI。Abs 仍是唯一类型表示。
 2. **包环约束**：`core/src/algebra/parse-source.ts:3` 明写 core **刻意不依赖** `@nudojs/parser`；core 也**未**引入 `@babel/traverse`（仅 service 使用）。binder 必须落在 core 内部、只产出纯数据；service 的 traverse 降级为消费方。
 3. **子域冻结**：`AGENT.md:73-78`——`algebra/` 顶层剩余文件由 `pnpm run lint:hygiene` 冻结，新模块一律进已有子域。故落点为 `algebra/scan/`（索引）与 `algebra/diagnostics/`（证据），**不是** `algebra/semantic-index.ts` 这类顶层新文件（修正口头方案）。
 4. **公共 API 冻结**：`core/src/index.ts` / `algebra/index.ts` / `internal.ts` 的导出快照不得擅自扩张；跨包暴露按 §10 决议 3 走 `@nudojs/core/internal`，不新增公开导出。
@@ -187,7 +187,7 @@ export type ModuleForm = { kind: "esm" } | { kind: "cjs"; exportEquals: SymbolId
 
 `AGENT.md`（架构 / 子域冻结 / CI）、`docs/README.md`（文档生命周期）、`CONTRIBUTING.md:120-127`、
 `docs/design/kernel-merge.md`、`cli-semantics.md`、`refine-derivation.md`、`architecture-debt.md`、
-`cache-invalidation.md`、`evaluation.md`、`plans/2026-11-09-abs-improvement-plan.md`、
+`cache-invalidation.md`、`evaluation.md`（ABS-14 决策锚）、
 `tmp/bug-report.md`（34 条根因与逐字输出；**本地审计材料，`tmp/` 与 `/tmp/**` 夹具不入 git，故 §7 阶段 0 要求固化**）、
 `core/src/algebra/parse-source.ts`、`core/src/algebra/scan/scan-top-functions.ts`、
 `core/src/algebra/exec/transpile/helper/scope-collect.ts`、
@@ -564,7 +564,7 @@ BUG-1149 SRC_D2         old=[f] indexed=[f,g] ON codes=[nudo:opaque-result]   �
 ## 21. 后续状态（2026-11-28 起；2026-12-16 更新）
 
 本节只记录前文哪些表述已被后续切片取代；实施细节不在此保留（证据在测试 /
-changeset / git）。现行未闭环项见 `plans/2026-11-24-root-cause-eradication.md` §2。
+changeset / git）。现行未闭环项见 [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)。
 
 - **§15 决策 3 已取代**（「service `collectTopLevelFunctions` 提供节点，索引只有名字，
   不能替换」）：索引 `entryInfos` 现带节点 / 语句 / 13 种入口形态与结构化 `exported`
@@ -586,8 +586,8 @@ changeset / git）。现行未闭环项见 `plans/2026-11-24-root-cause-eradicat
   （load / param-mismatch / conflict / syntax / cycle）恒阻断，
   `SURFACE_DEGRADED_CODES`（契约证据 + generic）全部上屏（fail-closed surface），
   阻断 = 契约证据 ∨（申报过契约 ∧ 一般降级归因到申报入口或无 `fn` 的模块级降级）。
-- **入口事实单源与残余非索引事实源**：`entryInfos` 携带节点 / 语句 / 13 种入口
-  形态 / 结构化 `exported`；service `collectTopLevelFunctions` 位于
+- **入口 / 绑定 / 导出 / 类构造器事实单源**：`entryInfos` 携带节点 / 语句 /
+  13 种入口形态 / 结构化 `exported`；service `collectTopLevelFunctions` 位于
   `packages/service/src/entry-face.ts`，是 `buildSemanticIndex(ast).entryInfos`
   的只读投影（不投影类名入口 / 无节点别名槽）；BUG-016/017/023/024 的 service
   入口名由 `packages/service/src/__tests__/entry-census-parity.test.ts` 常驻
@@ -597,9 +597,11 @@ changeset / git）。现行未闭环项见 `plans/2026-11-24-root-cause-eradicat
   （经 `entry-face.ts` 的 `topLevelBindingDeclsOf`，不再遍历 `Program.body`）；
   core `algebra/contract/export-slot.ts` 的 `resolveExportSlotCall` 只查索引的
   `exportSpecifiers` / `exportSlotInfos` / `cjsObjectExportMembers` /
-  `cjsSlotAliases`，不再枚举 AST 导出形态。仍保留的残余非索引 AST 最小扫描只有
-  `entry-face.ts` 的 `findSingleModuleExportsFunction` /
-  `classConstructorNodeOf`；新入口形态只在索引登记。
+  `cjsSlotAliases`，不再枚举 AST 导出形态。类构造器与单顶层
+  `module.exports = <function>` 事实也迁入索引（`classConstructorNodes` /
+  `singleCjsFunctionExport`）：`entry-face.ts` 的 `classConstructorNodeOf` /
+  `findSingleModuleExportsFunction` 只读索引，不再做残余非索引 AST 扫描；新入口
+  形态只在索引登记。
 - **迁移期开关删除**：`semanticIndexShadowActive` / `setSemanticIndexEntryFace` /
   `idx0`·`idx1` 缓存段与 `entry-face-shadow.ts` 随 Phase 4 收口删除；入口面无
   fallback 档，service 不自建入口开关。

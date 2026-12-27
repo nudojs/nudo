@@ -88,6 +88,18 @@ describe("dts contract face — 返回位", () => {
     expect(p.lines.join("\n")).toContain("): string;");
   });
 
+  it("契约 returns 的 generator eff 投影为同步 Generator<inner>", () => {
+    const fn = fnOf("gen", [], entryCase([], anyAbs));
+    const generator = abs(
+      { k: "eff", eff: "generator", inner: num() },
+      undefined,
+      undefined,
+      "exact",
+    );
+    const p = projectFunctionDts(fn, { params: [], return: generator });
+    expect(p.lines.join("\n")).toContain("export declare function gen(): Generator<number>;");
+  });
+
   it("契约返回优先于 case 观察", () => {
     const fn = fnOf("f", ["x"], entryCase([numLit(1)], numLit(2)));
     const p = projectFunctionDts(fn, { params: [], return: str() });

@@ -199,7 +199,7 @@ describe("fork 臂内被调命名函数的写", () => {
     // 而不是整模块 fail-closed。
     const attempt = tryRunTranspiledDetailed(
       `export function f(x) { let n = 0; function set() { n = 5; } try { throw 1; } catch (n) { if (x) { set(); } } return n; }`,
-      { mode: "analyze" },
+      { mode: "analyze", cellPrototype: false },
     );
     expect(attempt.fallback).toBeUndefined();
     expect(attempt.run).toBeDefined();
@@ -242,7 +242,9 @@ describe("fork 臂动态被调写隔离", () => {
     `${GLOBAL}export function f(x, cb) { ${arm} return n; }`;
   const strip = (s: string): string => s.replace(/\s+#[a-z]+(\s+join\([^)]*\))?$/, "");
   const analyze = (src: string) => {
-    const attempt = tryRunTranspiledDetailed(src, { mode: "analyze" });
+    // 本 suite 钉 legacy 动态被调写隔离（cell 化前的 fail-closed 口径）；
+    // 默认 cell-backed 精度由 cell-prototype.test.ts 的默认路径回归覆盖。
+    const attempt = tryRunTranspiledDetailed(src, { mode: "analyze", cellPrototype: false });
     expect(attempt.fallback, src).toBeUndefined();
     const run = attempt.run!;
     const reasons = unsupportedRecordsOf(run).map((r) => ({ reason: r.reason, scope: r.scope }));

@@ -9,6 +9,8 @@
 export {
   harvestDts,
   emitEnvModule,
+  MAX_HARVEST_TYPE_WORK,
+  MAX_HARVEST_ABS_NODES,
   type HarvestedEnv,
 } from "./harvest-dts.ts";
 
@@ -44,6 +46,8 @@ export {
   harvestPackageWithDisk,
   readHarvestDisk,
   writeHarvestDisk,
+  readHarvestEnvDisk,
+  writeHarvestEnvDisk,
 } from "./harvest-disk.ts";
 
 export {
@@ -52,8 +56,17 @@ export {
   serializeHarvestJson,
   materializeHarvestJson,
   harvestCacheKey,
+  writeHarvestDag,
+  measureHarvestDag,
+  materializeHarvestDag,
+  harvestEnvWithinDiskBudget,
+  MAX_HARVEST_DISK_DAG_NODES,
+  MAX_HARVEST_DISK_DAG_BYTES,
   type HarvestJson,
   type HarvestSig,
+  type HarvestDagJson,
+  type HarvestDagLimits,
+  type HarvestDagWriteResult,
 } from "./harvest-json.ts";
 
 export {

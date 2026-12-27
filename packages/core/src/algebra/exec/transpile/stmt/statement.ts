@@ -126,6 +126,8 @@ import { declaredValueSource, noteUnsupported } from "../degrade.ts";
 import {
   emitStmtWritebackRebinds,
   emitDestructure,
+  emitBindingAccessorLine,
+  cellBindNamesOf,
   emitParamBinding,
   forkBindingDecls,
   forkJoinBindings,
@@ -388,20 +390,39 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
       // 绑定退化为声明值（未声明 ⇒ $unknown()）。`export ` 前缀由
       // ExportNamed/Default 包装层统一补（host target 的导出槽按源名读绑定）。
       // 方法入口（`A.m`）的 skip 键由 host 侧 collectSkipReturns 按成员展开。
+      let classSrc: string;
       if (stmt.id && opts.skips?.has(stmt.id.name) === true) {
-        return `${pad}var ${stmt.id.name} = ${declaredValueSource(opts.skips.get(stmt.id.name))};`;
+        classSrc = `${pad}var ${stmt.id.name} = ${declaredValueSource(opts.skips.get(stmt.id.name))};`;
+      } else {
+        try {
+          classSrc = transpileClass(stmt, depth, opts);
+        } catch (e) {
+          if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
+          // 绑定退化为 unknown（空壳类会让 `new C().x` / `typeof C` 假精确）。
+          // `export` 前缀由 ExportNamed/Default 包装层统一补，避免
+          // `export export class`。
+          classSrc = stmt.id
+            ? `${pad}var ${stmt.id.name} = $unknown();`
+            : `${pad}// nudo:unsupported-syntax (degraded)`;
+        }
       }
-      try {
-        return transpileClass(stmt, depth, opts);
-      } catch (e) {
-        if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
-        // 绑定退化为 unknown（空壳类会让 `new C().x` / `typeof C` 假精确）。
-        // `export` 前缀由 ExportNamed/Default 包装层统一补，避免
-        // `export export class`。
-        return stmt.id
-          ? `${pad}var ${stmt.id.name} = $unknown();`
-          : `${pad}// nudo:unsupported-syntax (degraded)`;
+      // Module-top class declaration binding: static fields/values are
+      // evaluated at class definition time, so a captured class binding can
+      // still alias injected module nodes after top-level member writes.
+      // Register a read/write accessor so injected-module isolation path-copies
+      // the class graph and rebinds the captured binding before restoring the
+      // shared baseline.
+      if (stmt.id) {
+        const cellBinding = (
+          stmt as unknown as { __nudoCellBinding?: string }
+        ).__nudoCellBinding;
+        const accessor =
+          cellBinding !== undefined
+            ? emitBindingAccessorLine(opts, pad, cellBinding, true)
+            : emitBindingAccessorLine(opts, pad, stmt.id.name, false);
+        if (accessor !== undefined) classSrc = `${classSrc}\n${accessor}`;
       }
+      return classSrc;
     }
     case "BreakStatement": {
       // switch 臂内无标签 break = **退出 switch**（原生语义）——发带标签的
@@ -635,8 +656,9 @@ function emitFunctionDeclaration(
   depth: number,
   opts: TranspileOptions,
 ): string {
+  let src: string;
   try {
-    return emitFunctionDeclarationInner(stmt, depth, opts);
+    src = emitFunctionDeclarationInner(stmt, depth, opts);
   } catch (e) {
     if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
     if (!stmt.id) return `${indent(depth)}// nudo:unsupported-syntax (degraded)`;
@@ -646,8 +668,18 @@ function emitFunctionDeclaration(
       opts.exportedDeclNames?.has(stmt.id.name) === true
         ? "export "
         : "";
-    return `${indent(depth)}${exportKw}function ${stmt.id.name}(...__nudoDegradedArgs) { return $unknown(); }`;
+    src = `${indent(depth)}${exportKw}function ${stmt.id.name}(...__nudoDegradedArgs) { return $unknown(); }`;
   }
+  if (stmt.id) {
+    const cellBinding = (
+      stmt as unknown as { __nudoCellBinding?: string }
+    ).__nudoCellBinding;
+    if (cellBinding !== undefined) {
+      const accessor = emitBindingAccessorLine(opts, indent(depth), cellBinding, true);
+      if (accessor !== undefined) src = `${src}\n${accessor}`;
+    }
+  }
+  return src;
 }
 
 function emitFunctionDeclarationInner(
@@ -750,6 +782,8 @@ function emitFunctionDeclarationInner(
     argsBinding: hasArgs ? argsSlot : undefined,
     // Bug 52：函数体是新生成器边界——外层 try 不覆盖体内 yield
     yieldTryCtx: 0,
+    yieldCatchWrites: undefined,
+    genCatchReplayRoot: stmt.generator === true,
   };
   const { sig, rest, prologue, defaulted } = emitParamBinding(
     stmt.params as Node[],
@@ -1059,11 +1093,28 @@ function emitExpressionStatement(
     assertion !== undefined
       ? `${pad}${assertion.name} = $narrowTypeOf(${assertion.name}, ${JSON.stringify(assertion.typeOf)}, true);`
       : undefined;
-  if (exprRebinds.length > 0 || assertionLine !== undefined) {
+  // Phase 4 cell 原型：模块级 `var` 声明被改写为移动后的 `$cellSet(...)` 语句，
+  // 绑定表须在初始化点按**源名**登记 cell 当前值（而非内部 cell 变量名）。
+  const cellRec = (stmt as unknown as {
+    __nudoCellRecordSource?: string;
+    __nudoCellRecordCell?: string;
+  });
+  const cellRecAccessor =
+    cellRec.__nudoCellRecordCell !== undefined
+      ? recordBindingAccessorCall(opts, depth, cellRec.__nudoCellRecordCell, true)
+      : undefined;
+  const cellRecordLine =
+    depth === 0 && cellRec.__nudoCellRecordSource !== undefined && cellRec.__nudoCellRecordCell !== undefined
+      ? `${pad}${recordBindingCall(opts, cellRec.__nudoCellRecordSource, `$cellGet(${cellRec.__nudoCellRecordCell})`, cellRec.__nudoCellRecordCell, true)};`
+      : cellRecAccessor !== undefined
+        ? `${pad}${cellRecAccessor}`
+        : undefined;
+  if (exprRebinds.length > 0 || assertionLine !== undefined || cellRecordLine !== undefined) {
     return [
       `${pad}${emitTranspileExpression(expr, opts)};`,
       ...exprRebinds,
       ...(assertionLine !== undefined ? [assertionLine] : []),
+      ...(cellRecordLine !== undefined ? [cellRecordLine] : []),
     ].join("\n");
   }
   return `${pad}${emitTranspileExpression(stmt.expression, opts)};`;
@@ -1085,12 +1136,67 @@ function skipInitStubOf(
   return `function (...__nudoSkippedArgs) { return ${declaredValueSource(opts.skips.get(name))}; }`;
 }
 
+/**
+ * Module-top binding record line. With `hostModuleBindingSetters` (run.ts
+ * module load only), carries a write-back closure for the emitted `let`/cell
+ * binding so injected-module isolation can rebind module scope to an isolated
+ * post-write view before restoring the shared baseline.
+ */
+function recordBindingCall(
+  opts: TranspileOptions,
+  name: string,
+  read: string,
+  target: string,
+  cell: boolean,
+): string {
+  if (opts.hostModuleBindingSetters !== true) {
+    return `$recordBinding(${JSON.stringify(name)}, ${read})`;
+  }
+  const v = internalTmpName("__v", opts);
+  const assign = cell ? `$cellSet(${target}, ${v})` : `${target} = ${v}`;
+  return `$recordBinding(${JSON.stringify(name)}, ${read}, (${v}) => { ${assign}; })`;
+}
+
+/**
+ * Module-top block/loop binding accessor (nested lexical scope captured by a
+ * later-exported closure): read current value and write back an isolated view
+ * before injected-module snapshot restore. Depth 0 bindings use the
+ * `$recordBinding` writer instead; function bodies are never module-scope.
+ */
+function recordBindingAccessorCall(
+  opts: TranspileOptions,
+  depth: number,
+  target: string,
+  cell: boolean,
+): string | undefined {
+  if (
+    depth === 0 ||
+    opts.inFunction === true ||
+    opts.hostModuleBindingSetters !== true
+  ) {
+    return undefined;
+  }
+  const v = internalTmpName("__v", opts);
+  const read = cell ? `$cellGet(${target})` : target;
+  const write = cell ? `$cellSet(${target}, ${v})` : `${target} = ${v}`;
+  return `$recordBindingAccessor(() => ${read}, (${v}) => { ${write}; });`;
+}
+
 function emitVariableDeclaration(
   stmt: VariableDeclaration,
   depth: number,
   opts: TranspileOptions,
 ): string {
   const pad = indent(depth);
+  // Phase 4 cell 原型：生成 cell 声明上的元数据。
+  // - `__nudoCellSourceName`：该 cell 对应模块级源绑定名（顶层层记录用源名
+  //   读 cell 值，而不是把内部 cell 变量名/对象登记进绑定表）；
+  // - `__nudoCellInternal`：函数体入口/模块顶提升的内部 cell 声明，跳过它
+  //   自身的 `$recordBinding`（源名记录在原始声明点发射）。
+  const cellDeclMeta = stmt as unknown as {
+    __nudoCellSourceName?: string;
+    __nudoCellInternal?: boolean;
+  };
   // TS enum 声明合并（`enum E` 重复 / `enum E` + `namespace E`）：strip 阶段
   // 合成的运行时对象只表示**一份**投影，而引擎没有枚举对象模型 ⇒ 显式能力
   // 边界（标记是分析面专属，迁移产物不带）。
@@ -1142,7 +1248,12 @@ function emitVariableDeclaration(
         // 提升绑定上的赋值：裸 `var x;` 无写跳过（绑定已由顶部 let 提供）
         if (!d.init) {
           if (depth === 0) {
-            lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+            lines.push(
+              `${pad}${recordBindingCall(opts, d.id.name, d.id.name, d.id.name, false)};`,
+            );
+          } else {
+            const accessor = recordBindingAccessorCall(opts, depth, d.id.name, false);
+            if (accessor !== undefined) lines.push(`${pad}${accessor}`);
           }
           continue;
         }
@@ -1165,7 +1276,12 @@ function emitVariableDeclaration(
         );
         lines.push(`${pad}${d.id.name} = ${init};`);
         if (depth === 0) {
-          lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+          lines.push(
+            `${pad}${recordBindingCall(opts, d.id.name, d.id.name, d.id.name, false)};`,
+          );
+        } else {
+          const accessor = recordBindingAccessorCall(opts, depth, d.id.name, false);
+          if (accessor !== undefined) lines.push(`${pad}${accessor}`);
         }
         // 原 init 仍求值（Bug 164）⇒ 语句位写回（mutator / 正则状态 /
         // 可选链 delete）照发
@@ -1196,7 +1312,25 @@ function emitVariableDeclaration(
       lines.push(`${pad}${declKw} ${d.id.name} = ${init};`);
       // 顶层绑定表（checkSource varAbs / scanLiteralCalls 实参解析）
       if (depth === 0) {
-        lines.push(`${pad}$recordBinding(${JSON.stringify(d.id.name)}, ${d.id.name});`);
+        const headerSource = (
+          d.id as unknown as { __nudoCellHeaderSource?: string }
+        ).__nudoCellHeaderSource;
+        if (headerSource !== undefined) {
+          lines.push(
+            `${pad}${recordBindingCall(opts, headerSource, `$cellGet(${d.id.name})`, d.id.name, true)};`,
+          );
+        } else if (cellDeclMeta.__nudoCellSourceName !== undefined) {
+          lines.push(
+            `${pad}${recordBindingCall(opts, cellDeclMeta.__nudoCellSourceName, `$cellGet(${d.id.name})`, d.id.name, true)};`,
+          );
+        } else if (cellDeclMeta.__nudoCellInternal !== true) {
+          lines.push(
+            `${pad}${recordBindingCall(opts, d.id.name, d.id.name, d.id.name, false)};`,
+          );
+        }
+      } else if (cellDeclMeta.__nudoCellInternal !== true) {
+        const accessor = recordBindingAccessorCall(opts, depth, d.id.name, false);
+        if (accessor !== undefined) lines.push(`${pad}${accessor}`);
       }
       // P1：表达式位置 mutator（`const x = a.pop()`）同样重绑容器
       // （Bug 164：原 init 仍求值 ⇒ 写回照发）
@@ -1250,11 +1384,34 @@ function emitVariableDeclaration(
     // 登记时机 = 解构绑定**之后**（值已就位）；范围 = 顶层（depth 0）——
     // 块内 / 形参 / catch / for 头的解构子名不是顶层绑定（与 Identifier
     // 分支的 depth 0 口径一致）。
-    if (depth === 0) {
+    if (cellDeclMeta.__nudoCellInternal !== true) {
       const boundNames = new Set<string>();
       collectPatternNames(d.id, boundNames);
-      for (const n of boundNames) {
-        lines.push(`${pad}$recordBinding(${JSON.stringify(n)}, ${n});`);
+      const cellBindings = cellBindNamesOf(d.id as Node);
+      if (depth === 0) {
+        for (const n of boundNames) {
+          const cell = cellBindings.get(n);
+          lines.push(
+            `${pad}${recordBindingCall(
+              opts,
+              n,
+              cell !== undefined ? `$cellGet(${cell})` : n,
+              cell !== undefined ? cell : n,
+              cell !== undefined,
+            )};`,
+          );
+        }
+      } else {
+        for (const n of boundNames) {
+          const cell = cellBindings.get(n);
+          const accessor = recordBindingAccessorCall(
+            opts,
+            depth,
+            cell !== undefined ? cell : n,
+            cell !== undefined,
+          );
+          if (accessor !== undefined) lines.push(`${pad}${accessor}`);
+        }
       }
     }
   }

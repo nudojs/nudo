@@ -145,7 +145,7 @@ import { DIAG } from "../../../diagnostics/diag-codes.ts";
 import { errorTypeAbs, recordMayThrow } from "../../may-throw.ts";
 import { getEvalClass, lookupClassValue, fnProtoOf, fnPrototypeSlotOf, classSpecOfAbs, type EvalClassSpec } from "../../../state/class-registry.ts";
 import { classNameOfValue } from "../../../class-mark.ts";
-import { markFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
+import { markFreshInstance, retagFreshInstance, freshInstanceIdOf } from "../../../key/instance-id.ts";
 import { NudoThrow, undef, isOobUndef, throwStrictWrite, throwNullishWrite, NudoSilentWrite, clearStaleTermPred, asAbsVal, $lit, noBody, enforceProxyGetInvariant, hostFnKindOf } from "../../../state/runtime-state.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import "../ops.ts";
@@ -161,7 +161,9 @@ import { $call } from "../../call.ts";
 
 import { evalSumMembers, evalSumMembersInPlace } from "../sum-parts.ts";
 import { noteHeapWrite } from "../../../state/heap-barrier.ts";
-import { markHeapShared } from "../../../state/heap-birth.ts";
+import { markHeapShared, noteHeapBytes } from "../../../state/heap-birth.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "../../../state/heap-side-tables.ts";
 import { privateNameGuard, $setProto } from "./obj.ts";
 import { widenTupleToArr } from "./arr-make.ts";
@@ -403,6 +405,27 @@ function generatorProtoBrandOf(v: Function | Abs): Abs {
   }
   return p;
 }
+
+// Heap transaction classification: the cache maps a function identity to its
+// single generator prototype Abs (marked heap-shared, so writes to the
+// prototype are transaction-isolated as normal targets). The mapping itself is
+// write-once identity: snapshot/COW views must inherit it so `$get(view,
+// "prototype")` returns the same prototype Abs, and rollback must never delete
+// it (that would mint a second prototype identity for the same function).
+registerHeapSideCodec({
+  name: "gen-proto",
+  capture(target) {
+    return genProtoByFn.get(target as object) ?? HEAP_SIDE_ABSENT;
+  },
+  restore(target, state) {
+    if (state !== HEAP_SIDE_ABSENT) genProtoByFn.set(target as object, state as Abs);
+  },
+  merge(states, baseline) {
+    if (baseline !== HEAP_SIDE_ABSENT) return baseline;
+    for (const s of states) if (s !== HEAP_SIDE_ABSENT) return s;
+    return HEAP_SIDE_ABSENT;
+  },
+});
 
 /** Bug 92：Function.prototype 的 fn 面由 ctor.ts 的 functionProtoAbs()
  *  单一驻留（protoOfRecv 与本处 .prototype 成员读同引用——=== 恒等）。 */
@@ -789,6 +812,14 @@ import { getProtoMethodDispatch } from "../../../state/hooks.ts";
  *  （A.m vs A.n / 覆盖 B.m vs A.m）原生必不同引用 → strictEqAbs 折 false；
  *  同条目重复读返回同一 Abs 引用 → 同 ref 臂折 true。 */
 const classMethodValues = new WeakMap<EvalClassSpec, Map<string, Abs>>();
+
+// Heap transaction classification: identity cache keyed by the class spec
+// object, not value state. The spec identity is carried across snapshot views
+// by `class-spec` / `proto-brand-spec` codecs, so a view resolves the very same
+// cached method Abs; each cached method Abs is marked heap-shared below, so
+// expando writes to the method value are isolated/merged as normal transaction
+// targets. The map itself is never rolled back (doing so would mint a second
+// function identity for the same class method across arms).
 
 /**
  * Bug 325：类方法的函数种类戳（spec 下传）——实例方法取 methodKinds、
@@ -1194,7 +1225,7 @@ function getBrandMember(ctx: GetCtx): Abs | undefined {
         // 使 `p === t` / getter 内 `this === t` 折确定 false（此前不可判）。
         // 构造点（makeProxyAbs）打标更正确——越界（builtins/error/
         // error-family.ts），此处补最小可判面。
-        if (freshInstanceIdOf(o) === undefined) markFreshInstance(o);
+        if (freshInstanceIdOf(o) === undefined) retagFreshInstance(o);
         const trap = proxyTrapOf(parts.handler, "get");
         if (trap.k === "fn") {
           // Bug 149：符号键的陷阱实参是真 symbol（规范 PropertyKey），不是 "@@X" 串
@@ -1836,6 +1867,7 @@ function setArrayExpando(o: Abs, key: string, value: Abs): void {
     m = new Map();
     arrayExpandoSlots.set(o, m);
   }
+  if (activeEvalRuntimeBudgetCount !== 0 && !m.has(key)) noteHeapBytes(48);
   m.set(key, value);
 }
 function arrayExpandoOf(o: Abs, key: string): Abs | undefined {
@@ -2254,6 +2286,12 @@ function hostFnPrototypeSet(hostFn: Function, value: Abs): Abs {
   const slots = facade.shape.k === "fn" ? facade.shape.slots : undefined;
   if (slots) {
     noteHeapWrite(facade);
+    if (
+      activeEvalRuntimeBudgetCount !== 0 &&
+      !Object.prototype.hasOwnProperty.call(slots, "prototype")
+    ) {
+      noteHeapBytes(48);
+    }
     setSlot(slots, "prototype", { value: asAbsVal(value) });
     facade.conf = confJoin(facade.conf, value.conf);
     clearStaleTermPred(facade);
@@ -2713,6 +2751,9 @@ function setBrandInstanceMember(ctx: SetCtx): Abs | undefined {
     const becomesOwn = prevSlot?.inherited === true && !opts?.internal;
     // 堆事务屏障：brand 递归跟踪内层 obj 的即时状态（写前快照基线）。
     noteHeapWrite(o);
+    if (activeEvalRuntimeBudgetCount !== 0 && (prevSlot === undefined || becomesOwn)) {
+      noteHeapBytes(48);
+    }
     if (becomesOwn) delete inner.shape.slots[key];
     // 原地写 ⇒ 不再是声明面的原型实例：摘除身份。带 qid 的 brand 按身份取键，
     // 写后若仍同键，fork 两臂「写了 / 没写」的副本会在 join 里被并成一个成员。
@@ -2807,6 +2848,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
         }
         if (v > TUPLE_MATERIALIZE_CAP) {
           o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, rest, o.shape.readonly === true);
+          if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
           o.conf = confJoin(o.conf, "path");
           invalidateLenTerm(o);
           clearStaleTermPred(o);
@@ -2827,6 +2869,7 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
             elements: els,
             ...(o.shape.readonly === true ? { readonly: true as const } : {}),
           };
+          if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes((v - n) * 16 + 32);
           clearStaleTermPred(o);
           return o;
         }
@@ -2834,17 +2877,24 @@ function setTupleMember({ o, key, value }: SetCtx): Abs | undefined {
       } else if (v > TUPLE_MATERIALIZE_CAP) {
         // 合法但巨大：不物化巨 tuple
         o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, undefined, undefined, o.shape.readonly === true);
+        if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
         o.conf = confJoin(o.conf, "path");
         invalidateLenTerm(o);
         clearStaleTermPred(o);
         return o;
       }
-      const els = o.shape.elements.slice(0, v);
-      while (els.length < v) els.push($lit(undefined));
-      // 截断过滤 + 延长新增：延长部分（[oldLen, v)）全是 hole
       const oldLen = o.shape.elements.length;
+      const els = o.shape.elements.slice(0, v);
+      while (els.length < v) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
+        els.push($lit(undefined));
+      }
+      // 截断过滤 + 延长新增：延长部分（[oldLen, v)）全是 hole
       const holes = (o.shape.holes ?? []).filter((h) => h < v);
       for (let h = oldLen; h < v; h++) holes.push(h);
+      if (activeEvalRuntimeBudgetCount !== 0 && v > oldLen) {
+        noteHeapBytes((v - oldLen) * 16 + 32);
+      }
       // 就地写回（引用语义：别名同步；rest 元组截到前缀之内 ⇒ 定长）
       o.shape = {
         k: "tuple",
@@ -2911,7 +2961,9 @@ function setFnMember({ o, key, value }: SetCtx): Abs | undefined {
     const st = extStateOf(o);
     if (st === "frozen") throwStrictWrite();
     if ((st === "sealed" || st === "nonext") && !hasFnOwnKey(o, key)) throwStrictWrite();
+    const hadSlot = o.shape.slots !== undefined && Object.prototype.hasOwnProperty.call(o.shape.slots, key);
     noteHeapWrite(o);
+    if (activeEvalRuntimeBudgetCount !== 0 && !hadSlot) noteHeapBytes(48);
     if (o.shape.slots === undefined) {
       o.shape = { ...o.shape, slots: {} };
       userFnSlots.add(o);
@@ -2954,6 +3006,7 @@ function setNonObjMember({ o, key, value }: SetCtx): Abs {
       noteHeapWrite(o);
       setArrayExpando(o, key, asAbsVal(value));
       o.shape = widenTupleToArr(o.shape.elements, o.shape.holes, value, o.shape.rest, o.shape.readonly === true);
+      if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(64);
       o.conf = confJoin(o.conf, "path");
       clearStaleTermPred(o);
       return o;
@@ -3021,6 +3074,9 @@ function setObjMember({ o, key, value, opts }: SetCtx): Abs {
   // 末尾）⇒ 先删槽再写回。
   const prevSlot = getSlot(shape.slots, key);
   noteHeapWrite(o);
+  if (activeEvalRuntimeBudgetCount !== 0 && (prevSlot === undefined || prevSlot.inherited === true)) {
+    noteHeapBytes(48);
+  }
   if (prevSlot?.inherited === true && !opts?.internal) delete shape.slots[key];
   setSlot(shape.slots, key, {
     value: asAbsVal(value),

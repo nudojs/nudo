@@ -581,7 +581,7 @@ function roundTrip(a: Abs): Abs {
 }
 
 
-  it("obj：索引签名 + 开放对象标志往返后仍在；obj：闭合对象**不**被投影成开放对象（不得过度放宽）；tuple：rest 槽往返后仍在；fn：ctor facet 往返后仍在（否则 new 落「可构造性未知」⇒ 假红）；fn：dual-facet 静态槽往返后仍在；ABI 已抬到 v16（brand 身份进 HarvestSig ⇒ 旧磁盘缓存必须 miss）；反向闸：投影里带 facet 的 HarvestSig 能还原出同样的显示面", () => {
+  it("obj：索引签名 + 开放对象标志往返后仍在；obj：闭合对象**不**被投影成开放对象（不得过度放宽）；tuple：rest 槽往返后仍在；fn：ctor facet 往返后仍在（否则 new 落「可构造性未知」⇒ 假红）；fn：dual-facet 静态槽往返后仍在；ABI 已抬到 v17（brand 身份进 HarvestSig ⇒ 旧磁盘缓存必须 miss）；反向闸：投影里带 facet 的 HarvestSig 能还原出同样的显示面", () => {
   {
     const indexed = abs(
       {
@@ -663,7 +663,7 @@ function roundTrip(a: Abs): Abs {
     expect(sh.slots!["of"]!.value.shape).toEqual({ k: "prim", type: "number" });
   }
   {
-    expect(HARVEST_DISK_ABI).toBe("nudo-harvest-disk-v16");
+    expect(HARVEST_DISK_ABI).toBe("nudo-harvest-disk-v17");
     // 旧 ABI 的载荷必须被判 miss（否则用户本地 ~/.cache/nudo/deps/ 里的
     // 旧收割产物会继续命中 ⇒ CLI 看不到本轮修复）
     const stale = {

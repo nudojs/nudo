@@ -5,6 +5,10 @@
  */
 
 import type { Abs } from "./abs.ts";
+import { currentEvalStore } from "./state/eval-store.ts";
+import { activeEvalRuntimeBudgetCount } from "./state/eval-runtime-budget.ts";
+import { runtimeStepBoundary, runtimeWriteBoundary } from "./state/eval-runtime-guard.ts";
+import { noteHeapBytes } from "./state/heap-birth.ts";
 import { abs, anyAbs, litValue, unknown, confJoin, strLit, boolLit } from "./abs.ts";
 import { objOf, joinAbs, joinValuesFold } from "./objects.ts";
 import { undefAbs } from "./hof.ts";
@@ -16,6 +20,10 @@ type LitKey = string | number | boolean | null | undefined;
 /** litKeyOf 无字面量哨兵：lit(undefined) 是合法键，不得与「无字面量」共用 undefined */
 const NO_LIT_KEY: unique symbol = Symbol("nudo:no-lit-key");
 type LitKeyResult = LitKey | typeof NO_LIT_KEY;
+
+/** Estimated bytes added to collection tables by one new entry. */
+const MAP_ENTRY_BYTES = 64;
+const SET_ENTRY_BYTES = 48;
 
 /** BUG-260：Map 插入序条目——宿主 Map 按**写入序**迭代，字面量键与身份键
  *  混排，两张分通道的条目表拼不出真实顺序，必须另记。 */
@@ -189,10 +197,14 @@ const setTables = new WeakMap<object, SetTable>();
 /** $fork 抽象分支：每侧独立 overlay，避免身份表被另一侧 set 污染。
  *  惰性：无集合写入时不分配 WeakMap（fork 热路径上无 Map/Set 是常态）。 */
 type ArmOverlay = WeakMap<object, { map?: MapTable; set?: SetTable }>;
-let armOverlays: (ArmOverlay | null)[] = [];
+
+/** Per-store arm overlay stack for the current collector scope. */
+function currentArmOverlays(): (ArmOverlay | null)[] {
+  return currentEvalStore().collectionArmOverlays as unknown as (ArmOverlay | null)[];
+}
 
 export function pushCollectionArm(): void {
-  armOverlays.push(null);
+  currentArmOverlays().push(null);
 }
 
 /**
@@ -201,19 +213,20 @@ export function pushCollectionArm(): void {
  * 见 containers/member.ts 的 `setHostMember`）据此决定写落原对象还是落快照副本。
  */
 export function inForkArmScope(): boolean {
-  return armOverlays.length > 0;
+  return currentArmOverlays().length > 0;
 }
 
 export function popCollectionArm(): ArmOverlay | undefined {
-  return armOverlays.pop() ?? undefined;
+  return currentArmOverlays().pop() ?? undefined;
 }
 
 function topArmOverlay(): ArmOverlay {
-  const i = armOverlays.length - 1;
-  let top = armOverlays[i];
+  const overlays = currentArmOverlays();
+  const i = overlays.length - 1;
+  let top = overlays[i];
   if (!top) {
     top = new WeakMap();
-    armOverlays[i] = top;
+    overlays[i] = top;
   }
   return top;
 }
@@ -244,6 +257,25 @@ function cloneSetTable(t: SetTable): SetTable {
     maybeAbsent:
       t.maybeAbsent instanceof Set ? new Set(t.maybeAbsent) : t.maybeAbsent,
   };
+}
+
+function estimateMapTableCloneBytes(t: MapTable): number {
+  return (
+    64 +
+    t.byLit.size * 48 +
+    t.identEntries.length * 48 +
+    t.order.length * 16 +
+    (t.shadowSeen ? t.shadowSeen.size * 16 : 0) +
+    (t.maybeAbsent ? t.maybeAbsent.size * 8 : 0)
+  );
+}
+
+function estimateSetTableCloneBytes(t: SetTable): number {
+  return (
+    48 +
+    t.elements.length * SET_ENTRY_BYTES +
+    (t.maybeAbsent instanceof Set ? t.maybeAbsent.size * 8 : 0)
+  );
 }
 
 /** 未知键写入：追加（折叠惰性，读到才算，结果与 joinAll 同序同值）。
@@ -454,25 +486,32 @@ export function mergeCollectionArms(arms: Array<ArmOverlay | undefined | null>):
 
 /** $fork 用：记录本 fork 探索中被写过的 identity。
  *  惰性：无写入时栈槽为 null（fork 常态），避免每 fork 分配 Set。 */
-let forkTouchedStack: (Set<object> | null)[] = [];
+function currentForkTouchedStack(): (Set<object> | null)[] {
+  return currentEvalStore().collectionForkTouchedStack;
+}
 
 export function beginCollectionFork(): void {
-  forkTouchedStack.push(null);
+  currentForkTouchedStack().push(null);
 }
 
 export function noteCollectionWrite(id: object): void {
-  const i = forkTouchedStack.length - 1;
+  if (activeEvalRuntimeBudgetCount !== 0) {
+    runtimeWriteBoundary();
+    noteHeapBytes(32);
+  }
+  const stack = currentForkTouchedStack();
+  const i = stack.length - 1;
   if (i < 0) return;
-  let top = forkTouchedStack[i];
+  let top = stack[i];
   if (!top) {
     top = new Set();
-    forkTouchedStack[i] = top;
+    stack[i] = top;
   }
   top.add(id);
 }
 
 export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): void {
-  const touched = forkTouchedStack.pop();
+  const touched = currentForkTouchedStack().pop();
   // 无集合写入 → 零 merge（fork 热路径快出）
   if (!touched || touched.size === 0) return;
   // 空臂槽位必须计入 perArm.length（条件写入的 maybeAbsent 依赖臂计数）
@@ -480,8 +519,9 @@ export function endCollectionFork(arms: Array<ArmOverlay | undefined | null>): v
   // 嵌套 fork：外层臂 overlay 仍在栈上时，merge 结果只能写入当前臂，
   // 绝不能落盘全局——否则兄弟臂未写时会读到内层污染。
   // 外层臂可能尚未 materialize（惰性 overlay）——commit 时再建，不能落全局。
-  const nested = armOverlays.length > 0;
-  const outerArm = nested ? armOverlays[armOverlays.length - 1] : undefined;
+  const overlays = currentArmOverlays();
+  const nested = overlays.length > 0;
+  const outerArm = nested ? overlays[overlays.length - 1] : undefined;
   const commitMap = (id: object, merged: MapTable): void => {
     if (nested) {
       const outer = topArmOverlay();
@@ -1072,6 +1112,7 @@ export function ctorArgDefinitelyInvalid(
   // tuple/arr/sum/字符串字面量/Set/Map 拷贝）
   const fromEls = elementsFrom(iterable).els;
   for (const el of fromEls) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     if (name === "WeakSet") {
       const wk = classifyCanBeHeldWeakly(el);
       if (wk.k === "def") return true;
@@ -1109,6 +1150,7 @@ export function ctorArgDefinitelyInvalid(
   // 携带元素域代表；基数未知（空容器合法），仅在非空臂可能非法时记 may。
   if (fromEls.length === 0 && iterable.shape.k === "obj" && iterable.facets?.genElements) {
     for (const el of iterable.facets.genElements) {
+      if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
       if (name === "WeakSet") {
         if (classifyCanBeHeldWeakly(el).k !== "ok") {
           recordMayThrow({
@@ -1164,6 +1206,10 @@ function initWeakMapTable(table: MapTable, iterable: Abs | undefined): void {
     return;
   }
   for (const el of from.els) {
+    if (activeEvalRuntimeBudgetCount !== 0) {
+      runtimeStepBoundary();
+      noteHeapBytes(32);
+    }
     const keyInfo = weakMapEntryKey(el);
     const value = weakMapEntryValue(el);
     if (keyInfo.keyUnknown) {
@@ -1206,6 +1252,10 @@ export function makeMapAbs(iterable?: Abs): Abs {
   // BUG-230：抽象/未知可迭代的条目表只是代表 ⇒ 基数未知（size/has 不折确定值）
   if (!from.exact) table.cardinalityUnknown = true;
   for (const el of from.els) {
+    if (activeEvalRuntimeBudgetCount !== 0) {
+      runtimeStepBoundary();
+      noteHeapBytes(32);
+    }
     // Map 构造接收 entry 元组 [k, v] 时拆开；否则整段作 value、key 未建模。
     // Bug 8：一元/零元组也是合法条目（缺省键/值 ≡ undefined——native
     // new Map([["a"]]).size === new Map([[]]).size === 1），此前 ≥2 元组
@@ -1260,6 +1310,10 @@ export function makeSetAbs(iterable?: Abs): Abs {
   // BUG-230：代表元素只定元素类型；基数未知 ⇒ size/has 不得折确定值
   if (!from.exact) table.cardinalityUnknown = true;
   for (const el of from.els) {
+    if (activeEvalRuntimeBudgetCount !== 0) {
+      runtimeStepBoundary();
+      noteHeapBytes(32);
+    }
     const lk = litKeyOf(el);
     if (isLitKey(lk)) {
       if (seen.has(lk)) continue;
@@ -1296,17 +1350,22 @@ function setTableOf(a: Abs): SetTable {
 
 function mapTableForWrite(a: Abs): MapTable {
   noteCollectionWrite(a as object);
-  if (armOverlays.length > 0) {
+  const overlays = currentArmOverlays();
+  if (overlays.length > 0) {
     let base: MapTable | undefined;
-    for (let i = 0; i < armOverlays.length; i++) {
-      const e = armOverlays[i]?.get(a as object);
+    for (let i = 0; i < overlays.length; i++) {
+      const e = overlays[i]?.get(a as object);
       if (e?.map) base = e.map;
     }
     if (!base) base = mapTables.get(a as object);
     const top = topArmOverlay();
     let entry = top.get(a as object);
     if (!entry?.map) {
-      const cloned = cloneMapTable(base ?? emptyMapTable());
+      const baseTable = base ?? emptyMapTable();
+      const cloned = cloneMapTable(baseTable);
+      if (activeEvalRuntimeBudgetCount !== 0) {
+        noteHeapBytes(estimateMapTableCloneBytes(baseTable));
+      }
       entry = { ...(entry ?? {}), map: cloned };
       top.set(a as object, entry);
       return cloned;
@@ -1317,8 +1376,9 @@ function mapTableForWrite(a: Abs): MapTable {
 }
 
 function mapTableForRead(a: Abs): MapTable | undefined {
-  for (let i = armOverlays.length - 1; i >= 0; i--) {
-    const entry = armOverlays[i]?.get(a as object);
+  const overlays = currentArmOverlays();
+  for (let i = overlays.length - 1; i >= 0; i--) {
+    const entry = overlays[i]?.get(a as object);
     if (entry?.map) return entry.map;
   }
   return mapTables.get(a as object);
@@ -1326,17 +1386,22 @@ function mapTableForRead(a: Abs): MapTable | undefined {
 
 function setTableForWrite(a: Abs): SetTable {
   noteCollectionWrite(a as object);
-  if (armOverlays.length > 0) {
+  const overlays = currentArmOverlays();
+  if (overlays.length > 0) {
     let base: SetTable | undefined;
-    for (let i = 0; i < armOverlays.length; i++) {
-      const e = armOverlays[i]?.get(a as object);
+    for (let i = 0; i < overlays.length; i++) {
+      const e = overlays[i]?.get(a as object);
       if (e?.set) base = e.set;
     }
     if (!base) base = setTables.get(a as object);
     const top = topArmOverlay();
     let entry = top.get(a as object);
     if (!entry?.set) {
-      const cloned = cloneSetTable(base ?? emptySetTable());
+      const baseTable = base ?? emptySetTable();
+      const cloned = cloneSetTable(baseTable);
+      if (activeEvalRuntimeBudgetCount !== 0) {
+        noteHeapBytes(estimateSetTableCloneBytes(baseTable));
+      }
       entry = { ...(entry ?? {}), set: cloned };
       top.set(a as object, entry);
       return cloned;
@@ -1347,8 +1412,9 @@ function setTableForWrite(a: Abs): SetTable {
 }
 
 function setTableForRead(a: Abs): SetTable | undefined {
-  for (let i = armOverlays.length - 1; i >= 0; i--) {
-    const entry = armOverlays[i]?.get(a as object);
+  const overlays = currentArmOverlays();
+  for (let i = overlays.length - 1; i >= 0; i--) {
+    const entry = overlays[i]?.get(a as object);
     if (entry?.set) return entry.set;
   }
   return setTables.get(a as object);
@@ -1364,9 +1430,11 @@ function setTableForRead(a: Abs): SetTable | undefined {
  * BUG-260：每次新键写入同时登记插入序（`order`）；重写既有键不动位置
  * （宿主 Map 语义：`m.set(k, v2)` 不改变 k 的迭代位置）。
  */
-function mapSetLitRaw(t: MapTable, lk: LitKey, value: Abs): void {
-  if (!t.byLit.has(lk)) t.order.push({ kind: "lit", key: lk });
+function mapSetLitRaw(t: MapTable, lk: LitKey, value: Abs): boolean {
+  const added = !t.byLit.has(lk);
+  if (added) t.order.push({ kind: "lit", key: lk });
   t.byLit.set(lk, value);
+  return added;
 }
 
 /**
@@ -1388,24 +1456,26 @@ function noteUnknownKeyMapWrite(): void {
   unknownKeyMapWrites++;
 }
 
-function mapTableSet(t: MapTable, key: Abs, value: Abs): void {
+function mapTableSet(t: MapTable, key: Abs, value: Abs): number {
   const lk = litKeyOf(key);
   if (isLitKey(lk)) {
-    mapSetLitRaw(t, lk, value);
-    return;
+    return mapSetLitRaw(t, lk, value) ? MAP_ENTRY_BYTES : 0;
   }
   const ik = refIdentKeyOf(key);
   if (ik !== undefined) {
     const hit = t.identEntries.find((e) => refIdentKeyOf(e.key) === ik);
-    if (hit) hit.value = value;
-    else {
-      t.identEntries.push({ key, value });
-      t.order.push({ kind: "ident", key });
+    if (hit) {
+      hit.value = value;
+      return 0;
     }
-    return;
+    t.identEntries.push({ key, value });
+    t.order.push({ kind: "ident", key });
+    return MAP_ENTRY_BYTES;
   }
   noteUnknownKeyMapWrite();
+  const before = t.shadowValues.length;
   pushShadowValue(t, value, key);
+  return t.shadowValues.length > before ? MAP_ENTRY_BYTES : 0;
 }
 
 /** BUG-260：删除字面量键的插入序记录（SameValueZero 对齐 byLit 键语义） */
@@ -1427,11 +1497,15 @@ function dropOrderIdent(t: MapTable, ik: object): void {
 /** Map#set：fork 内写 overlay；否则原地。返回同一 Abs（JS 可变语义） */
 export function mapSetEntry(mapAbs: Abs, key: Abs | undefined, value: Abs): Abs {
   const t = mapTableForWrite(mapAbs);
-  if (key) mapTableSet(t, key, value);
+  let addedBytes = 0;
+  if (key) addedBytes = mapTableSet(t, key, value);
   else if (value) {
     noteUnknownKeyMapWrite();
+    const before = t.shadowValues.length;
     pushShadowValue(t, value);
+    if (t.shadowValues.length > before) addedBytes = MAP_ENTRY_BYTES;
   }
+  if (addedBytes > 0 && activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(addedBytes);
   return mapAbs;
 }
 
@@ -1769,6 +1843,7 @@ export function setAddEntry(setAbs: Abs, value: Abs): Abs {
     return setAbs;
   }
   t.elements.push(value);
+  if (activeEvalRuntimeBudgetCount !== 0) noteHeapBytes(SET_ENTRY_BYTES);
   noteSetCollide(t, value);
   return setAbs;
 }

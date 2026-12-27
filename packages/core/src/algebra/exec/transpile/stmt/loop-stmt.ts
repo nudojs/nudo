@@ -46,7 +46,12 @@ import {
 import { aliasWriteNames, aliasesWithout, filterWrittenAliases } from "./fn-body.ts";
 import { HOST_INTRINSIC_SET } from "../intrinsics.ts";
 import { quotedObjectKey } from "../../../format/codegen-escape.ts";
-import { emitDestructure, emitForkAccessors } from "../emit.ts";
+import {
+  emitDestructure,
+  emitForkAccessors,
+  emitBindingAccessorLine,
+  emitPatternBindingAccessors,
+} from "../emit.ts";
 import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
 import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
@@ -67,6 +72,17 @@ function isConstantTrueTest(test: Node | null | undefined): boolean {
   }
   if (test.type === "StringLiteral") return (test as { value: string }).value.length > 0;
   return false;
+}
+
+type CellForHeaderAlias = { local: string; store: string };
+
+/** Multi-declarator / destructured classic `for (let …)` header cell aliases:
+ *  outer store cells shadowed into per-invocation locals inside each thunk. */
+function cellForHeaderAliasesOf(stmt: ForStatement): readonly CellForHeaderAlias[] {
+  return (
+    (stmt as unknown as { __nudoCellForHeaderAliases?: CellForHeaderAlias[] })
+      .__nudoCellForHeaderAliases ?? []
+  );
 }
 
 /** Bug 98：for-in 接收者重读是否无副作用——标识符 / 非计算成员链
@@ -95,6 +111,52 @@ function memberHeadRootName(m: Node): string | null {
   while (cur?.type === "MemberExpression") cur = cur.object as typeof cur;
   if (cur?.type === "Identifier" && cur.name) return cur.name;
   return null;
+}
+
+/**
+ * Collect outer bindings written by a for-of/in assignment-pattern head:
+ * identifier targets plus root bindings of member-expression targets.
+ */
+function collectHeadPatternRoots(node: unknown, out: string[]): void {
+  if (!node || typeof node !== "object") return;
+  const n = node as {
+    type?: string;
+    name?: string;
+    argument?: unknown;
+    left?: unknown;
+    properties?: unknown[];
+    elements?: unknown[];
+  };
+  switch (n.type) {
+    case "Identifier":
+      if (typeof n.name === "string" && n.name.length > 0) out.push(n.name);
+      return;
+    case "MemberExpression":
+      {
+        const root = memberHeadRootName(node as Node);
+        if (root !== null) out.push(root);
+      }
+      return;
+    case "RestElement":
+      collectHeadPatternRoots(n.argument, out);
+      return;
+    case "AssignmentPattern":
+      collectHeadPatternRoots(n.left, out);
+      return;
+    case "ObjectPattern":
+      for (const raw of n.properties ?? []) {
+        if (!raw || typeof raw !== "object") continue;
+        const p = raw as { type?: string; argument?: unknown; value?: unknown };
+        if (p.type === "RestElement") collectHeadPatternRoots(p.argument, out);
+        else collectHeadPatternRoots(p.value, out);
+      }
+      return;
+    case "ArrayPattern":
+      for (const el of n.elements ?? []) collectHeadPatternRoots(el, out);
+      return;
+    default:
+      return;
+  }
 }
 
 /**
@@ -508,17 +570,45 @@ function emitForStatementInner(
     // 绑定（条件与体读到合成计数器而非用户绑定 ⇒ 自信错值）。实际名经
     // 分配器；无碰撞时逐字不变。
     const forState = internalTmpName("__n", opts);
-    const stepSrc = updateSrc
-      ? `(${forState}) => { ${updateSrc}; return $add(${forState}, $lit(1)); }`
-      : `(${forState}) => $add(${forState}, $lit(1))`;
+    const cellHeaderAliases = cellForHeaderAliasesOf(stmt);
+    const aliasPad = indent(depth + 2);
+    const aliasDecls = cellHeaderAliases.map(
+      (a) => `${aliasPad}const ${a.local} = ${a.store};`,
+    );
+    const copyDecls = cellHeaderAliases.map(
+      (a) => `${aliasPad}${a.store} = $cellNew($cellGet(${a.store}));`,
+    );
+    const stepSrc =
+      cellHeaderAliases.length > 0
+        ? [
+            `(${forState}) => {`,
+            ...copyDecls,
+            ...aliasDecls,
+            ...(updateSrc ? [`${aliasPad}${updateSrc};`] : []),
+            `${aliasPad}return $add(${forState}, $lit(1));`,
+            `${indent(depth + 1)}}`,
+          ].join("\n")
+        : updateSrc
+          ? `(${forState}) => { ${updateSrc}; return $add(${forState}, $lit(1)); }`
+          : `(${forState}) => $add(${forState}, $lit(1))`;
+    const testArrow =
+      cellHeaderAliases.length > 0
+        ? [
+            `${indent(depth + 1)}(${forState}) => {`,
+            ...aliasDecls,
+            `${aliasPad}return ${testSrc};`,
+            `${indent(depth + 1)}},`,
+          ].join("\n")
+        : `${indent(depth + 1)}(${forState}) => ${testSrc},`;
     return [
       initSrc,
       `${pad}// for (fallback: non-declaration init) → $for (bounded unroll, max=${max})`,
       `${pad}$for(`,
       `${indent(depth + 1)}$lit(0),`,
-      `${indent(depth + 1)}(${forState}) => ${testSrc},`,
+      testArrow,
       `${indent(depth + 1)}${stepSrc},`,
       `${indent(depth + 1)}(${forState}) => {`,
+      ...aliasDecls,
       bodyNarrowed,
       `${indent(depth + 1)}  return ${forState};`,
       `${indent(depth + 1)}},`,
@@ -629,14 +719,46 @@ function emitForStatementInner(
     .split("\n")
     .map((l) => (l.trim() === "" ? l : `${indent(depth + 2)}${l}`))
     .join("\n");
+  // Classic for header binding (state-thread parameter initName): closures
+  // created in test/update/body capture this per-iteration parameter. Register
+  // a read/write accessor in each thunk so module-top injected isolation can
+  // path-copy the header binding and rebind the captured parameter before the
+  // shared baseline is restored. Cellized headers target the cell value slot.
+  const headerCell = opts.cellNames?.has(initName) === true;
+  const headerAccessor = emitBindingAccessorLine(
+    opts,
+    indent(depth + 2),
+    initName,
+    headerCell,
+  );
+  const testArrow =
+    headerAccessor !== undefined
+      ? [
+          `${indent(depth + 1)}(${initName}) => {`,
+          headerAccessor,
+          `${indent(depth + 2)}return ${testSrc};`,
+          `${indent(depth + 1)}},`,
+        ].join("\n")
+      : `${indent(depth + 1)}(${initName}) => ${testSrc},`;
+  const stepArrow =
+    headerAccessor !== undefined
+      ? [
+          `${indent(depth + 1)}(${initName}) => {`,
+          headerAccessor,
+          ...(updateSrc ? [`${indent(depth + 2)}${updateSrc};`] : []),
+          `${indent(depth + 2)}return ${initName};`,
+          `${indent(depth + 1)}},`,
+        ].join("\n")
+      : `${indent(depth + 1)}(${initName}) => { ${updateSrc ? `${updateSrc};` : ""} return ${initName}; },`;
   return [
     `${pad}let ${loopVarSlot};`,
     `${pad}// for → $for (bounded unroll, max=${max})`,
     `${pad}$for(`,
     `${indent(depth + 1)}${initExpr},`,
-    `${indent(depth + 1)}(${initName}) => ${testSrc},`,
-    `${indent(depth + 1)}(${initName}) => { ${updateSrc ? `${updateSrc};` : ""} return ${initName}; },`,
+    testArrow,
+    stepArrow,
     `${indent(depth + 1)}(${initName}) => {`,
+    ...(headerAccessor !== undefined ? [headerAccessor] : []),
     `${indent(depth + 2)}try {`,
     bodyCaptured,
     `${indent(depth + 2)}  return ${initName};`,
@@ -740,6 +862,26 @@ function emitForInStatementInner(
     bindName = "_item";
     const root = memberHeadRootName(stmt.left);
     if (root) headAssignedNames.push(root);
+  } else if (stmt.left.type === "ObjectPattern" || stmt.left.type === "ArrayPattern") {
+    // 赋值模式头 `for ([a, o.x] of …)`：迭代项按解构赋值写回目标（此前整条
+    // 头赋值缺失 ⇒ 目标保持旧值/循环出口为 0）。目标标识符与成员根进 pack/unpack。
+    bindName = "_item";
+    const roots: string[] = [];
+    collectHeadPatternRoots(stmt.left as unknown, roots);
+    for (const root of roots) headAssignedNames.push(root);
+  }
+  // Phase 4 cell lowering rewrites mixed/pattern for-of/in heads into a
+  // loop-body assignment; the non-cell target identifiers and member roots of
+  // that injected pattern are still outer bindings written each iteration and
+  // must stay in the pack/unpack set (same role as collectHeadPatternRoots
+  // above for heads that are not rewritten by cell-prototype).
+  const cellForLeftRoots = (
+    stmt as unknown as { __nudoCellForLeftRoots?: unknown }
+  ).__nudoCellForLeftRoots;
+  if (Array.isArray(cellForLeftRoots)) {
+    for (const root of cellForLeftRoots) {
+      if (typeof root === "string" && root.length > 0) headAssignedNames.push(root);
+    }
   }
   const bodyLines: string[] = [];
   // for (const x of …) 头绑定在循环体内不可再赋
@@ -793,7 +935,8 @@ function emitForInStatementInner(
       bindName,
       varHeadAssigned
         ? ""
-        : stmt.left.kind === "const"
+        : stmt.left.kind === "const" &&
+            !(opts.hostModuleBindingSetters === true && opts.inFunction !== true)
           ? "const"
           : "let",
       indent(depth + 2),
@@ -801,6 +944,26 @@ function emitForInStatementInner(
       bodyLines,
       { n: 0 },
     );
+  }
+  // Module-top loop header binding captured by a later-exported closure: the
+  // callback parameter (let/const) or hoisted var is per-iteration; register a
+  // read/write accessor so injected-module isolation can rebind it before the
+  // shared baseline is restored. Destructured header sub-bindings (plain or
+  // cellized) get the same treatment after emitDestructure bound them.
+  if (
+    opts.hostModuleBindingSetters === true &&
+    opts.inFunction !== true &&
+    stmt.left.type === "VariableDeclaration"
+  ) {
+    const accessorPad = indent(depth + 2);
+    if (headPat?.type === "Identifier") {
+      const v = internalTmpName("__v", opts);
+      bodyLines.push(
+        `${accessorPad}$recordBindingAccessor(() => ${headPat.name}, (${v}) => { ${headPat.name} = ${v}; });`,
+      );
+    } else if (headPat?.type === "ObjectPattern" || headPat?.type === "ArrayPattern") {
+      emitPatternBindingAccessors(opts, headPat, accessorPad, bodyLines);
+    }
   }
   // 循环体是**块作用域**（体 thunk 内）——体顶层词法声明在体内遮蔽外层
   // 绑定 ⇒ 别名组按体顶层声明过滤（体内 fork 不得把外层别名伙伴拉进绑定
@@ -825,17 +988,24 @@ function emitForInStatementInner(
   // Bug 163 / 178：头赋值发射（写回既有绑定 / 成员槽）——复用通用赋值
   // 通道（const 守卫 / $set·$idxSet 写回 / 根重绑），不另起一套。
   // 目标节点：var 头 / 标识符头 = 头标识符；成员头 = 头成员表达式。
-  if (headAssignedNames.length > 0 || stmt.left.type === "MemberExpression") {
+  if (
+    headAssignedNames.length > 0 ||
+    stmt.left.type === "MemberExpression" ||
+    stmt.left.type === "ObjectPattern" ||
+    stmt.left.type === "ArrayPattern"
+  ) {
     const headTarget: Node | null =
       stmt.left.type === "MemberExpression"
         ? (stmt.left as unknown as Node)
         : stmt.left.type === "Identifier"
           ? ({ type: "Identifier", name: stmt.left.name } as unknown as Node)
-          : stmt.left.type === "VariableDeclaration" &&
-              headKind === "var" &&
-              headPat?.type === "Identifier"
-            ? ({ type: "Identifier", name: headPat.name } as unknown as Node)
-            : null;
+          : stmt.left.type === "ObjectPattern" || stmt.left.type === "ArrayPattern"
+            ? (stmt.left as unknown as Node)
+            : stmt.left.type === "VariableDeclaration" &&
+                headKind === "var" &&
+                headPat?.type === "Identifier"
+              ? ({ type: "Identifier", name: headPat.name } as unknown as Node)
+              : null;
     if (headTarget) {
       const synth = {
         type: "AssignmentExpression",

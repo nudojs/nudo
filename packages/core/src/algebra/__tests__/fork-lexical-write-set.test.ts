@@ -26,7 +26,8 @@ function nativeCall(src: string, fnName: string, args: unknown[]): unknown {
 }
 
 function engineLit(src: string, fnName: string, args: Abs[]): unknown {
-  const ex = runTranspiled(src, { mode: "analyze" });
+  // 本文件钉 legacy fork/switch 词法快照协议；cell-backed 默认路径另行覆盖。
+  const ex = runTranspiled(src, { mode: "analyze", cellPrototype: false });
   const r = callTranspiledExportFull(ex, fnName, args);
   const lv = litValue(r.result);
   if (!lv.ok) throw new Error(`expected literal, got ${formatAbs(r.result)}`);
@@ -34,13 +35,13 @@ function engineLit(src: string, fnName: string, args: Abs[]): unknown {
 }
 
 function engineRaw(src: string, fnName: string, args: Abs[]): Abs {
-  const ex = runTranspiled(src, { mode: "analyze" });
+  const ex = runTranspiled(src, { mode: "analyze", cellPrototype: false });
   return callTranspiledExportFull(ex, fnName, args).result;
 }
 
 /** 去掉 import 头并抽取导出函数体（避免 import 行的算子名误判）。 */
 function fnBodyOf(src: string, name = "f"): string {
-  const code = transpileSource(src, { source: src });
+  const code = transpileSource(src, { source: src, cellPrototype: false });
   const start = code.indexOf(`export function ${name}`);
   return start >= 0 ? code.slice(start) : code.slice(code.indexOf("export function"));
 }
@@ -147,7 +148,7 @@ const b = a;
 export function bump() { a.v = 2; }
 if (bump) { a.v = 3; }
 export function read() { return b.v; }`;
-    const code = transpileSource(topSrc, { mode: "analyze" });
+    const code = transpileSource(topSrc, { mode: "analyze", cellPrototype: false });
     expect(code).not.toMatch(/\$forkBaseline\(/);
     expect(code).not.toContain("__fk0_a");
     expect(code).not.toContain("__fk0_b");

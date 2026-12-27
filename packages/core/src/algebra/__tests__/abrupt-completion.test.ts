@@ -233,7 +233,7 @@ export function f() {
     expect(shapeOf(src)).toBe("false | true");
   });
 
-  it(".throw() 被内层 catch 吸收 + finally：C 兜底（不误用 finalizer 单侧状态）", () => {
+  it(".throw() 被内层 catch 吸收 + finally：catch 写宽化后按可重放 finalizer 收口", () => {
     const src = `
 let cleaned = false;
 function* g() {
@@ -254,7 +254,7 @@ export function f() {
   it.throw(new Error("x"));
   return cleaned;
 }`;
-    expect(shapeOf(src)).toBe("false | true");
+    expect(shapeOf(src)).toBe("true");
   });
 });
 

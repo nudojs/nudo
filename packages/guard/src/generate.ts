@@ -17,9 +17,11 @@ import {
   PROJECTION_REGISTRY_BRAND_HELPER,
   allocateProjectionIdent,
   analyzeGuardEntry,
+  analyzeProjectionPredicate,
   isSupportedProjectionBrand,
   normalizeProjectionTupleHoles,
   projectionBrandRegistryImport,
+  projectionPredicateJs,
 } from "./support.ts";
 
 type GenState = {
@@ -59,6 +61,18 @@ function baseTypeCheck(vExpr: string, typeName: string, expected: string): strin
 function buildChecker(a: Abs, state: GenState): string {
   const name = `_c${state.counter++}`;
   const body: string[] = [];
+
+  const predAnalysis = analyzeProjectionPredicate(a);
+  if (!predAnalysis.ok) {
+    body.push(`return __fail(path, "unsupported predicate", __kind(v));`);
+    state.fns.push(`function ${name}(v, path) {\n${body.map((l) => `  ${l}`).join("\n")}\n}`);
+    return name;
+  }
+  if (predAnalysis.predicate !== undefined) {
+    body.push(
+      `if (!(${projectionPredicateJs(predAnalysis.predicate, "v")})) return __fail(path, ${json(expectedLabel(a))}, __kind(v));`,
+    );
+  }
 
   if (a.term?.op === "lit") {
     const v = a.term.value;

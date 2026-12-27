@@ -3122,8 +3122,25 @@ describe("TS 声明类型文本 → Abs：字面量值域 / 索引签名 / 方�
   it("readonly 元组 / 元组标签 / 函数类型 / 模板字面量 / keyof / 索引访问 / 交叉", () => {
     expect(absShapeForTsTypeText("readonly [number, string]")).toMatchObject({
       k: "tuple",
+      readonly: true,
       elements: [{ shape: { k: "prim", type: "number" } }, { shape: { k: "prim", type: "string" } }],
     });
+    expect(absShapeForTsTypeText("Readonly<number[]>")).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "prim", type: "number" } },
+    });
+    expect(absShapeForTsTypeText("Readonly<[number, string]>")).toMatchObject({
+      k: "tuple",
+      readonly: true,
+      elements: [{ shape: { k: "prim", type: "number" } }, { shape: { k: "prim", type: "string" } }],
+    });
+    expect(absShapeForTsTypeText("ReadonlyArray<string>")).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "prim", type: "string" } },
+    });
+    expect(absShapeForTsTypeText("Readonly<number>")).toBeUndefined();
     expect(absShapeForTsTypeText("[x: number, y?: string]")).toMatchObject({ k: "sum" });
     expect(absShapeForTsTypeText("(x: number) => string")).toMatchObject({
       k: "fn",

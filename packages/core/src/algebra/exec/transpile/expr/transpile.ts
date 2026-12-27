@@ -14,7 +14,7 @@
  */
 import type { Expression, Node } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
-import { matchReplacement } from "../helpers.ts";
+import { internalTmpName, matchReplacement } from "../helpers.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
 import { tryTranspileOptionalChain } from "./optional-chain.ts";
 import { transpileAtomExpr } from "./atom.ts";
@@ -69,12 +69,32 @@ function positionRecordWrap(expr: Expression, src: string): string {
 function transpileExpressionImpl(expr: Expression, opts: TranspileOptions = {}): string {
   // Phase 4 cell 原型：合成调用标记（`$cellNew/$cellGet/$cellSet`）直接按
   // 原始运行时调用发射，不走普通 `$callNamed` / `$call` 抽象调用路径。
-  const cellOp = (expr as unknown as { __nudoCellOp?: string; arguments?: Node[] })
-    .__nudoCellOp;
+  const cellNode = expr as unknown as {
+    __nudoCellOp?: string;
+    __nudoCellAssignName?: string;
+    arguments?: Node[];
+    loc?: { start: { line: number; column: number } };
+  };
+  const cellOp = cellNode.__nudoCellOp;
   if (cellOp !== undefined) {
-    const args = ((expr as unknown as { arguments?: Node[] }).arguments ?? [])
-      .map((arg) => transpileExpression(arg as Expression, opts))
-      .join(", ");
+    const argNodes = cellNode.arguments ?? [];
+    // cell 化赋值仍须走 `$assignRecord`（checkSource assign-mismatch 通道）
+    // 与模块顶层 `$recordBinding` 跟值——与普通标识符赋值发射同口径。
+    const assignName = cellNode.__nudoCellAssignName;
+    if (cellOp === "$cellSet" && assignName !== undefined && argNodes.length >= 2) {
+      const cellSrc = transpileExpression(argNodes[0] as Expression, opts);
+      const valSrc = transpileExpression(argNodes[1] as Expression, opts);
+      const cond = (opts.inLoop ?? 0) > 0 || (opts.conditionalFlow ?? 0) > 0;
+      const line = cellNode.loc?.start.line ?? 0;
+      const col = cellNode.loc?.start.column ?? 0;
+      const paramFlag = opts.paramNames?.has(assignName) === true ? ", true" : "";
+      const v = internalTmpName("__v", opts);
+      const bindSrc = !opts.inFunction
+        ? ` $recordBinding(${JSON.stringify(assignName)}, ${v});`
+        : "";
+      return `((${v}) => { $assignRecord(${JSON.stringify(assignName)}, $cellGet(${cellSrc}), ${v}, ${line}, ${col}, ${cond}${paramFlag});${bindSrc} return $cellSet(${cellSrc}, ${v}); })(${valSrc})`;
+    }
+    const args = argNodes.map((arg) => transpileExpression(arg as Expression, opts)).join(", ");
     return `${cellOp}(${args})`;
   }
   // @nudo:replace：节点源码文本匹配则换成注入变量

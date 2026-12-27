@@ -402,9 +402,16 @@ function dtsTypeOfAbsInner(a: Abs, opts: DtsTypeOpts): DtsType {
     }
     case "eff": {
       const inner = dtsTypeOfAbs(a.shape.inner, opts);
-      return a.shape.eff === "promise"
-        ? { kind: "generic", name: "Promise", args: [inner] }
-        : inner;
+      // eff 仅编码 kind + inner：generator → 同步 `Generator<inner>`（TS 默认
+      // TReturn/next 槽位）；异步生成器与双向 return/next 类型需要观测生成器
+      // facets（iteratorDtsType），不由这个契约容器表达。
+      if (a.shape.eff === "promise") {
+        return { kind: "generic", name: "Promise", args: [inner] };
+      }
+      if (a.shape.eff === "generator") {
+        return { kind: "generic", name: "Generator", args: [inner] };
+      }
+      return inner;
     }
     case "brand": {
       const name = a.shape.name;

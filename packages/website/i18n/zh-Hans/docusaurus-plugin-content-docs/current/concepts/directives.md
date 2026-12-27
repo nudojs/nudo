@@ -352,7 +352,7 @@ calc.js
 | `.gt(n)` `.ge(n)` `.lt(n)` `.le(n)` `.int()` | 数值界（链式） | `number().gt(0).int()` |
 | `.min(n)` `.max(n)` | 长度界——`length(s)` pred（字符串/数组） | `string().min(1)` |
 | `.length(n)` | 长度等值界（`length(s) = n`） | `string().length(3)` |
-| `.startsWith(s)` `.endsWith(s)` | 字符串前缀/后缀谓词（check 对字面量与更紧谓词可判定；dts 发射 `` `on${string}` `` 等模板字面量类型；运行时校验器忽略该谓词、只校验 `string` 域） | `string().startsWith("on")` |
+| `.startsWith(s)` `.endsWith(s)` | 字符串前缀/后缀谓词（check 对字面量与更紧谓词可判定；dts 发射 `` `on${string}` `` 等模板字面量类型；guard/schema/standard 经共享运行时 Pred 子集校验该谓词，不支持形式 fail-closed） | `string().startsWith("on")` |
 | `.shift(n)` | 每个常数界整体 `+n` 平移 | `positive.shift(1)` |
 | `and(...cs)` | 标量合取（顶层函数，不是链式方法） | `and(positive, number().lt(10))` |
 | `partial(c)` / `pick(c, keys)` / `omit(c, keys)` | 形状工具 | `partial(user)` |

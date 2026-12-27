@@ -101,6 +101,24 @@ describe("RegExp 形参注解的品牌面", () => {
     expect(effectOf(`export function f(r, s) { return r.test(s); }`)).toEqual({ value: "boolean", effects: [] });
   });
 
+  it("exec 返回 null | 匹配数组：m[0] 为 string、未知捕获组为 string | undefined（不是 unknown）", () => {
+    expect(effectOf(`export function f(r, s) { const m = r.exec(s); if (!m) return "none"; return m[0]; }`)).toEqual({
+      value: "string",
+      effects: [],
+    });
+    const r = call(`export function f(r, s) { const m = r.exec(s); if (!m) return "none"; return m[1]; }`, "f", [
+      absTypeForTsTypeText("RegExp")!,
+      abs({ k: "prim", type: "string" }, undefined, undefined, "path"),
+    ]);
+    expect(formatShape(r.result)).toContain("string | undefined");
+    expect(formatShape(r.result)).not.toContain("unknown");
+    const typed = call(`export function f(p, s) { const m = new RegExp(p).exec(s); if (!m) return "none"; return m[0].length; }`, "f", [
+      abs({ k: "prim", type: "string" }, undefined, undefined, "path"),
+      abs({ k: "prim", type: "string" }, undefined, undefined, "path"),
+    ]);
+    expect(formatShape(typed.result)).toBe('"none" | number');
+  });
+
   it("对照：flags 不可知的正则上 `matchAll` 仍记 TypeError（不带 `g` 的正则原生抛）", () => {
     expect(effectOf(`export function f(r, s) { return s.matchAll(r); }`).effects).toEqual(["TypeError"]);
   });

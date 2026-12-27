@@ -269,11 +269,11 @@ describe("analyze 模式：var 提升 / for-init 保留（旧 post-pass 口径�
   const FOR_SRC = `for (var i = 0; i < 1; i++) {}
 export function f() { return i; }`;
 
-  it("被剥 for 内的 var 仍有模块顶提升行 + init 赋值 / 记录发射", () => {
+  it("被剥 for 内的 var 仍有模块顶 cell 提升行 + init 赋值 / 记录发射", () => {
     const code = analyzeHost(FOR_SRC, "analyze");
-    expect(code).toMatch(/let i = \$lit\(void 0\)/);
-    expect(code).toContain("i = $lit(0)");
-    expect(code).toContain('$recordBinding("i", i)');
+    expect(code).toMatch(/let __nudoCell_i = \$cellNew\(\)/);
+    expect(code).toContain('$recordBinding("i", $cellGet(__nudoCell_i))');
+    expect(code).toContain("$cellSet(__nudoCell_i, $lit(0))");
     expect(code).not.toContain("$for(");
   });
 

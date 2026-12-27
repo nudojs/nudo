@@ -27,7 +27,7 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | [`nan-finite-contracts.md`](https://github.com/nudojs/nudo/blob/main/docs/design/nan-finite-contracts.md) | NaN 感知的契约词汇（`number().finite()`）与顺序守卫子句的关系补集累积（issue #185） | 已实施（2026-11-14） |
 | [`generator-laziness.md`](https://github.com/nudojs/nudo/blob/main/docs/design/generator-laziness.md) | 生成器体仍在构造期跑完（Bug 212）：为什么在现有 eager 快照模型下无法实现惰性生成器、受影响的消费面清单，以及把它变成 sound 过近似的最小转译侧路径 | 架构债（已登记） |
 | [`architecture-debt.md`](https://github.com/nudojs/nudo/blob/main/docs/design/architecture-debt.md) | 卡在求值模型 / `Abs` 表示层的 10 条欠账（生成器体 eager、relation/apply 结果缺 throws 通道、union 按成员名分派、fn 形状无 overload 承载位）——为什么它们必须单独排期 | 架构债（台账） |
-| [`store-passing-evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/store-passing-evaluation.md) | fork 臂隔离的 store-passing / 事务堆求值模型评估与模型 B Phase 0/1 实施状态（部分落地；非完整 store-passing）、候选对比与分阶段路径 | 评估 + Phase 0/1 已落地（部分，2026-12-17） |
+| [`store-passing-evaluation.md`](https://github.com/nudojs/nudo/blob/main/docs/design/store-passing-evaluation.md) | fork 臂隔离的 store-passing / 事务堆求值模型评估、模型 B Phase 0–3 与 2026-12-25 store-passing kernel 重写（per-scope EvalStore + 默认 cell-backed 词法绑定） | 评估 + 2026-12-25 重写（实验分支） |
 | [`heap-write-inventory.md`](https://github.com/nudojs/nudo/blob/main/docs/design/heap-write-inventory.md) | Phase 0/1 堆写点清单：写屏障、已注册侧表 codec、`noteHeapBorn` 调用点与残余审计缺口（配套报告型扫描器 `scripts/check-heap-write-points.mjs`） | 审计（2026-12-17） |
 | [`semantic-decision-layer.md`](https://github.com/nudojs/nudo/blob/main/docs/design/semantic-decision-layer.md) | 投影语义决策层：Evidence 优先级、单一 widen site 策略、共享 tuple/optional/入口语义判定 | 已落地（dts + guard v1 入口语义） |
 | [`projection-guard.md`](https://github.com/nudojs/nudo/blob/main/docs/design/projection-guard.md) | Guard v1 投影：语义 `EntrySemantics` 输入、支持/不支持矩阵、fail-closed 诊断、一致性 fixtures、CLI 后续 | 已落地（v1 库 + CLI） |
@@ -41,13 +41,13 @@ description: "仓库设计笔记索引——产品页背后的架构真源（Abs
 | ADR | 覆盖内容 | 状态 |
 |---|---|---|
 | [`adr-0001-semantic-index-and-evidence.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0001-semantic-index-and-evidence.md) | 分析面事实一致性：单一绑定索引（`SemanticIndex`）+ 显式降级证据（`Evidence<T>`），2026-11-14 审计 34 条 bug 的根因方案 | 已接受（阶段 1 切片 4.2） |
-| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract 一等公民与包级契约生态：`*.nudo.js` 发布/解析/受限运行时、`.d.ts` 单向互操作、单 Abs 语义层上的契约表达力 | 已接受（2026-12-21；P0 规范已落地） |
+| [`adr-0002-contract-first-package-ecosystem.md`](https://github.com/nudojs/nudo/blob/main/docs/design/adr-0002-contract-first-package-ecosystem.md) | Contract 一等公民与包级契约生态：`*.nudo.js` 发布/解析/受限运行时、`.d.ts` 单向互操作、单 Abs 语义层上的契约表达力 | 已接受（2026-12-21；P0–P3 已落地，P4 部分落地） |
 
 ## 过程记录
 
 | 笔记 | 覆盖内容 |
 |---|---|
-| [`plans/`](https://github.com/nudojs/nudo/tree/main/docs/design/plans) | 带日期的过程计划（如[删除第二引擎](https://github.com/nudojs/nudo/blob/main/docs/design/plans/2026-09-22-remove-ast-eval.md)）——历史，不是契约 |
+| [`plans/`](https://github.com/nudojs/nudo/tree/main/docs/design/plans) | [未完成事项汇总（待审批）](https://github.com/nudojs/nudo/blob/main/docs/design/plans/2026-12-24-open-tasks-reapproval.md)——已完成计划正文已删除（仅留 git 历史） |
 | [`docs/reports/`](https://github.com/nudojs/nudo/tree/main/docs/reports) | 已入库的迁移棘轮（face matrix、validator 往返）；OSS 性能、env 覆盖、S1 基线与其余报告在本地生成并被 gitignore（`benchmark:oss` / `benchmark:s1` / `coverage:env`） |
 | [`docs/examples/`](https://github.com/nudojs/nudo/blob/main/docs/examples/README.md) | CI 钉住的示例矩阵（`pnpm run verify:examples`） |
 

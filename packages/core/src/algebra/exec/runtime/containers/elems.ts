@@ -8,6 +8,7 @@ import { abs, litValue, unknown } from "../../../abs.ts";
 import { $lit } from "../../../state/runtime-state.ts";
 import {
   drainGenElements,
+  fireGenTrigger,
   genDrainViewOf,
   matchIterElements,
   replayGenDeferred,
@@ -25,15 +26,27 @@ import { collectionElementJoin, isMapAbs, isSetAbs } from "../../../collections.
 import { anyMemberResult } from "../../member-diag.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import { TYPED_ARRAY_ELEMENT } from "../../../builtins/shared.ts";
-import { guardIterable } from "./iterable-guard.ts";
+import { guardAsyncIterable, guardIterable } from "./iterable-guard.ts";
 import { iterableExactElements } from "./iterable-capability.ts";
 import { collectionTableInexact } from "./collection-table.ts";
 import { genElementsOf } from "./gen-elements.ts";
 export { genElementsOf };
 
-export function $elems(a: Abs): Abs[] {
-  guardIterable(a, "iteration");
-  replayGenDeferred(a);
+export function $elems(
+  a: Abs,
+  deferReplay = false,
+  asyncHint = false,
+  /** Returns true when it handled the deferred replay (e.g. generator view). */
+  beforeProject?: () => boolean,
+): Abs[] {
+  if (asyncHint) guardAsyncIterable(a, "iteration");
+  else guardIterable(a, "iteration");
+  if (deferReplay) {
+    fireGenTrigger(a);
+    if (beforeProject?.() !== true) replayGenDeferred(a);
+  } else {
+    replayGenDeferred(a);
+  }
   return elemsOf(a);
 }
 
@@ -42,16 +55,22 @@ export function $elems(a: Abs): Abs[] {
  *  （元素个数确定）；arr / any / obj / brand / sum 等给单代表元素，
  *  长度不可判（收集器不得以 exact 元组出货）。集合条目表的长度可知性
  *  不按容器种类写死：代表表（基数未知 / 元素可能碰撞）同 arr。 */
-export function $yieldStarElems(a: Abs): { els: Abs[]; lengthKnown: boolean } {
+export function $yieldStarElems(
+  a: Abs,
+  deferReplay = false,
+  asyncHint = false,
+  beforeProject?: () => boolean,
+): { els: Abs[]; lengthKnown: boolean } {
   // any 接收者的元素域是 any（无约束），不是 unknown（引擎债）——与
   // $concat sideEl 同口径（`[...x]`（x:any）→ any[]）。但可迭代性守卫
   // 不得跳过（Bug 34 gate 面）：GetIterator 对 any 是 may TypeError——
   // 生成器体内记进 $gen 帧，消费点重放（`for (const v of x)` 同判）
   if (a.shape.k === "any") {
-    guardIterable(a, "yield* delegation");
+    if (asyncHint) guardAsyncIterable(a, "yield* delegation");
+    else guardIterable(a, "yield* delegation");
     return { els: [anyMemberResult()], lengthKnown: false };
   }
-  const els = $elems(a);
+  const els = $elems(a, deferReplay, asyncHint, beforeProject);
   const s = a.shape;
   // R1b：exact 生成器视图（线性收集序列）长度可知——yield* 委托并出的
   // 元素序列是权威列表，不 bumpGenPathSensitive（外层生成器保持 exact）

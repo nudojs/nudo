@@ -19,6 +19,7 @@
  * record so restoring/merging the shared closure state reaches all aliases.
  */
 import type { Abs } from "../abs.ts";
+import { currentEvalStore, fallbackEvalStore } from "./eval-store.ts";
 import { HEAP_SIDE_ABSENT, registerHeapSideCodec } from "./heap-side-tables.ts";
 import {
   beginHeapAllocationTracking,
@@ -78,8 +79,15 @@ interface IterForkFrame {
 }
 
 const recordByAbs = new WeakMap<object, IterRecord>();
-const forkStack: IterForkFrame[] = [];
-const armStack: IterArm[] = [];
+
+/** Per-store iterator fork stacks for the current collector scope. */
+function currentIterForkStack(): IterForkFrame[] {
+  return currentEvalStore().iterForkStack as IterForkFrame[];
+}
+
+function currentIterArmStack(): IterArm[] {
+  return currentEvalStore().iterArmStack as IterArm[];
+}
 
 function syncRecord(rec: IterRecord, state: unknown): void {
   const info = rec.hooks.opaqueInfo?.(state);
@@ -163,6 +171,7 @@ function failClosedRecord(rec: IterRecord): void {
  * the pre-arm baseline in every enclosing active arm (first touch only).
  */
 export function noteIterTouch(val: Abs | undefined): void {
+  const armStack = currentIterArmStack();
   if (!val || armStack.length === 0) return;
   const rec = recordByAbs.get(val as object);
   if (!rec) return;
@@ -196,17 +205,18 @@ export function beginIterFork(): void {
   // Arm-private allocation tracking mirrors the heap transaction; nested with
   // beginHeapFork is fine (trackingDepth is incremented twice).
   beginHeapAllocationTracking();
-  forkStack.push({ startSeq: currentHeapAllocationSeq(), arms: [] });
+  currentIterForkStack().push({ startSeq: currentHeapAllocationSeq(), arms: [] });
 }
 
 export function pushIterArm(): void {
+  const forkStack = currentIterForkStack();
   const fork = forkStack[forkStack.length - 1];
   if (!fork) return;
-  armStack.push({ fork, touched: null });
+  currentIterArmStack().push({ fork, touched: null });
 }
 
 export function popIterArm(): void {
-  const arm = armStack.pop();
+  const arm = currentIterArmStack().pop();
   if (!arm) return;
   if (arm.touched !== null) {
     for (const [rec, entry] of arm.touched) {
@@ -230,12 +240,13 @@ export function popIterArm(): void {
 
 /** Mark the currently executing arm as non-fall-through (throw/ret/loop). */
 export function markIterArmTerminated(kind: "ret" | "throw" | "loop" = "throw"): void {
+  const armStack = currentIterArmStack();
   const arm = armStack[armStack.length - 1];
   if (arm && !arm.exitKind) arm.exitKind = kind;
 }
 
 export function endIterFork(): void {
-  const frame = forkStack.pop();
+  const frame = currentIterForkStack().pop();
   if (!frame) return;
   endHeapAllocationTracking();
   if (frame.arms.length === 0) return;
@@ -297,12 +308,12 @@ export function endIterFork(): void {
 
 /** Active fork frame tokens (for may-throw effect dedup across arms). */
 export function activeIterForkTokens(): readonly object[] {
-  return forkStack;
+  return currentIterForkStack();
 }
 
 /** True while an iterator fork arm is currently executing. */
 export function iterForkArmActive(): boolean {
-  return armStack.length > 0;
+  return currentIterArmStack().length > 0;
 }
 
 /** True when the iterator's record is currently in conservative opaque mode. */
@@ -348,8 +359,13 @@ export function iterOpaqueElementOf(a: Abs | undefined): Abs | undefined {
 
 /** Test-only reset. */
 export function resetIterTransactionForTest(): void {
-  forkStack.length = 0;
-  armStack.length = 0;
+  const current = currentEvalStore();
+  current.iterForkStack.length = 0;
+  current.iterArmStack.length = 0;
+  if (current !== fallbackEvalStore) {
+    fallbackEvalStore.iterForkStack.length = 0;
+    fallbackEvalStore.iterArmStack.length = 0;
+  }
 }
 
 // Heap transaction side codec: snapshots/restores the iterator state mapping

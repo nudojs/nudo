@@ -13,6 +13,11 @@ import { isSymbolAbs } from "../builtins/symbol.ts";
 import { $call, routeApplyThrows, clearPureMemo, joinThrowsSince } from "./call.ts";
 import { callAtFunctionBoundary, asAbsVal } from "../state/runtime-state.ts";
 import { $copy } from "./runtime/containers/obj.ts";
+import { $snap, materializeSnapshotValue } from "./runtime/heap-transaction.ts";
+import { currentEvalStore, type EvalStore, type PendingGroup } from "../state/eval-store.ts";
+import { activeEvalRuntimeBudgetCount } from "../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../state/eval-runtime-guard.ts";
+import { addHeapWriteObserver, type HeapWriteTarget } from "../state/heap-barrier.ts";
 // 环参与方直接 import hooks 叶子（不经 state.ts 再导出）：本模块加载期
 // 顶层注册时，state.ts 在环上可能尚未执行到其 re-export 行（与 invoke.ts
 // 的 setProtoMethodDispatch 同一加载序事故形态）。hooks 零依赖，恒可用。
@@ -24,6 +29,7 @@ import { NudoThrow } from "./nudo-throw.ts";
 import { pureFnNameOf, makeAbsApplyResult, getFnImpl } from "../abs-fn.ts";
 import {
   MAX_CALL_DEPTH,
+  MAX_EVAL_TOTAL_FORKS,
   MAX_SAFE_CALL_DEPTH,
   MAX_TOTAL_CALLS,
   callBudgetKey,
@@ -35,6 +41,7 @@ import {
   swapAbsCallBudget,
   getAbsCallBudgetStats,
   withSpeculativeEvalObservability,
+  runSpeculativeEvalTrial,
   isEvalSummaryEnabled,
   getEvalSummary,
   setEvalSummary,
@@ -116,19 +123,485 @@ function isCuratedNamespaceProjection(fn: unknown): boolean {
   return impl?.body === noBody && impl.apply !== undefined;
 }
 
+/** Call-argument snapshot limit: above this mutable-node count use lazy `$snap`
+ *  views instead of eager `$copy` (measured crossover is ~9 nodes for bare
+ *  snapshots, but recorded call args also pay batch/observer setup and can be
+ *  mutated by the callee, so medium graphs keep the eager copy). */
+const LAZY_SNAPSHOT_NODE_LIMIT = 32;
+/** 跨作用域仍需保持待处理状态的惰性批次上限（防止旧分析作用域的图长期滞留扫描面）。 */
+const MAX_CLOSED_LAZY_BATCHES = 64;
+
+function isLeafShapeKind(k: Abs["shape"]["k"]): boolean {
+  return k === "prim" || k === "never" || k === "any" || k === "unknown";
+}
+
+function forEachMutableChild(a: Abs, fn: (child: Abs) => void): void {
+  const s = a.shape;
+  switch (s.k) {
+    case "obj": {
+      for (const k in s.slots) {
+        if (Object.prototype.hasOwnProperty.call(s.slots, k)) fn(s.slots[k]!.value);
+      }
+      if (s.index) {
+        fn(s.index.key);
+        fn(s.index.value);
+      }
+      break;
+    }
+    case "arr":
+      fn(s.element);
+      break;
+    case "tuple":
+      for (const e of s.elements) fn(e);
+      if (s.rest) fn(s.rest);
+      break;
+    case "fn":
+      if (s.paramTypes) for (const p of s.paramTypes) fn(p);
+      if (s.returnType) fn(s.returnType);
+      if (s.slots) {
+        for (const k in s.slots) {
+          if (Object.prototype.hasOwnProperty.call(s.slots, k)) fn(s.slots[k]!.value);
+        }
+      }
+      break;
+    case "brand":
+      if (s.shape) fn(s.shape);
+      break;
+    case "eff":
+      if (s.inner) fn(s.inner);
+      if (s.rejected) fn(s.rejected);
+      break;
+    case "sum":
+      for (const m of s.members) fn(m);
+      break;
+    default:
+      break;
+  }
+}
+
+const lazySizeSeen = new Set<object>();
+const lazySizeStack: Abs[] = [];
+
+/** 图是否超过小图阈值（只数可变节点；到阈值即停，不为大图做全图遍历）。 */
+function graphExceedsSnapshotLimit(a: Abs): boolean {
+  lazySizeSeen.clear();
+  lazySizeStack.length = 0;
+  lazySizeStack.push(a);
+  let count = 0;
+  try {
+    while (lazySizeStack.length > 0) {
+      const cur = lazySizeStack.pop()!;
+      if (!isAbsLike(cur) || isLeafShapeKind(cur.shape.k)) continue;
+      const id = cur as object;
+      if (lazySizeSeen.has(id)) continue;
+      lazySizeSeen.add(id);
+      if (++count > LAZY_SNAPSHOT_NODE_LIMIT) return true;
+      forEachMutableChild(cur, (child) => {
+        if (isAbsLike(child) && !isLeafShapeKind(child.shape.k) && !lazySizeSeen.has(child as object)) {
+          lazySizeStack.push(child);
+        }
+      });
+    }
+    return false;
+  } finally {
+    lazySizeSeen.clear();
+    lazySizeStack.length = 0;
+  }
+}
+
+type LazySnapshotBatch = {
+  store: EvalStore;
+  /** Pending snapshot groups collected in this collector scope/store. */
+  groups: PendingGroup[];
+  groupSeen: WeakSet<object>;
+  /** Per-group cached reachability (WeakSet never retains the graph). */
+  groupReach: WeakMap<object, WeakSet<object>>;
+  reachCached: boolean;
+  /** Targets already verified unreachable for the current group population. */
+  checkedTargets: WeakSet<object>;
+  done: boolean;
+  closed: boolean;
+  scope: LazySnapshotScope | null;
+};
+
+type LazySnapshotScope = {
+  store: EvalStore | null;
+  batches: Set<LazySnapshotBatch>;
+};
+
+const lazySnapshotScopeSlot = createScopedStateSlot<LazySnapshotScope>({
+  init: () => ({ store: null, batches: new Set() }),
+  initScope: () => ({ store: null, batches: new Set() }),
+  publish: (scope) => closeLazySnapshotScope(scope),
+});
+
+const lazyBatchesByStore = new Map<EvalStore, Set<LazySnapshotBatch>>();
+let closedLazyBatches: LazySnapshotBatch[] = [];
+let disposeLazyObserver: (() => void) | undefined;
+
+function removeLazyBatch(batch: LazySnapshotBatch): void {
+  if (batch.done) return;
+  batch.done = true;
+  const scope = batch.scope;
+  if (scope !== null) {
+    batch.scope = null;
+    scope.batches.delete(batch);
+  }
+  const set = lazyBatchesByStore.get(batch.store);
+  if (set !== undefined) {
+    set.delete(batch);
+    if (set.size === 0) lazyBatchesByStore.delete(batch.store);
+  }
+  if (lazyBatchesByStore.size === 0 && disposeLazyObserver !== undefined) {
+    const dispose = disposeLazyObserver;
+    disposeLazyObserver = undefined;
+    dispose();
+  }
+}
+
+function groupHasPendingView(batch: LazySnapshotBatch, group: PendingGroup): boolean {
+  const pendingBySnap = batch.store.pendingBySnap;
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view !== undefined && pendingBySnap.has(view as object)) return true;
+  }
+  return false;
+}
+
+function batchHasPendingView(batch: LazySnapshotBatch): boolean {
+  for (const group of batch.groups) {
+    if (groupHasPendingView(batch, group)) return true;
+  }
+  return false;
+}
+
+function materializeLazyGroup(batch: LazySnapshotBatch, group: PendingGroup): boolean {
+  const pendingBySnap = batch.store.pendingBySnap;
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view !== undefined && pendingBySnap.has(view as object)) {
+      materializeSnapshotValue(view, batch.store);
+      return true;
+    }
+  }
+  return false;
+}
+
+function materializeLazyBatch(batch: LazySnapshotBatch): void {
+  if (batch.done) return;
+  for (const group of batch.groups) materializeLazyGroup(batch, group);
+  batch.groups.length = 0;
+  batch.groupReach = new WeakMap();
+  batch.reachCached = false;
+  removeLazyBatch(batch);
+}
+
+type LazyGroupReach = { found: boolean; reach?: WeakSet<object> };
+type LazyViewReach = { children: Abs[]; reach: WeakSet<object> };
+
+function collectMutableChildren(view: Abs): Abs[] {
+  const out: Abs[] = [];
+  forEachMutableChild(view, (child) => {
+    if (isAbsLike(child) && !isLeafShapeKind(child.shape.k)) out.push(child);
+  });
+  return out;
+}
+
+function viewMatchesChildren(view: Abs, children: Abs[]): boolean {
+  let i = 0;
+  let ok = true;
+  forEachMutableChild(view, (child) => {
+    if (!ok || !isAbsLike(child) || isLeafShapeKind(child.shape.k)) return;
+    if (i >= children.length || children[i] !== child) {
+      ok = false;
+      return;
+    }
+    i++;
+  });
+  return ok && i === children.length;
+}
+
+function reachableFromChildren(children: Abs[]): WeakSet<object> {
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [];
+  for (const child of children) {
+    if (seen.has(child as object)) continue;
+    seen.add(child as object);
+    stack.push(child);
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    forEachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShapeKind(child.shape.k)) return;
+      if (seen.has(child as object)) return;
+      seen.add(child as object);
+      stack.push(child);
+    });
+  }
+  return seen;
+}
+
+function viewReachForRecord(
+  rec: PendingGroup["records"][number],
+  view: Abs,
+  localSourceReach: Map<Abs, LazyViewReach>,
+): WeakSet<object> {
+  const source = rec.sourceRef.deref();
+  if (source !== undefined) {
+    let entry = localSourceReach.get(source);
+    if (entry === undefined || !viewMatchesChildren(view, entry.children)) {
+      const children = collectMutableChildren(view);
+      entry = { children, reach: reachableFromChildren(children) };
+      localSourceReach.set(source, entry);
+    }
+    return entry.reach;
+  }
+  const children = collectMutableChildren(view);
+  return reachableFromChildren(children);
+}
+
+function traverseGroupReach(batch: LazySnapshotBatch, group: PendingGroup): WeakSet<object> {
+  const pendingBySnap = batch.store.pendingBySnap;
+  const seen = new WeakSet<object>();
+  const stack: Abs[] = [];
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view === undefined || !pendingBySnap.has(view as object)) continue;
+    if (!seen.has(view as object)) {
+      seen.add(view as object);
+      stack.push(view);
+    }
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    if (!isAbsLike(cur) || isLeafShapeKind(cur.shape.k)) continue;
+    forEachMutableChild(cur, (child) => {
+      if (!isAbsLike(child) || isLeafShapeKind(child.shape.k)) return;
+      if (seen.has(child as object)) return;
+      seen.add(child as object);
+      stack.push(child);
+    });
+  }
+  return seen;
+}
+
+/** Reachability of a single pending group (all live pending record views). */
+function groupReachesTarget(
+  batch: LazySnapshotBatch,
+  group: PendingGroup,
+  target: HeapWriteTarget,
+  localSourceReach: Map<Abs, LazyViewReach>,
+): LazyGroupReach {
+  const targetObj = target as object;
+  const pendingBySnap = batch.store.pendingBySnap;
+  let liveRecords = 0;
+  let singleReach: WeakSet<object> | undefined;
+  for (const rec of group.records) {
+    const view = rec.snapRef.deref();
+    if (view === undefined || !pendingBySnap.has(view as object)) continue;
+    liveRecords++;
+    if ((view as object) === targetObj) return { found: true };
+    if (isLeafShapeKind(view.shape.k)) continue;
+    const reach = viewReachForRecord(rec, view, localSourceReach);
+    if (reach.has(targetObj)) return { found: true };
+    if (singleReach === undefined) singleReach = reach;
+    else if (singleReach !== reach) singleReach = undefined;
+  }
+  if (liveRecords === 1 && singleReach !== undefined) {
+    return { found: false, reach: singleReach };
+  }
+  return { found: false, reach: traverseGroupReach(batch, group) };
+}
+
+/** Process one batch for a cross-store heap write; materializes every group
+ * whose pending snapshot graph reaches the target. */
+function processLazyBatchWrite(batch: LazySnapshotBatch, target: HeapWriteTarget): void {
+  if (batch.done) return;
+  const targetObj = target as object;
+  if (batch.checkedTargets.has(targetObj)) return;
+  const localSourceReach = new Map<Abs, LazyViewReach>();
+  const kept: PendingGroup[] = [];
+  for (const group of batch.groups) {
+    // Cached reachability is the common path after the first few writes: a
+    // fresh target is almost never reachable, and checking the cached set is
+    // O(1) vs dereferencing every pending WeakRef on every write.
+    const cached = batch.groupReach.get(group as object);
+    if (cached !== undefined) {
+      if (cached.has(targetObj)) {
+        materializeLazyGroup(batch, group);
+        batch.groupReach.delete(group as object);
+        continue;
+      }
+      kept.push(group);
+      continue;
+    }
+    if (!groupHasPendingView(batch, group)) {
+      batch.groupReach.delete(group as object);
+      continue;
+    }
+    const result = groupReachesTarget(batch, group, target, localSourceReach);
+    if (result.found) {
+      materializeLazyGroup(batch, group);
+      batch.groupReach.delete(group as object);
+      continue;
+    }
+    batch.groupReach.set(group as object, result.reach!);
+    batch.reachCached = true;
+    kept.push(group);
+  }
+  batch.groups = kept;
+  if (kept.length === 0) {
+    batch.reachCached = false;
+    removeLazyBatch(batch);
+    return;
+  }
+  batch.checkedTargets.add(targetObj);
+}
+
+function onLazyHeapWrite(target: HeapWriteTarget): void {
+  if (lazyBatchesByStore.size === 0) return;
+  const current = currentEvalStore();
+  // Fast path: only the active store has lazy batches. Same-store writes are
+  // handled by the heap transaction's own write handler; we only need to drop
+  // cached cross-store reach sets after a same-store write so later escaped
+  // writes observe path-copied private nodes.
+  if (lazyBatchesByStore.size === 1 && lazyBatchesByStore.has(current)) {
+    const batches = lazyBatchesByStore.get(current)!;
+    for (const batch of batches) {
+      if (batch.done) continue;
+      if (batch.reachCached) {
+        batch.groupReach = new WeakMap();
+        batch.reachCached = false;
+      }
+    }
+    return;
+  }
+  for (const [store, batches] of lazyBatchesByStore) {
+    if (store === current) {
+      for (const batch of batches) {
+        if (!batch.done && batch.reachCached) {
+          batch.groupReach = new WeakMap();
+          batch.reachCached = false;
+        }
+      }
+      continue;
+    }
+    for (const batch of batches) {
+      if (batch.done) {
+        batches.delete(batch);
+        continue;
+      }
+      processLazyBatchWrite(batch, target);
+    }
+    if (batches.size === 0) lazyBatchesByStore.delete(store);
+  }
+}
+
+function enforceClosedLazyBatchCap(): void {
+  const keep: LazySnapshotBatch[] = [];
+  for (const batch of closedLazyBatches) {
+    if (batch.done) continue;
+    if (!batchHasPendingView(batch)) {
+      removeLazyBatch(batch);
+      continue;
+    }
+    keep.push(batch);
+  }
+  const overflow = keep.length - MAX_CLOSED_LAZY_BATCHES;
+  if (overflow > 0) {
+    for (let i = 0; i < overflow; i++) materializeLazyBatch(keep[i]!);
+    keep.splice(0, overflow);
+  }
+  closedLazyBatches = keep;
+}
+
+function closeLazySnapshotScope(scope: LazySnapshotScope): void {
+  if (scope.store === null || scope.batches.size === 0) return;
+  for (const batch of scope.batches) {
+    batch.closed = true;
+    if (batch.done) continue;
+    if (!batchHasPendingView(batch)) {
+      removeLazyBatch(batch);
+      continue;
+    }
+    closedLazyBatches.push(batch);
+  }
+  scope.batches.clear();
+  enforceClosedLazyBatchCap();
+}
+
+function createLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
+  const batch: LazySnapshotBatch = {
+    store,
+    groups: [],
+    groupSeen: new WeakSet(),
+    groupReach: new WeakMap(),
+    reachCached: false,
+    checkedTargets: new WeakSet(),
+    done: false,
+    closed: false,
+    scope: null,
+  };
+  let batches = lazyBatchesByStore.get(store);
+  if (batches === undefined) {
+    batches = new Set();
+    lazyBatchesByStore.set(store, batches);
+  }
+  batches.add(batch);
+  if (disposeLazyObserver === undefined) {
+    disposeLazyObserver = addHeapWriteObserver(onLazyHeapWrite);
+  }
+  const scope = lazySnapshotScopeSlot.get();
+  if (scope.store === null) scope.store = store;
+  scope.batches.add(batch);
+  batch.scope = scope;
+  return batch;
+}
+
+function activeLazySnapshotBatch(store: EvalStore): LazySnapshotBatch {
+  const scope = lazySnapshotScopeSlot.get();
+  for (const batch of scope.batches) {
+    if (!batch.done && !batch.closed && batch.store === store) return batch;
+  }
+  return createLazySnapshotBatch(store);
+}
+
 /**
- * 入参记录快照：叶子形状不可变、直接共享；只有遇到首个可变容器才分配
- * 身份图 memo 并深拷贝（`f(obj, obj)` 的别名保持靠同一 memo）。
- * 纯字面量调用（`String(i)` 等）因此不再每次分配 WeakMap。
+ * 入参记录快照：叶子形状不可变、直接共享；小图（≤32 可变节点）保持原样
+ * 深拷贝；大图用 `$snap` 惰性 COW 视图（heap transaction 在写入时物化/路径
+ * 复制），落出分析作用域后由本模块的堆写观察者在首次跨作用域可达写前冻结，
+ * 因此记录始终保留入参态且别名身份（`f(obj, obj)`）不变。
  */
 function snapshotCallArgs(args: Abs[]): Abs[] {
   if (args.length === 0) return [];
   let memo: WeakMap<object, Abs> | undefined;
+  let store: EvalStore | undefined;
+  let batch: LazySnapshotBatch | undefined;
   return args.map((a) => {
     if (!isAbsLike(a)) return a as Abs;
-    const k = a.shape.k;
-    if (k === "prim" || k === "never" || k === "any" || k === "unknown") return a;
-    return $copy(a, memo ??= new WeakMap<object, Abs>());
+    if (isLeafShapeKind(a.shape.k)) return a;
+    if (memo !== undefined) {
+      const hit = memo.get(a as object);
+      if (hit !== undefined) return hit;
+    }
+    if (!graphExceedsSnapshotLimit(a)) {
+      return $copy(a, memo ??= new WeakMap<object, Abs>());
+    }
+    const m = memo ??= new WeakMap<object, Abs>();
+    const s = store ??= currentEvalStore();
+    const view = $snap(a, m);
+    const group = s.pendingBySnap.get(view as object);
+    if (group !== undefined) {
+      group.keepPending = true;
+      const b = batch ??= activeLazySnapshotBatch(s);
+      if (!b.groupSeen.has(group as object)) {
+        b.groupSeen.add(group as object);
+        b.groups.push(group);
+        // A new group may reach targets previously cached as unreachable.
+        if (b.checkedTargets) b.checkedTargets = new WeakSet();
+      }
+    }
+    return view;
   });
 }
 
@@ -209,6 +682,23 @@ export function $assignRecord(
 const bindingSinkSlot = createScopedSlot<Map<string, unknown> | null>(() => null);
 registerCollectorScopeParticipant((body) => bindingSinkSlot.runScoped(body));
 
+/** 顶层绑定写回 setter（run.ts 模块求值用：顶层求值写注入模块图后隔离并
+ * 重绑模块作用域绑定）；键为当前 sink 表身份，随 sink 释放。 */
+const bindingWritersBySink = new WeakMap<
+  Map<string, unknown>,
+  Map<string, (v: unknown) => void>
+>();
+
+/** 模块作用域（含顶层块）绑定访问器：read 取当前值、write 写回模块绑定。 */
+export type EvalBindingAccessor = {
+  read: () => unknown;
+  write: (v: unknown) => void;
+};
+const bindingAccessorsBySink = new WeakMap<
+  Map<string, unknown>,
+  EvalBindingAccessor[]
+>();
+
 /** 位置级 Abs 记录（hover 重放插桩 `$nodoPos` 消费）：
  * (1-based 行, 0-based 列) → 该位置表达式求值态 Abs */
 export type EvalPosRecord = {
@@ -260,14 +750,56 @@ export function $nodoPos(v: Abs, line: number, column: number): Abs {
   return v;
 }
 
-export function setEvalBindingSink(sink: Map<string, unknown> | null): void {
+export function setEvalBindingSink(
+  sink: Map<string, unknown> | null,
+  writers?: Map<string, (v: unknown) => void> | null,
+  accessors?: EvalBindingAccessor[] | null,
+): void {
   bindingSinkSlot.set(sink);
+  if (sink !== null) {
+    if (writers !== undefined) {
+      if (writers === null) bindingWritersBySink.delete(sink);
+      else bindingWritersBySink.set(sink, writers);
+    }
+    if (accessors !== undefined) {
+      if (accessors === null) bindingAccessorsBySink.delete(sink);
+      else bindingAccessorsBySink.set(sink, accessors);
+    }
+  }
 }
 
-/** 顶层绑定记录（transpile 插桩调用） */
-export function $recordBinding(name: string, value: unknown): void {
+/** 模块顶层块/循环作用域绑定访问器登记（无活跃 sink 时 no-op）。 */
+export function $recordBindingAccessor(
+  read: () => unknown,
+  write: (v: unknown) => void,
+): void {
   const bindingSink = bindingSinkSlot.get();
-  if (bindingSink) bindingSink.set(name, value);
+  if (!bindingSink) return;
+  let accessors = bindingAccessorsBySink.get(bindingSink);
+  if (accessors === undefined) {
+    accessors = [];
+    bindingAccessorsBySink.set(bindingSink, accessors);
+  }
+  accessors.push({ read, write });
+}
+
+/** 顶层绑定记录（transpile 插桩调用；可选写回 setter 供模块求值隔离重绑） */
+export function $recordBinding(
+  name: string,
+  value: unknown,
+  write?: (v: unknown) => void,
+): void {
+  const bindingSink = bindingSinkSlot.get();
+  if (!bindingSink) return;
+  bindingSink.set(name, value);
+  if (typeof write === "function") {
+    let writers = bindingWritersBySink.get(bindingSink);
+    if (writers === undefined) {
+      writers = new Map();
+      bindingWritersBySink.set(bindingSink, writers);
+    }
+    writers.set(name, write);
+  }
 }
 
 /** evalGlobalFn 覆盖的宿主全局函数名（身份校验后再派发） */
@@ -903,9 +1435,10 @@ export function runEvalCallBudgetTrial<R>(
  * 与 {@link runEvalCallBudgetTrial} 的分工：那边撞预算 = 这次求值被放弃的
  * 原因，「被截断」这个事实必须回到宿主预算面；这边的试算只是**旁证**，
  * 宿主的诊断 / budget 块都不得知道它跑过 ⇒ A、B 两个预算实例都换成一次性
- * 实例（默认上限，不是旋钮），共享观测面由
- * {@link withSpeculativeEvalObservability} 与 A 实例恢复函数回滚，
- * **不向宿主预算面重新记账**。返回的 `truncated` 只用于调用方的那一个
+ * 实例（默认上限，调用方可传更紧的试算上限），共享观测面由
+ * {@link runSpeculativeEvalTrial} 与 A 实例恢复函数回滚：fork / loop / union
+ * 截断按**本次试算**自己是否撞限判断（宿主此前已 latch 的截断不影响），
+ * 并**不向宿主预算面重新记账**。返回的 `truncated` 只用于调用方的那一个
  * 决定（截断 ⇒ 不采纳结果），不进任何报告。
  *
  * **只接受同步 body**：A 实例是模块级可变全局（见 swapAbsCallBudget），
@@ -916,33 +1449,39 @@ export function runEvalCallBudgetTrial<R>(
  * 截断的试算连带清 pure memo（口径同 runEvalCallBudgetTrial）：被截断的
  * 内层调用会把宽于真实求值的结果记进 memo，留着就是陈旧值。
  */
-export function runWithIsolatedCallBudget<R>(body: () => R): { result: R; truncated: boolean } {
+export function runWithIsolatedCallBudget<R>(
+  body: () => R,
+  limits: { maxDepth?: number; maxCalls?: number; maxForks?: number } = {},
+): { result: R; truncated: boolean } {
   const outerBudget = evalBudgetSlot.get();
   const outerSessionDepth = evalBudgetSessionDepthSlot.get();
-  const restoreAbsBudget = swapAbsCallBudget(
-    createCallBudget({ maxDepth: MAX_CALL_DEPTH, maxCalls: MAX_TOTAL_CALLS }),
-  );
+  const maxDepth = limits.maxDepth ?? MAX_CALL_DEPTH;
+  const maxCalls = limits.maxCalls ?? MAX_TOTAL_CALLS;
+  const maxForks = limits.maxForks ?? MAX_EVAL_TOTAL_FORKS;
+  const restoreAbsBudget = swapAbsCallBudget(createCallBudget({ maxDepth, maxCalls }));
   evalBudgetSlot.set({
-    budget: createCallBudget({ maxDepth: MAX_EVAL_CALL_DEPTH, maxCalls: MAX_EVAL_TOTAL_CALLS }),
+    budget: createCallBudget({ maxDepth, maxCalls }),
     delegate: true,
   });
   evalBudgetSessionDepthSlot.set(0);
   let result!: R;
+  let callTruncated = false;
   let truncated = false;
   try {
-    result = withSpeculativeEvalObservability(() => {
-      const host = getAbsCallBudgetStats();
+    const trial = runSpeculativeEvalTrial(maxForks, () => {
       const out = body();
       const st = getAbsCallBudgetStats();
-      // 两个一次性实例的旗标 + 共享旗标的**增量**（宿主此前已 latch 的不算）
-      truncated =
-        st.callTruncated ||
-        st.evalCallTruncated ||
-        (st.forkTruncated && !host.forkTruncated) ||
-        (st.loopTruncated && !host.loopTruncated) ||
-        (st.unionTruncated && !host.unionTruncated);
+      // 两个一次性调用预算实例的旗标由实例自己维护（宿主此前截断不影响）；
+      // fork/loop/union 由 runSpeculativeEvalTrial 隔离出**本次试算**的轴旗标
+      callTruncated = st.callTruncated || st.evalCallTruncated;
       return out;
     });
+    result = trial.result;
+    truncated =
+      callTruncated ||
+      trial.truncated.fork ||
+      trial.truncated.loop ||
+      trial.truncated.union;
   } finally {
     evalBudgetSlot.set(outerBudget);
     evalBudgetSessionDepthSlot.set(outerSessionDepth);
@@ -1099,6 +1638,7 @@ export function $callNamed(
   loc?: [number, number],
   argLocs?: Array<[number, number] | null | undefined>,
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // #123 fix B：同文件 callee 的契约面——按名 resolver（checkSource 安装，
   // 对被分析文件自身的同名契约）优先（每次分析现解析，不滞留），对象注册
   // 兜底；命中后回写对象注册，同对象别名调用点（`const g = f`）后续直接命中。

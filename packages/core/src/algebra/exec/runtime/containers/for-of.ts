@@ -46,6 +46,8 @@ import {
   takeLoopLeaves,
 } from "../loop-leaf.ts";
 import { noteLoopTruncation } from "../../../call-budget.ts";
+import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
+import { runWithEvalRuntimeEvaluation, runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 import { markLiveContainer } from "./obj.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import { genElementsOf } from "./elems.ts";
@@ -217,14 +219,16 @@ export function $forOf(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: ForOfLoopOpts,
 ): void {
-  // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
-  // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
-  pushLoopLeafFrame(opts?.pack);
-  try {
-    forOfUnrolled(iterable, body, maxIters, opts);
-  } finally {
-    popLoopLeafFrame();
-  }
+  runWithEvalRuntimeEvaluation(() => {
+    // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
+    // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
+    pushLoopLeafFrame(opts?.pack);
+    try {
+      forOfUnrolled(iterable, body, maxIters, opts);
+    } finally {
+      popLoopLeafFrame();
+    }
+  });
 }
 
 function forOfUnrolled(
@@ -439,6 +443,7 @@ function forOfUnrolled(
   let tailPending = restTail;
 
   for (let i = 0; i < n; i++) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     iterIndex = i;
     let item: Abs;
     // 本轮是否「条件迭代」（长度未知 ⇒ 体臂 + 出口臂；break/continue 丢后续 ⇒ 宽化）

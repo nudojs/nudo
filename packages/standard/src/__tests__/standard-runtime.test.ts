@@ -1,18 +1,28 @@
 import { describe, it, expect } from "vitest";
 import {
   abs,
+  and,
   any,
   array,
+  assumeFinite,
   constraintToEntryAbs,
+  eq,
+  gt,
+  lit,
   litC,
+  ne,
+  not,
   nullable,
   num,
   number,
+  or,
+  ptypeof,
   shape,
   str,
   string,
   undefAbs,
   union,
+  v,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -807,5 +817,118 @@ describe("standard runtime — index signatures, fn, eff", () => {
     expect(
       accepted(validate(genArgs, [{ next() {}, return() {}, throw() {}, [Symbol.iterator]() {} }])),
     ).toBe(false);
+  });
+});
+
+describe("standard runtime — Abs Pred enforcement", () => {
+  it("enforces supported contract predicates on args and return", async () => {
+    const numeric = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(number().gt(0), "x") }],
+        entryAbs(number().ge(1), "return"),
+      ),
+    );
+    expect(numeric.projection.diagnostics).toEqual([]);
+    const numericArgs = schemaOf(numeric.mod, "FArgs");
+    const numericReturn = schemaOf(numeric.mod, "FReturn");
+    expect(accepted(validate(numericArgs, [1]))).toBe(true);
+    expect(accepted(validate(numericArgs, [0]))).toBe(false);
+    expect(accepted(validate(numericArgs, [-1]))).toBe(false);
+    expect(accepted(validate(numericArgs, [NaN]))).toBe(false);
+    expect(accepted(validate(numericReturn, 1))).toBe(true);
+    expect(accepted(validate(numericReturn, 0))).toBe(false);
+    expect(accepted(validate(numericReturn, NaN))).toBe(false);
+
+    const patterned = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(string().startsWith("on").endsWith(".md"), "x") }],
+        entryAbs(string().startsWith("on"), "return"),
+      ),
+    );
+    expect(patterned.projection.diagnostics).toEqual([]);
+    const patternArgs = schemaOf(patterned.mod, "FArgs");
+    const patternReturn = schemaOf(patterned.mod, "FReturn");
+    expect(accepted(validate(patternArgs, ["on.md"]))).toBe(true);
+    expect(accepted(validate(patternArgs, ["onX"]))).toBe(false);
+    expect(accepted(validate(patternArgs, ["x.md"]))).toBe(false);
+    expect(accepted(validate(patternArgs, [12]))).toBe(false);
+    expect(accepted(validate(patternReturn, "on"))).toBe(true);
+    expect(accepted(validate(patternReturn, "off"))).toBe(false);
+
+    const lengths = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(array(number().gt(0)).min(2).max(3), "x") }],
+        entryAbs(array(number().gt(0)).min(2), "return"),
+      ),
+    );
+    expect(lengths.projection.diagnostics).toEqual([]);
+    const lengthArgs = schemaOf(lengths.mod, "FArgs");
+    const lengthReturn = schemaOf(lengths.mod, "FReturn");
+    expect(accepted(validate(lengthArgs, [[1, 2]]))).toBe(true);
+    expect(accepted(validate(lengthArgs, [[1]]))).toBe(false);
+    expect(accepted(validate(lengthArgs, [[1, 2, 3, 4]]))).toBe(false);
+    expect(accepted(validate(lengthArgs, [[1, "x"]]))).toBe(false);
+    expect(accepted(validate(lengthArgs, [[-1, 2]]))).toBe(false);
+    expect(accepted(validate(lengthReturn, [1, 2]))).toBe(true);
+    expect(accepted(validate(lengthReturn, [1]))).toBe(false);
+    expect(accepted(validate(lengthReturn, [0, 2]))).toBe(false);
+
+    const shaped = await projectionFor(
+      `export function f(x) { return x; }`,
+      contract(
+        [{ name: "x", abs: entryAbs(shape({ a: number().gt(0), b: string().startsWith("on") }), "x") }],
+        entryAbs(shape({ a: number().gt(0), b: string().startsWith("on") }), "return"),
+      ),
+    );
+    expect(shaped.projection.diagnostics).toEqual([]);
+    const shapedArgs = schemaOf(shaped.mod, "FArgs");
+    const shapedReturn = schemaOf(shaped.mod, "FReturn");
+    expect(accepted(validate(shapedArgs, [{ a: 1, b: "on" }]))).toBe(true);
+    expect(accepted(validate(shapedArgs, [{ a: -1, b: "on" }]))).toBe(false);
+    expect(accepted(validate(shapedArgs, [{ a: 1, b: "no" }]))).toBe(false);
+    expect(accepted(validate(shapedArgs, [{ a: 1, b: "on", extra: true }]))).toBe(true);
+    expect(accepted(validate(shapedReturn, { a: 1, b: "on" }))).toBe(true);
+    expect(accepted(validate(shapedReturn, { a: 0, b: "on" }))).toBe(false);
+  });
+
+  it("enforces and/or/not, typeof, assumeFinite, and literal edge semantics", async () => {
+    const own = v("x");
+    const combo = and(
+      ptypeof(own, "number"),
+      assumeFinite(own),
+      or(gt(own, lit(10)), not(gt(own, lit(0)))),
+    );
+    const retOwn = v("r");
+    const param = abs({ k: "prim", type: "number" }, own, combo, "exact");
+    const ret = abs({ k: "prim", type: "number" }, retOwn, eq(retOwn, lit(0)), "exact");
+    const projection = projectStandard([manualEntry(param, ret)]);
+    expect(projection.diagnostics).toEqual([]);
+    const mod = await loadStandard(projection.code);
+    const args = schemaOf(mod, "FArgs");
+    const retSchema = schemaOf(mod, "FReturn");
+    expect(accepted(validate(args, [11]))).toBe(true);
+    expect(accepted(validate(args, [0]))).toBe(true);
+    expect(accepted(validate(args, [5]))).toBe(false);
+    expect(accepted(validate(args, [NaN]))).toBe(false);
+    expect(accepted(validate(args, [Infinity]))).toBe(false);
+    expect(accepted(validate(args, ["11"]))).toBe(false);
+    expect(accepted(validate(retSchema, 0))).toBe(true);
+    expect(accepted(validate(retSchema, -0))).toBe(true);
+    expect(accepted(validate(retSchema, 1))).toBe(false);
+
+    const nanOwn = v("n");
+    const retNanOwn = v("rn");
+    const nanParam = abs({ k: "prim", type: "number" }, nanOwn, eq(nanOwn, lit(NaN)), "exact");
+    const nanRet = abs({ k: "prim", type: "number" }, retNanOwn, ne(retNanOwn, lit(NaN)), "exact");
+    const nanProjection = projectStandard([manualEntry(nanParam, nanRet, "nan")]);
+    expect(nanProjection.diagnostics).toEqual([]);
+    const nanMod = await loadStandard(nanProjection.code);
+    expect(accepted(validate(schemaOf(nanMod, "NanArgs"), [NaN]))).toBe(true);
+    expect(accepted(validate(schemaOf(nanMod, "NanArgs"), [1]))).toBe(false);
+    expect(accepted(validate(schemaOf(nanMod, "NanReturn"), 1))).toBe(true);
+    expect(accepted(validate(schemaOf(nanMod, "NanReturn"), NaN))).toBe(false);
   });
 });

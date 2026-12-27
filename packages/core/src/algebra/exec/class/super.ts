@@ -18,6 +18,8 @@ import { $set } from "../runtime/containers/guarded-entry.ts";
 import { lookupObjAccessor } from "../../accessors.ts";
 import { $lit, asAbsVal, clearStaleTermPred } from "../../state/runtime-state.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { withNewTargetReset, throwStrictWrite, undef } from "../../state/runtime-state.ts";
 import { $call } from "../call.ts";
 import { getFnImpl } from "../../abs-fn.ts";
@@ -44,6 +46,7 @@ import { $setKey } from "./this-member.ts";
  * transpile: super(a,b) → __this = $super(__this, "Child", [a,b])
  */
 export function $super(thisVal: Abs, childName: string, args: Abs[]): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // BUG-172：子类规格优先取**实例随身携带的那一份**（$new 从类值身份取得）
   // ——裸名回表在多模块同名类下会拿到别的模块的类定义。
   // 仅当随身规格**就是本层子类**时采用：派生链上 this 携带的是最派生类的
@@ -107,6 +110,7 @@ export function $invokeSuper(
   method: string,
   args: Abs[],
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // Bug 79：super.m() 是方法调用（普通调用面）——new.target 归 undefined
   return withNewTargetReset(() => {
     // BUG-172 继承链图化：子类规格优先取**实例随身携带的那一份**（与
@@ -311,6 +315,7 @@ export function $invokeSuperKey(
   key: Abs,
   args: Abs[],
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   const k = propertyKeyOf(key);
   if (k === undefined) return unknown;
   // BUG-172 继承链图化：与 $invokeSuper 同口径——子类规格随身优先，父环
@@ -431,6 +436,7 @@ export function $staticSuperInvoke(
   key: Abs,
   args: Abs[],
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   const k = propertyKeyOf(key);
   if (k === undefined) return unknown;
   // 静态 super 面：thisVal 是**调用类值**（非词法子类值）⇒ 子类规格只能按

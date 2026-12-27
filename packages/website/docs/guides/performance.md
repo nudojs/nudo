@@ -8,7 +8,7 @@ description: Nudo analysis performance — budgets (forks, calls, call sites), t
 Two separate levers, often confused:
 
 - **Budgets** govern **precision**. Nudo analyzes finite approximations of (possibly infinite) executions. When a budget is hit, the affected results widen (`#widened`) and a diagnostic says so — never silently.
-- **The disk cache** (`.nudo/cache`) governs **repeat-run latency** for a subset of cold paths: contract reads, `contract --emit` direct-branch and root-driven derivation results, package-contract graphs, `export` projections (validator formats and nudo-authority `.d.ts`), and whole-file `check` / `test` / `health` reports. It is **off by default** and never accelerates `export`'s tsc-authority declaration emit.
+- **The disk cache** (`.nudo/cache`) governs **repeat-run latency** for a subset of cold paths: contract reads, `contract --emit` direct-branch and root-driven derivation results, package-contract graphs, `export` projections (validator formats and TS/JS/package-contract `.d.ts`), and whole-file `check` / `test` / `health` reports. It is **off by default**; `dts` projection never loads `typescript` or tsconfig.
 
 ## Analysis budgets
 
@@ -68,7 +68,7 @@ What lands on disk (namespaced subdirectories under the root):
 | `check` | whole-file `CheckJson` reports | `nudo check` cold path for unchanged files — never with `--from` (live-injected evidence is not reusable as a whole report) |
 | `test` | `CaseJson` + assertion report data + env-load failure records (no Abs / `AnalysisResult`) | `nudo test` cold path — never with `--from` / `--freeze` / `--abs`; `--both-paths` / `--only` selections are part of the key |
 | `health` | `HealthReport` facts (no `file`; `configShape` recomputed live on hit) | `nudo health` cold path — never with `--from` |
-| `export` | projection results: `guard` / `schema` / `standard` code + declaration + diagnostics + entries, nudo-authority `.d.ts` chunks + validity verdict + gate state, and `*.nudo.js` dts projections (no Abs / AST / `AnalysisResult`) | `nudo export` cold path for every projection format, nudo-authority `.d.ts` and package-contract dts inputs; the tsc-authority declaration channel is never cached; `--out` / `--json` are replay forms (a hit re-runs the `--out` write and recomputes display paths) |
+| `export` | projection results: `guard` / `schema` / `standard` code + declaration + diagnostics + entries, dts chunks + unevidenced params + unpublished exports, and `*.nudo.js` dts projections (no Abs / AST / `AnalysisResult`) | `nudo export` cold path for every projection format (including TS/JS dts and package-contract dts inputs); `--out` / `--json` are replay forms (a hit re-runs the `--out` write and recomputes display paths) |
 | `contract-emit` | `emitContract` direct-branch result (`written` / `skipped` / `issues` / `finalContent` / `diff`; no Abs / `AnalysisResult`) | `contract --emit` / `emitContract` cold path — never with `--from`, buffer sources, or a custom loader; non-dry-run hits still perform the atomic sidecar write |
 | `derive` | `deriveFromRoot` derived rows (`roots` / `dsl` / `prelude` / `imports` / constraint projections; no Abs / AST / `AnalysisResult`; chain methods stripped before storing) | `contract --emit` root-driven derivation / `emitDerivedFromRoot` cold path — default loader only; entries with function closures (e.g. `lazy`) or `graphError` are not stored; corrupted / invalid entries fail open |
 
@@ -109,8 +109,8 @@ A separate cross-project cache at `~/.cache/nudo/deps` (override: `NUDO_DEPS_CAC
 
 Honest boundary:
 
-- **Serves:** `contract` printing / contract-read cold start; `contract --emit` direct-branch and root-driven derivation results; package-contract graph loads; `export` projections (all validator formats and nudo-authority `.d.ts`, including cached validity-gate verdicts gated on the TypeScript/tsconfig/ambient environment; `--out` writes replay on hits); opt-in `check` / `test` / `health` cold paths (unchanged files); the harvest dependency layer.
-- **Does not serve:** `export`'s tsc-authority `.d.ts` channel; `test --freeze` / `test --abs`; any `--from` live evidence mode; buffer-source or custom-loader emit/derive calls.
+- **Serves:** `contract` printing / contract-read cold start; `contract --emit` direct-branch and root-driven derivation results; package-contract graph loads; `export` projections (all projection formats including TS/JS/package-contract `.d.ts`; `--out` writes replay on hits); opt-in `check` / `test` / `health` cold paths (unchanged files); the harvest dependency layer.
+- **Does not serve:** `test --freeze` / `test --abs`; any `--from` live evidence mode; buffer-source or custom-loader emit/derive calls.
 - **Never on disk:** Abs bodies, ASTs, `PolyFn`, `AnalysisResult`, and truncated / opaque / mock-rerouted analysis results. `test` / `health` / `export` store only JSON report / projection facts.
 - `--from` (live call-site evidence) skips whole-report cache read/write entirely (`check`, `test`, `health`).
 - `nudo check --isolated` disables all project/deps disk caches in the isolated child (`NUDO_ISOLATED_CHILD=1`); it never reads or writes shared cache entries.

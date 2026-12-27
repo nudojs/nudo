@@ -24,9 +24,24 @@ import {
 } from "./rt.ts";
 import {
   enterEvalCallBudgetSession,
+  evalTruncatedAbs,
   exitEvalCallBudgetSession,
   setEvalBindingSink,
+  type EvalBindingAccessor,
 } from "./calls.ts";
+import {
+  isEvalRuntimeAbort,
+  type EvalCancelSignalLike,
+  type EvalRuntimeBudget,
+} from "../state/eval-runtime-budget.ts";
+import {
+  installEvalRuntimeBudget,
+  isEvalRuntimeAborted,
+  latchEvalRuntimeAbort,
+  runWithEvalRuntimeEvaluation,
+  runtimeAbortCheckpoint,
+  withEvalRuntimeAbortSuppressed,
+} from "../state/eval-runtime-guard.ts";
 import { withExecPhi } from "../state/phi.ts";
 import { $copy } from "./runtime/containers.ts";
 import { setWriteStrict, isWriteStrict, runWithWriteStrict } from "../state/runtime-state.ts";
@@ -50,7 +65,11 @@ import { joinAbs } from "../objects.ts";
 import { getSourceRecord, invalidateSourceFacts } from "../key/source-record.ts";
 import { type AbsModuleExports, namespaceAbsOf, defaultImportBindingOf } from "../abs-modules.ts";
 import { formatAbs } from "../format/format.ts";
-import { transpileModule, transpileExpression } from "./transpile.ts";
+import {
+  cellPrototypeEnabled,
+  transpileModule,
+  transpileExpression,
+} from "./transpile.ts";
 import { compileWithExternalSourceCompiler } from "./source-compiler.ts";
 import type { TranspileOptions, UnsupportedSyntaxRecord } from "./transpile/types.ts";
 export type { UnsupportedSyntaxRecord } from "./transpile/types.ts";
@@ -101,7 +120,9 @@ import { NudoThrow, isNudoThrow } from "../diagnostics/nudo-throw.ts";
 import { isNudoReturn, runWithLoopExits, takeLoopExits, takeThrowExits } from "../state/exit-stacks.ts";
 import { $isForkExit } from "./runtime/control.ts";
 import {
-  absGraphReachesInjected,
+  currentInjectedWriteTargets,
+  isolateResultFromInjected,
+  isolateValuesFromInjected,
   runWithInjectedModuleIsolation,
 } from "./runtime/heap-transaction.ts";
 import { asAbsVal, callWithNewTargetReset } from "../state/runtime-state.ts";
@@ -151,7 +172,7 @@ export type RunTranspiledOptions = {
   /** 节点级 Abs 记录插桩（hover 重放用——透传 transpile 的
    * recordPositions：Identifier 值读 / 静态成员读包 $nodoPos） */
   recordPositions?: boolean;
-  /** 实验性 Phase 4 词法绑定 cell 化原型（透传 TranspileOptions.cellPrototype）。 */
+  /** Phase 4 cell-backed 词法绑定降级（默认开启；显式 false 或 NUDO_CELL_PROTOTYPE=0 opt-out）。 */
   cellPrototype?: boolean;
   /** 宽松全局（调用点发现 exec 采集：未声明全局调用保守 unknown 不中断） */
   lenientGlobals?: boolean;
@@ -189,6 +210,10 @@ export type RunTranspiledOptions = {
    * 缺失的 `self`）不该把 import 它的每个文件判死。
    */
   loadFailureFatal?: boolean;
+  /** Per-run runtime budget / cooperative cancellation (steps/writes/allocations/wall). */
+  runtimeBudget?: EvalRuntimeBudget;
+  /** Cooperative cancellation token (AbortSignal-like); same as runtimeBudget.signal. */
+  cancelSignal?: EvalCancelSignalLike;
 };
 
 /**
@@ -363,7 +388,10 @@ function mergeValueTables(
 export function runTranspiledOptionsMemoKey(
   opts: RunTranspiledOptions | undefined,
 ): string {
-  if (!opts) return "-";
+  // 有效 cell 模式必须进键：默认开 + `NUDO_CELL_PROTOTYPE=0` opt-out 或
+  // 显式 `cellPrototype:false` 产出不同代码，不能复用同一 memo 条目。
+  const cellMode = cellPrototypeEnabled(opts ?? {}) ? "cell1" : "cell0";
+  if (!opts) return `${cellMode}|-`;
   const seen = new WeakSet<object>();
   const fmt = (v: unknown): string => {
     if (v === null || v === undefined) return String(v);
@@ -414,7 +442,7 @@ export function runTranspiledOptionsMemoKey(
     }
     return `${out}}`;
   };
-  return fmt(opts);
+  return `${cellMode}|${fmt(opts)}`;
 }
 
 /** 运行时 import 行正则：单一真值源在 `transpile/runtime-import.ts`。
@@ -856,7 +884,6 @@ function transpileModuleCached(
     (opts.asOverrides !== undefined && opts.asOverrides.length > 0) ||
     (opts.opaqueOverrides !== undefined && opts.opaqueOverrides.length > 0) ||
     opts.skips !== undefined ||
-    opts.cellPrototype !== undefined ||
     opts.anchorDeclNodes !== undefined ||
     opts.unsupportedRecords !== undefined
   ) {
@@ -865,7 +892,12 @@ function transpileModuleCached(
   const key = [
     String(source.length),
     source,
+    // cell 化默认开启且可被 `NUDO_CELL_PROTOTYPE=0` 或显式 false 关闭：键里
+    // 必须放**有效模式**（不能只放原始 option），否则默认开与 env opt-out
+    // 会复用彼此的转译缓存，产出错模式代码。
+    cellPrototypeEnabled(opts) ? "cell1" : "cell0",
     opts.target ?? "",
+    opts.hostModuleBindingSetters === true ? "mbs1" : "mbs0",
     opts.runtimeImport === null ? "\u0000null" : (opts.runtimeImport ?? ""),
     opts.mode ?? "",
     opts.filename ?? "",
@@ -912,6 +944,7 @@ export function runTranspiled(
   // collector 作用域（幂等）：宿主入口包一次；嵌套（checkSource 内 /
   // 导出桥 re-entry）零开销复用外层 store。无外层宿主时行为 = fallback。
   return runWithCollectorScopeSync(() => {
+    const restoreBudget = installEvalRuntimeBudget(opts.runtimeBudget, opts.cancelSignal);
     enterEvalCallBudgetSession(); // 宿主入口：最外层重置；嵌套导出桥继承外层预算
     // 模块装载期的 soft may-throw 效果（顶层 `const v = n.a`、`JSON.parse(cfg)`
     // …）属于**模块**，不属于触发装载的那次函数求值。入口 throws 证据面
@@ -922,10 +955,14 @@ export function runTranspiled(
     // 与实例桥同口径（内层 collector = null）；硬抛照常冒泡，装载失败仍由
     // 调用方 fail-closed。
     const evalModuleIsolated = (o: RunTranspiledOptions): Record<string, unknown> =>
-      runWithMayThrowSessionSync(() => runTranspiledInner(source, o));
+      runWithInjectedModuleIsolation(() =>
+        runWithMayThrowSessionSync(() => runTranspiledInner(source, o)),
+      );
     try {
       try {
-        return evalModuleIsolated(effective);
+        const out = evalModuleIsolated(effective);
+        runtimeAbortCheckpoint();
+        return out;
       } catch (e) {
         // Bug 1139（安全网）：**生成器模式编译失败**（`new Function` 抛
         // SyntaxError：`yield` 落进了嵌套箭头）⇒ 关闭 asyncGen **重试一次**
@@ -938,24 +975,112 @@ export function runTranspiled(
         //
         // 只在**首次**尝试（未关闭 asyncGen）时重试 ⇒ 不会无限递归。
         if (e instanceof SyntaxError && (!effective.disableAsyncGen || !effective.disableGenLive)) {
-          return evalModuleIsolated({
+          const retried = evalModuleIsolated({
             ...effective,
             disableAsyncGen: true,
             disableGenLive: true,
           });
+          runtimeAbortCheckpoint();
+          return retried;
         }
+        if (isEvalRuntimeAbort(e)) latchEvalRuntimeAbort();
         throw e;
       }
     } finally {
       exitEvalCallBudgetSession();
+      restoreBudget();
     }
   });
+}
+
+/**
+ * Module top-level evaluation runs under injected-module isolation: writes to
+ * shared dependency Abs graphs are snapshotted/restored in place. Before that
+ * restore, isolate the module's own bindings and exported data values on the
+ * written targets so exported functions/values observe the module's post-write
+ * state instead of the restored baseline. Untouched graphs stay shared.
+ */
+function isolateModuleInjectedState(
+  result: Record<string, unknown>,
+  bindings: Map<string, unknown>,
+  bindingWriters: ReadonlyMap<string, (v: unknown) => void>,
+  bindingAccessors: readonly EvalBindingAccessor[],
+  importSlotState: ImportSlotState,
+): void {
+  const written = currentInjectedWriteTargets();
+  if (written === undefined || written.size === 0) return;
+  const roots: Abs[] = [];
+  const apply: Array<(v: Abs) => void> = [];
+  const push = (value: unknown, write: (v: Abs) => void): void => {
+    if (!isAbsLike(value)) return;
+    roots.push(value);
+    apply.push(write);
+  };
+  const slotTable = importSlotState.table;
+  if (slotTable !== undefined) {
+    for (const slot of slotTable.slots) {
+      push(slot.last, (v) => {
+        try {
+          // Keep slot.last at the dependency baseline value: live-import refresh
+          // compares re-read source values against it, so an unchanged source
+          // does not overwrite the module's isolated post-write binding.
+          slot.write(v);
+        } catch {
+          /* binding write-back may hit TDZ/scope boundary; keep isolated view unused */
+        }
+      });
+    }
+  }
+  for (const [name, write] of bindingWriters) {
+    const value = bindings.get(name);
+    push(value, (v) => {
+      bindings.set(name, v);
+      try {
+        write(v);
+      } catch {
+        /* binding write-back may hit scope boundary */
+      }
+    });
+  }
+  for (const accessor of bindingAccessors) {
+    let value: unknown;
+    try {
+      value = accessor.read();
+    } catch {
+      continue;
+    }
+    push(value, (v) => {
+      try {
+        accessor.write(v);
+      } catch {
+        /* binding write-back may hit scope boundary */
+      }
+    });
+  }
+  for (const key of Object.keys(result)) {
+    const desc = Object.getOwnPropertyDescriptor(result, key);
+    if (desc === undefined || desc.get !== undefined || !("value" in desc)) continue;
+    const value = desc.value;
+    push(value, (v) => {
+      try {
+        Object.defineProperty(result, key, { ...desc, value: v });
+      } catch {
+        /* frozen / non-configurable export table: keep original slot */
+      }
+    });
+  }
+  if (roots.length === 0) return;
+  const mapped = isolateValuesFromInjected(roots, written, { markClonedInjected: true });
+  for (let i = 0; i < mapped.length; i++) {
+    if (mapped[i] !== roots[i]) apply[i]!(mapped[i]!);
+  }
 }
 
 function runTranspiledInner(
   source: string,
   opts: RunTranspiledOptions,
 ): Record<string, unknown> {
+  runtimeAbortCheckpoint();
   const modules = opts.modules ?? {};
   // Bug 277：CJS 文件的**顶层 this** === module.exports（Node CJS 语义——
   // 包装函数以 `this = module.exports` 调用）。此前顶层 this 恒 $lit(void 0)
@@ -998,6 +1123,7 @@ function runTranspiledInner(
   const transpileOptions: TranspileOptions = {
     target: "host",
     runtimeImport: null,
+    hostModuleBindingSetters: true,
     ...(opts.filename ? { filename: opts.filename } : {}),
     mockNames,
     mode: opts.mode,
@@ -1230,6 +1356,8 @@ function runTranspiledInner(
     return ret;
   };
   const bindings = new Map<string, unknown>();
+  const bindingWriters = new Map<string, (v: unknown) => void>();
+  const bindingAccessors: EvalBindingAccessor[] = [];
   // Bug 276：模块**装载期**标志——模块体求值中为 true，模块装载完成后为
   // false（导出函数被调用时为 false）。缺失 require 的抛/不抛按此分（见
   // requireFromModules 注释）：装载期缺失 = 装载失败（引擎保持降级），
@@ -1424,19 +1552,47 @@ function runTranspiledInner(
   // 导出值，但按函数名分析（generalize / 调用点 / LSP）仍须拿本地绑定。
   // computed key 避免 `__proto__` 字面量走原型设置特例。
   const descriptorParts: string[] = [];
+  const cellGetOp = opOf("$cellGet");
+  const fnBindingRead = (n: string): string => {
+    const cell = meta.cellExports?.get(n);
+    return cell !== undefined ? `()=>${cellGetOp}(${cell})` : `()=>${n}`;
+  };
   if (topLevelFnNames.length > 0) {
     descriptorParts.push(
-      `analysis:[${topLevelFnNames.map((n) => stableFnSet === undefined || stableFnSet.has(n) ? `[${JSON.stringify(n)},${n},true]` : `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `analysis:[${topLevelFnNames
+        .map((n) => {
+          const cell = meta.cellExports?.get(n);
+          if (cell !== undefined) {
+            return `[${JSON.stringify(n)},${fnBindingRead(n)}]`;
+          }
+          return stableFnSet === undefined || stableFnSet.has(n)
+            ? `[${JSON.stringify(n)},${n},true]`
+            : `[${JSON.stringify(n)},()=>${n}]`;
+        })
+        .join(",")}]`,
     );
   }
   if (hiddenFnNames.length > 0) {
     descriptorParts.push(
-      `hidden:[${hiddenFnNames.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `hidden:[${hiddenFnNames
+        .map((n) => `[${JSON.stringify(n)},${fnBindingRead(n)}]`)
+        .join(",")}]`,
     );
   }
   if (staticExportSlots.length > 0) {
+    // Phase 4 cell 原型（host target）：被 cell 化的静态声明导出绑定在产物
+    // 里不再有同名局部变量，静态描述符 getter 必须经 `$cellGet(cell)` 读当前
+    // 值；算子名用 opOf 做卫生避让（描述符在转译产物卫生收尾之后拼接，不会
+    // 被改名表重写）。finalizeModule 的静态槽优先级保持不变。
     descriptorParts.push(
-      `static:[${staticExportSlots.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `static:[${staticExportSlots
+        .map((n) => {
+          const cell = meta.cellExports?.get(n);
+          return cell !== undefined
+            ? `[${JSON.stringify(n)},()=>${cellGetOp}(${cell})]`
+            : `[${JSON.stringify(n)},()=>${n}]`;
+        })
+        .join(",")}]`,
     );
   }
   const ret = cjsMerge === "{}"
@@ -1469,7 +1625,7 @@ function runTranspiledInner(
   // Bug 82：源 strictness 同时送进 Abs 层写门（此前只喂宿主 `"use strict"`
   // 前缀 ⇒ 写门恒按 strict，sloppy 源不可变写被误判确定 TypeError）。
   setWriteStrict(sourceStrict);
-  setEvalBindingSink(bindings);
+  setEvalBindingSink(bindings, bindingWriters, bindingAccessors);
   // BUG-026：开新求值 epoch——同名类碰撞只在
   // 本 run 内判定（跨 run 重注册是常态，
   // last-wins 覆盖语义见 class-registry.ts）
@@ -1479,12 +1635,29 @@ function runTranspiledInner(
     // 环境相关处理（身份标记在 `bindImports` / `liveExportGetter` 读取漏斗上，
     // 见 diagnostics/module-init.ts）。
     let result: Record<string, unknown>;
+    // 模块体求值单独开退出作用域：顶层 try/catch 的 `$tryMark` / soft 帧 /
+    // throw、loop 出口收集必须在此帧内生效。此前无作用域 ⇒ try 标记栈为空，
+    // `$tryMark` 空转、注入值吸收守卫误判「用户无 try」而吞掉应进原生 catch
+    // 的 NudoThrow。退出作用域在模块边界**隔离丢弃**：模块体的 loop/throw
+    // exits 与 try 标记不得泄漏到调用方作用域（顶层抽象可能抛仍不中止装载、
+    // 不进入口 throws）。enter/exit 仍须配对，throw 时也要收尾。
     enterModuleInit();
     try {
-      result = fn(...runtimeModuleArgValues(), ...hostArgs) as Record<string, unknown>;
+      result = runWithEvalRuntimeEvaluation(() =>
+        runWithLoopExits(() =>
+          fn(...runtimeModuleArgValues(), ...hostArgs),
+        ),
+      ) as Record<string, unknown>;
     } finally {
       exitModuleInit();
     }
+    isolateModuleInjectedState(
+      result,
+      bindings,
+      bindingWriters,
+      bindingAccessors,
+      importSlotState,
+    );
     // 私有顶层函数进**绑定表**（LSP completion / collectAbsBindingsFromGraph）：
     // 它们既不在导出面（Object.keys）也不走 $recordBinding（只记录 const/let）。
     // 只补**非枚举**名——导出面同名 re-export / CJS 合并等枚举名不重复登记
@@ -1586,7 +1759,9 @@ export function evalExprAbs(
     ? [`"use strict";`, opRenameMarker, `return (${exprCode});`].join("\n")
     : [`"use strict";`, `return (${src});`].join("\n");
   const factory = compileRuntimeUnit<Abs>(js, Object.keys(bindings));
-  return factory(...runtimeArgValues(), ...Object.values(bindings));
+  return runWithEvalRuntimeEvaluation(() =>
+    factory(...runtimeArgValues(), ...Object.values(bindings)),
+  );
 }
 
 /** B 单一入口：runTranspiled + 类型化回落观测。
@@ -1678,23 +1853,45 @@ export function callTranspiledExportFull(
   exports: Record<string, unknown>,
   name: string,
   args: Abs[],
-  opts?: { phi?: Phi; shareArgs?: boolean; preferLocal?: boolean; thisArg?: Abs },
+  opts?: {
+    phi?: Phi;
+    shareArgs?: boolean;
+    preferLocal?: boolean;
+    thisArg?: Abs;
+    runtimeBudget?: EvalRuntimeBudget;
+    cancelSignal?: EvalCancelSignalLike;
+  },
 ): TranspiledCallResult {
   // 跨模块导出入口 = 唯一能变异模块状态的通道（见 live-imports.ts 纪元说明）。
   // 入口先记一次（入口刷新对齐被调方的 import 绑定），返回后再记一次：
   // 本次调用期间发生的模块级变异要由**调用方**出口的 refresh 重读进绑定。
   noteModuleEntry();
   try {
-    return runWithInjectedModuleIsolation(() => {
-      let result = callTranspiledExportFullBody(exports, name, args, opts);
-      // Result may alias the injected module graph that will be restored at
-      // session end: copy it while the post-analysis (possibly joined) state
-      // is visible so return values keep this call's state without mutating
-      // the shared baseline.
-      if (isAbsLike(result.result) && absGraphReachesInjected(result.result)) {
-        result = { ...result, result: $copy(result.result) };
+    // collector 作用域（幂等）：同 runTranspiled——最外层宿主入口开新
+    // EvalStore，嵌套（同一次分析内的逐导出调用 / 导出桥）复用外层。
+    // 作用域必须先于注入隔离：observeInjectedWrite 在写入时解析当前 store
+    // 的 injectedSnapshots，隔离状态不能落到外层/fallback store。
+    return runWithCollectorScopeSync(() => {
+      const restoreBudget = installEvalRuntimeBudget(opts?.runtimeBudget, opts?.cancelSignal);
+      try {
+        return runWithInjectedModuleIsolation(() => {
+          let result = callTranspiledExportFullBody(exports, name, args, opts);
+          // Result may alias the injected module graph that will be restored at
+          // session end: copy it while the post-analysis (possibly joined) state
+          // is visible so return values keep this call's state without mutating
+          // the shared baseline.
+          if (isAbsLike(result.result)) {
+            const written = currentInjectedWriteTargets();
+            if (written === undefined || written.size > 0) {
+              const isolated = isolateResultFromInjected(result.result, written);
+              if (isolated !== result.result) result = { ...result, result: isolated };
+            }
+          }
+          return result;
+        });
+      } finally {
+        restoreBudget();
       }
-      return result;
     });
   } finally {
     noteModuleEntry();
@@ -1734,7 +1931,11 @@ function callTranspiledExportFullBody(
       const result = callTranspiledExportFullInner(exports, name, args, opts);
       // A1 步骤 3：求值收口排空未消费的延迟体 ⇒ 既有 eager 值面契约与
       // service 侧 dts 纯投影面的元素域都不退化（消费点已触发者幂等）。
-      drainPendingGens();
+      if (isEvalRuntimeAborted()) {
+        withEvalRuntimeAbortSuppressed(() => drainPendingGens());
+      } else {
+        drainPendingGens();
+      }
       return result;
     } finally {
       exitEvalCallBudgetSession();
@@ -1800,7 +2001,10 @@ function callTranspiledExportFullInner(
   opts?: { phi?: Phi; shareArgs?: boolean; preferLocal?: boolean; thisArg?: Abs },
 ): TranspiledCallResult {
   try {
-    return resolveExportCall(exports, name, args, opts);
+    runtimeAbortCheckpoint();
+    const out = runWithEvalRuntimeEvaluation(() => resolveExportCall(exports, name, args, opts));
+    runtimeAbortCheckpoint();
+    return out;
   } catch (e) {
     return runWithLoopExits(() => exportCallFailure(e, EXPORT_CALL_BOUNDARY_POLICY));
   }
@@ -1951,6 +2155,9 @@ function runExportCallGuarded(
       const r = invoke();
       // 微任务（then/catch 回调）在同步返回值算完后才跑
       drainPromiseMicros();
+      // An abort sentinel swallowed by a microtask/async helper must still fail
+      // the export boundary conservatively (state.tripped stays set).
+      runtimeAbortCheckpoint();
       // Bug 26：宿主裸值（裸全局标识符 return parseInt 等）先经 asAbsVal
       // 收成 Abs（与调用入参同口径）——宿主函数折一等 fn Abs，裸
       // 原始值折字面量，不再弃成 unknown
@@ -1987,6 +2194,18 @@ type ExportCallPolicy = {
  */
 function exportCallFailure(e: unknown, policy?: ExportCallPolicy): TranspiledCallResult {
   drainPromiseMicros();
+  // Runtime budget / cooperative cancellation: return conservative unknown,
+  // never claim exact and never let the sentinel escape the export boundary.
+  if (isEvalRuntimeAbort(e)) {
+    latchEvalRuntimeAbort();
+    return withEvalRuntimeAbortSuppressed(() => {
+      noteEvalFallback(e, policy?.fallbackOrigin);
+      return {
+        result: joinLoopExits(evalTruncatedAbs()),
+        throws: joinThrowExits(unknown),
+      };
+    });
+  }
   // C2.1：循环体 $loopReturn → 函数返回值（与 exits join）
   if (isNudoReturn(e)) {
     return joinControlExits(e.absValue);

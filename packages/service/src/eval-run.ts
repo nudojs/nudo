@@ -10,10 +10,10 @@
  */
 import "./babel/register.ts";
 
-import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
+import { $invoke, runTranspiled, callTranspiledExport, callTranspiledExportFull, setEvalCallCollector, noteEvalFallback, isAbsVal, isNudoThrow, isEvalRuntimeAbort, never, withExecPhi, type EvalCallRecord, type TranspiledCallResult, type EvalRuntimeBudget, type EvalCancelSignalLike, type EvalRuntimeAbortKind, type Abs, type AbsModuleExports, type Phi } from "@nudojs/core";
 import { entryIsolationOf } from "@nudojs/core/internal";
 import { unsupportedRecordsOf, type UnsupportedSyntaxRecord } from "@nudojs/core/internal";
-import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource } from "@nudojs/core/internal";
+import { setMemberDiagCollector, setAbsTruncationCollector, runWithCollectorScope, formatThrowsAbs, type EvalMemberDiag, stableAnalyzeKeySource, installEvalRuntimeBudget, latchEvalRuntimeAbort, runWithEvalRuntimeEvaluation } from "@nudojs/core/internal";
 import { parse, type FileDirective } from "@nudojs/parser";
 import { dirname } from "node:path";
 import { pathEnvPreloadFingerprint } from "./evaluator/env-loader.ts";
@@ -26,6 +26,7 @@ import { collectEvalReplacementsFromProgram } from "./eval-injection.ts";
 import { cjsObjectExportMemberNames } from "./analyzer-ast.ts";
 import { applyPureMarkers, pureFnNamesOfAst } from "./eval-pure.ts";
 import { collectEnvGlobals, collectEnvModules, mergeHarvestUnderEnv } from "./env-modules.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import {
   evalCacheGet,
   evalCachePeek,
@@ -124,15 +125,16 @@ export function composeEvalModules(
     fileDirectives?: FileDirective[];
   } = {},
 ): ComposedEvalModules {
+  const envNames = withBundlerConfigEnv(filePath, opts.envNames ?? []);
   const g = evalAbsModuleGraph(source, filePath, {
-    ...(opts.envNames && opts.envNames.length > 0 ? { envNames: opts.envNames } : {}),
+    ...(envNames.length > 0 ? { envNames } : {}),
     ...(opts.seedVars ? { seedVars: opts.seedVars } : {}),
     ...(opts.seedFns ? { seedFns: opts.seedFns } : {}),
     ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
   });
   // env modules 必须并入图：@nudo:env 的 node:* / 裸包由 loadEnvs 提供，
   // 模块图只处理相对 import 与 harvest 裸包（跳过 node: 前缀）。
-  let modules = mergeHarvestUnderEnv(g.modules, collectEnvModules(opts.envNames ?? []));
+  let modules = mergeHarvestUnderEnv(g.modules, collectEnvModules(envNames));
   const mockOpts = {
     fromFile: filePath,
     ...(opts.loadModule ? { loadModule: opts.loadModule } : {}),
@@ -146,7 +148,7 @@ export function composeEvalModules(
     issues: g.issues,
     mockErrors: mm.errors.map((e) => e.message),
     mockModuleErrors: mm.errors,
-    envNames: [...(opts.envNames ?? [])],
+    envNames: [...envNames],
   };
 }
 
@@ -212,6 +214,13 @@ export type RootEvalFailure = {
   modeled: boolean;
   /** 中止的模块（调用 tryRunEval 时传入的 filePath） */
   filePath: string;
+  /** Runtime budget / cooperative cancellation abort details (not a user throw). */
+  abort?: {
+    kind: EvalRuntimeAbortKind;
+    limit?: number;
+    observed?: number;
+    reason?: string;
+  };
 };
 
 let rootLoadFailureSink: ((f: RootEvalFailure) => void) | undefined;
@@ -232,6 +241,20 @@ export function runWithRootLoadFailureSink<R>(sink: (f: RootEvalFailure) => void
  * 标记（`nudo:throw`），对读者零信息 ⇒ 展示抛出载荷的类型；原生异常带名字。
  */
 function noteRootLoadFailure(e: unknown, filePath: string): void {
+  if (isEvalRuntimeAbort(e)) {
+    rootLoadFailureSink?.({
+      message: e.message,
+      modeled: true,
+      filePath,
+      abort: {
+        kind: e.kind,
+        ...(e.limit !== undefined ? { limit: e.limit } : {}),
+        ...(e.observed !== undefined ? { observed: e.observed } : {}),
+        ...(e.reason !== undefined ? { reason: e.reason } : {}),
+      },
+    });
+    return;
+  }
   const modeled = isNudoThrow(e);
   rootLoadFailureSink?.({
     message: modeled
@@ -275,22 +298,30 @@ export function tryRunEval(
      * （实例会被调用污染）。
      */
     fresh?: boolean;
+    /** Per-scope runtime budget (steps/writes/allocations/wall). */
+    runtimeBudget?: EvalRuntimeBudget;
+    /** Cooperative cancellation token (AbortSignal-like). */
+    cancelSignal?: EvalCancelSignalLike;
   } = {},
 ): EvalRunResult | undefined {
   // collector 作用域（幂等）：本入口安装 collector，先开作用域再装才能隔离；
   // 嵌套（checkSource / 宿主外层已开）零开销复用外层 store。
   // 同一同步执行内共享 raw/prepared AST 作用域：模块图预转换的根 AST 与
   // Babel 共享 raw AST 可被后续根 runTranspiled 直接复用（不二次 parse/transform）。
-  return runWithSharedSourceAstScope(() => runWithCollectorScope(() => {
+  return runWithSharedSourceAstScope(() => {
+    const restoreBudget = installEvalRuntimeBudget(opts.runtimeBudget, opts.cancelSignal);
+    try {
+      return runWithCollectorScope(() => {
     const mode = opts.mode ?? "analyze";
+    const envNames = withBundlerConfigEnv(filePath, opts.envNames ?? []);
     // env 维度 = 名字 + 项目级 path env 的**内容**（Bug 501：env 文件改了
     // 类型必须跟着变——只编码名字会让 memo 命中陈旧导出表）
     // + **预载状态**（Bug 993：path 型 env 只能异步装载，同一份源码在
     // 「预载前 / 预载后」得到两份不同结果——env 全局可见性不同。内容指纹
     // 两边相同 ⇒ 不加这一段时「先同步（未预载）、后异步（已预载）」会命中
     // 前者那份「无 env」的陈旧 memo）。
-    const envKey = `${(opts.envNames ?? []).join(",")}#${pathEnvContentFingerprint(
-      opts.envNames ?? [],
+    const envKey = `${envNames.join(",")}#${pathEnvContentFingerprint(
+      envNames,
       dirname(filePath),
     )}#${pathEnvPreloadFingerprint() || "-"}`;
     const mockKey = mockSeedFingerprint(opts.mocks);
@@ -365,7 +396,7 @@ export function tryRunEval(
           scoped ??
           cachedComposed ??
           composeEvalModules(source, filePath, {
-            envNames: opts.envNames,
+            envNames,
             loadModule: opts.loadModule,
           });
         if (scope !== undefined && scoped === undefined) {
@@ -410,7 +441,7 @@ export function tryRunEval(
         // 过滤）。**优先级不变**——core 的 `__nudoEnv` 读面是
         // `{ ...(opts.envGlobals ?? {}), ...(opts.mocks ?? {}) }` ⇒ 同名时
         // mock 覆盖 env（与此前「合并表里 mock 在后」逐字等价）。
-        const envGlobals = collectEnvGlobals(opts.envNames ?? []);
+        const envGlobals = collectEnvGlobals(envNames);
         const mocks = opts.mocks ?? {};
         // 模块装载期的 soft may-throw 由 `runTranspiled` 统一隔离（run.ts）。
         const sharedRawAst = sharedSourceAstFor(source, filePath);
@@ -458,6 +489,7 @@ export function tryRunEval(
       // 标签（BUG-073：用户代码的原生异常 ⇒ module-throw）**分列两维**。
       noteEvalFallback(e, "module", { loadFailure: true });
       noteRootLoadFailure(e, filePath);
+      if (isEvalRuntimeAbort(e)) latchEvalRuntimeAbort();
       out = null;
     }
     if (out !== null && canCache) {
@@ -482,7 +514,11 @@ export function tryRunEval(
       }
     }
     return out ?? undefined;
-  }));
+      });
+    } finally {
+      restoreBudget();
+    }
+  });
 }
 
 /**
@@ -568,6 +604,10 @@ export function tryEvalCallFull(
     loadModule?: LoadModule;
     /** 宿主已计算的依赖指纹（跳过重算）；null = fail-closed 禁缓存 */
     depKey?: string | null;
+    /** Per-scope runtime budget; installed around the module + export call. */
+    runtimeBudget?: EvalRuntimeBudget;
+    /** Cooperative cancellation token (AbortSignal-like). */
+    cancelSignal?: EvalCancelSignalLike;
   } = {},
 ): (TranspiledCallResult & {
   calls?: EvalCallRecord[];
@@ -576,6 +616,8 @@ export function tryEvalCallFull(
   truncatedFns?: string[];
 }) | undefined {
   // collector 作用域（幂等）：同 tryRunEval——先开作用域再装 collector。
+  const restoreBudget = installEvalRuntimeBudget(opts.runtimeBudget, opts.cancelSignal);
+  try {
   return runWithCollectorScope(() => {
     const run = tryRunEval(source, filePath, {
       envNames: opts.envNames,
@@ -629,14 +671,15 @@ export function tryEvalCallFull(
     try {
       // 按源码本地函数名分析（@nudo:case 见证 / symbolic 聚合）：同名
       // re-export / CJS 合并不得顶替本地私有函数 ⇒ preferLocal。
-      const full =
+      const full = runWithEvalRuntimeEvaluation(() =>
         cjsReceiver !== undefined
           ? invokeCjsMember(cjsReceiver, fnName, args, opts.phi)
           : callTranspiledExportFull(run.exports, fnName, args, {
               preferLocal: true,
               ...(opts.phi ? { phi: opts.phi } : {}),
               ...(opts.thisArg ? { thisArg: opts.thisArg } : {}),
-            });
+            }),
+      );
       if (!full) return undefined;
       const all = [...(run.memberDiags ?? []), ...memberDiags];
       return {
@@ -652,6 +695,9 @@ export function tryEvalCallFull(
       if (prevMember !== undefined) setMemberDiagCollector(prevMember);
     }
   });
+  } finally {
+    restoreBudget();
+  }
 }
 
 /** 求值引擎求值具名导出（仅成功结果） */
@@ -668,6 +714,8 @@ export function tryEvalCall(
     loadModule?: LoadModule;
     /** 宿主已计算的依赖指纹（跳过重算）；null = fail-closed 禁缓存 */
     depKey?: string | null;
+    runtimeBudget?: EvalRuntimeBudget;
+    cancelSignal?: EvalCancelSignalLike;
     /**
      * Bug 91：`--abs` 观察面专用。「证明必抛」是**精确结论**
      * （`result = never` + `throws ≠ never`），不是推断失败；其它消费点

@@ -14,10 +14,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import {
+  absFunction,
   checkSource,
   derefConstraint,
   isNudoConstraint,
   pTrue,
+  unknown as absUnknown,
   type CheckReport,
 } from "@nudojs/core";
 import { loadModuleDepsFingerprint } from "@nudojs/core/internal";
@@ -54,6 +56,29 @@ function contractErrors(report: CheckReport) {
   return report.issues.filter(
     (i) => i.severity === "error" && i.code === "nudo:constraint-violated",
   );
+}
+
+/** defaultLoadModule with a counting loadExternalModule capability. */
+function countingDefaultLoader() {
+  const base = defaultLoadModule as unknown as {
+    (spec: string, fromFile: string): string | undefined;
+    resolvePath?: (spec: string, fromFile: string) => string | undefined;
+    loadExternalModule?: (spec: string, fromFile: string) => string | undefined;
+    packageContract?: unknown;
+  };
+  const externalSpecs: string[] = [];
+  const load = Object.assign(
+    (spec: string, fromFile: string) => base(spec, fromFile),
+    {
+      resolvePath: base.resolvePath,
+      loadExternalModule: (spec: string, fromFile: string) => {
+        externalSpecs.push(spec);
+        return base.loadExternalModule?.(spec, fromFile);
+      },
+      packageContract: base.packageContract,
+    },
+  );
+  return { load, externalSpecs };
 }
 
 function packageFixture(
@@ -182,6 +207,88 @@ describe("package contract manifest resolution", () => {
       if (r.kind === "error") expect(r.message).toMatch(c.re);
       expect(resolveNpmNudo(`pkg-${c.name}`, dir), c.name).toBeNull();
     }
+  });
+});
+
+describe("package contract external source gating", () => {
+  it("does not load ordinary bare-package sources without a package contract", () => {
+    const { dir } = packageFixture(
+      {},
+      { "index.js": "export function f(x) { return x; }\n" },
+      "plain-lib",
+    );
+    const app = join(dir, "app.js");
+    const source = 'import { f } from "plain-lib";\nexport function run() { return f(1); }\n';
+    writeFileSync(app, source, "utf-8");
+    const { load, externalSpecs } = countingDefaultLoader();
+    const report = checkSource(app, source, pTrue, {
+      loadModule: load,
+      fromFile: app,
+      entryThrows: "off",
+      // Injecting a bare module exercises check-face-attach's class of loaders
+      // too; the source import exercises collectCallResolvers' loadSpecFrom.
+      modules: {
+        "plain-lib": {
+          named: {
+            f: absFunction(["x"], { apply: () => absUnknown, fingerprint: "plain-lib#f" }),
+          },
+          evaluated: true,
+        },
+      } as never,
+    });
+    expect(externalSpecs).toEqual([]);
+    expect(report.issues.some((i) => i.code === "nudo:contract-load")).toBe(false);
+    expect(report.issues.some((i) => i.code === "nudo:constraint-violated")).toBe(false);
+  });
+
+  it("still loads contract-bearing packages and fails closed on malformed pattern contracts", () => {
+    const contract = packageFixture(
+      {
+        exports: { ".": { import: "./index.js" } },
+        nudo: { contracts: { ".": "./root.nudo.js" } },
+      },
+      {
+        "index.js": 'export { add } from "./impl.js";\n',
+        "impl.js": "export function add(x, y) { return x + y; }\n",
+        "root.nudo.js":
+          'import { fn, number } from "@nudojs/core";\nexport const add = fn({ a: number(), b: number() }, number());\n',
+      },
+    );
+    const app = join(contract.dir, "app.js");
+    const source = 'import { add } from "tiny-lib";\nexport function bad() { return add("x", 2); }\n';
+    writeFileSync(app, source, "utf-8");
+    const { load, externalSpecs } = countingDefaultLoader();
+    const report = checkSource(app, source, pTrue, {
+      loadModule: load,
+      fromFile: app,
+      entryThrows: "off",
+    });
+    expect(externalSpecs).toContain("tiny-lib");
+    const errs = contractErrors(report);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.message).toContain("add[a]");
+
+    const malformed = packageFixture(
+      { exports: { "./*": { import: "./dist/*.js", nudo: "./dist/*.nudo.js" } } },
+      { "dist/other.js": "export function g(x) { return x; }\n" },
+      "pat-lib",
+    );
+    const malformedApp = join(malformed.dir, "app.js");
+    const malformedSource =
+      'import { g } from "pat-lib/other";\nexport function run() { return g(1); }\n';
+    writeFileSync(malformedApp, malformedSource, "utf-8");
+    const { load: malformedLoad, externalSpecs: malformedSpecs } = countingDefaultLoader();
+    const malformedReport = checkSource(malformedApp, malformedSource, pTrue, {
+      loadModule: malformedLoad,
+      fromFile: malformedApp,
+      entryThrows: "off",
+    });
+    expect(malformedSpecs).toContain("pat-lib/other");
+    const loadErrors = malformedReport.issues.filter(
+      (i) => i.severity === "error" && i.code === "nudo:contract-load",
+    );
+    expect(loadErrors.length).toBeGreaterThanOrEqual(1);
+    expect(loadErrors[0]!.message).toMatch(/does not exist|missing or invalid/);
   });
 });
 

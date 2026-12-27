@@ -92,20 +92,25 @@ export function tupleLenAbs(a: Abs): Abs {
  * ¬(len > k) ≡ len ≤ k）、`eq(len, k)` ≡ 上下界 k；其余原子原样。
  * 产出交 numericBounds（关系界 + ne 端点收紧的单一实现）。
  */
+function isLenTermOf(t: Term, lenTerm: Term): boolean {
+  return t.op === "var" && lenTerm.op === "var" && t.id === lenTerm.id;
+}
+
+function lenNumLitOf(p: { a: Term; b: Term }, lenTerm: Term): number | undefined {
+  return isLenTermOf(p.a, lenTerm) && p.b.op === "lit" && typeof p.b.value === "number"
+    ? p.b.value
+    : isLenTermOf(p.b, lenTerm) && p.a.op === "lit" && typeof p.a.value === "number"
+      ? p.a.value
+      : undefined;
+}
+
 function normalizedLenAtoms(lenTerm: Term, phi: Phi): Pred[] {
-  const isLen = (t: Term): boolean => t.op === "var" && lenTerm.op === "var" && t.id === lenTerm.id;
-  const numLitOf = (p: { a: Term; b: Term }): number | undefined =>
-    isLen(p.a) && p.b.op === "lit" && typeof p.b.value === "number"
-      ? p.b.value
-      : isLen(p.b) && p.a.op === "lit" && typeof p.a.value === "number"
-        ? p.a.value
-        : undefined;
   const out: Pred[] = [];
   for (const p of conjAtoms(phi)) {
     if (p.op === "not") {
       const r = p.arg;
       if (r.op === "gt" || r.op === "ge" || r.op === "lt" || r.op === "le") {
-        const k = numLitOf(r);
+        const k = lenNumLitOf(r, lenTerm);
         if (k !== undefined) {
           const dual =
             r.op === "gt" ? "le" : r.op === "ge" ? "lt" : r.op === "lt" ? "ge" : "gt";
@@ -115,7 +120,7 @@ function normalizedLenAtoms(lenTerm: Term, phi: Phi): Pred[] {
       continue;
     }
     if (p.op === "eq") {
-      const k = numLitOf(p);
+      const k = lenNumLitOf(p, lenTerm);
       if (k !== undefined) {
         out.push({ op: "ge", a: p.a, b: p.b }, { op: "le", a: p.a, b: p.b });
         continue;

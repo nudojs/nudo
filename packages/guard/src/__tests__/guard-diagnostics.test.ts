@@ -2,10 +2,15 @@ import { describe, it, expect } from "vitest";
 import {
   abs,
   anyAbs,
+  app,
+  eq,
+  gt,
+  lit,
   num,
   obj,
   undefAbs,
   unknown,
+  v,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -381,5 +386,36 @@ describe("guard v1 unsupported shapes fail closed with diagnostics", () => {
       expect(projection.diagnostics[0]?.message, label).toContain("malformed rest parameter");
       expect((await loadGuard(projection.code)).isF(), label).toBe(false);
     }
+  });
+});
+
+describe("guard v1 unsupported predicates fail closed with diagnostics", () => {
+  it("non-own terms and unknown app terms fail closed instead of being ignored", async () => {
+    const own = v("x");
+    const badParam = abs(
+      { k: "prim", type: "number" },
+      own,
+      gt(v("other"), lit(0)),
+      "exact",
+    );
+    const retOwn = v("r");
+    const badReturn = abs(
+      { k: "prim", type: "number" },
+      retOwn,
+      eq(app("unknownFn", [retOwn]), lit(0)),
+      "exact",
+    );
+    const sem = entry(badParam, badReturn, "pred");
+    const projection = projectGuard([sem]);
+    expect(projection.entries[0]?.ok).toBe(false);
+    expect(projection.diagnostics.map((d) => [d.code, d.path])).toEqual([
+      ["guard-unsupported", "args[0]"],
+      ["guard-unsupported", "return"],
+    ]);
+    expect(projection.diagnostics.every((d) => d.message.includes("predicate"))).toBe(true);
+    expect(projection.code).toContain("guard v1 unsupported");
+    const mod = await loadGuard(projection.code);
+    expect(mod.isPred?.(1)).toBe(false);
+    expect(mod.isPredReturn?.(1)).toBe(false);
   });
 });

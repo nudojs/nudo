@@ -26,6 +26,8 @@ import { isMapAbs, isSetAbs, setElementsAbs, mapEntriesAbs } from "../collection
 import { applyCallbackValue, undefAbs, asAbs, validateCallableArg } from "../hof.ts";
 import { numericBounds } from "../arithmetic.ts";
 import { isNullishLitAbs } from "../state/abs-predicates.ts";
+import { activeEvalRuntimeBudgetCount } from "../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../state/eval-runtime-guard.ts";
 import { tupleJoinParts } from "./tuple-join.ts";
 import { markFreshInstance } from "../key/instance-id.ts";
 import { recordMayThrow } from "../diagnostics/may-throw.ts";
@@ -233,6 +235,7 @@ function evalArrayFrom(args: Abs[]): Abs {
   // 缺省（未给第三实参）⇒ undefined ≡ 旧行为（strict this）。
   const thisArg = args[2];
   const mapOne = (el: Abs, i: Abs): Abs => {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     if (!hasMapFn) return el;
     return applyCallbackValue(
       mapFn,
@@ -497,6 +500,7 @@ function evalArrayFrom(args: Abs[]): Abs {
       const out: Abs[] = [];
       const seen = new Set<string>();
       for (const kk of Object.keys(slots)) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
         if (!/^(0|[1-9][0-9]*)$/.test(kk)) continue;
         seen.add(kk);
         out.push(readKey(kk) ?? slots[kk]!.value);
@@ -504,6 +508,7 @@ function evalArrayFrom(args: Abs[]): Abs {
       // 有访问器但**无槽**的索引键（defineProperty 装的 getter）——补齐，
       // 否则抽象 length 臂的元素域丢掉这些值。
       for (const kk of accessorKeysOf(a0)) {
+        if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
         if (seen.has(kk) || !/^(0|[1-9][0-9]*)$/.test(kk)) continue;
         const acc = readKey(kk);
         if (acc !== undefined) out.push(acc);
@@ -672,6 +677,7 @@ export function validateJoinElements(recv: Abs): void {
       ? [s.element]
       : [];
   for (let i = 0; i < els.length; i++) {
+    if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
     if (holes.includes(i)) continue;
     const el = els[i]!;
     if (isSymbolAbs(el)) throw new NudoThrow(errorTypeAbs("TypeError"));

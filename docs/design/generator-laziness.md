@@ -14,8 +14,15 @@
 > may-throw/显式 throw/return 在正确消费步表面）；其余分支/循环/try/
 > `yield*`/async generator 体保留首消费点收集，并新增 **fallback 按 yield
 > 段的 may-throw/显式 throw 效果时间轴**（详见文末「2026-12-17 实施记录」）。
+> **2026-12-26 更新**：局部时序收口落地——collector 作用域收口排空延迟生成器、
+> async 生成器拒绝 promise 单层化与 async `yield*` 委托、fallback 未启动
+> `.return()`/`.throw()` 恢复事前快照、catch 写入宽化 + 可重放 finalizer、
+> `yield*` 委托效果/显式 throw 段号映射、let/const 与 cell 别名快照扩展（详见
+> 文末「2026-12-26 实施记录」）。
 > **仍未闭合**：fallback 体任意宿主调用的非绑定副作用执行时序（全量 CPS）；
-> `finally` 含 `yield`/`return` 的精确语义。见 `gen-true-suspension.test.ts`。
+> `finally` 含 `yield`/`return` 的精确语义；catch 体本身不重放（写入宽化为
+> unknown）；委托 `.throw` 进入内层 catch 时只做保守结果。见 `gen-true-suspension.test.ts`
+> 与 `gen-local-timing.test.ts`。
 > **2026-11-07 状态**：步骤 3（延迟体）与步骤 4 挂起点绑定回放已落地。
 > 关联：诚实台账 → [`limitations.md`](./limitations.md) §1.4；架构债台账 →
 > [`architecture-debt.md`](./architecture-debt.md) A1；仓内回归钉 →
@@ -912,3 +919,119 @@ if 分支/循环/try/finally/`yield*`/async generator fallback 与抽象分支�
 **剩余诚实边界**：fallback 体任意宿主调用的非绑定副作用仍在首次消费点执行
 （未全量 CPS）；`finally` 含 `yield`/`return` 维持 ABS-13 保守口径；抽象多臂
 yield 序列的段号对齐不可逐路径区分，效果归首段。
+
+
+---
+
+## 2026-12-26 · 局部时序收口（不引入全量 CPS）
+
+**目标**：在既有 eager fallback + 挂起点回放 + live 真挂起架构内，修掉
+可局部闭合的时序/形状/别名错值；需要完整 CPS 或真挂起的边界保持 fail-closed。
+
+**落地**：
+
+1. **collector 作用域收口排空**：`state/match-iter.ts` 新增
+   `registerCollectorScopeCloseHook` 接线与按 `EvalStore` 过滤的
+   `drainPendingGensForStore`；`collector-scope.ts` 顶层
+   `runWithCollectorScope(Sync)`（含 async promise 结算）收口时排空本作用域
+   登记的延迟生成器壳（runtime abort 下走 suppressed）。直接经 `runTranspiled`
+   / `$call` / 手工 `$gen` 构造且不走 `callTranspiledExportFull` 的未消费生成器
+   不再把空壳留到下轮。
+2. **async 生成器拒绝 promise 单层化**：移除 `deliver(rejectedPromiseAbs(...))`
+   二次 `wrapPromiseAbs`（`promise<promise<never>>` → `promise<never>`）；async
+   `.throw()` / 体 throw / live 段 throw 的 rejected 通道保持单一 promise；
+   async 生成器 `yield*` 委托改为 async iterability 守卫（仅 async 体内允许
+   async generator 委托）并复用段号/throw 映射；委托 `.return()` 遇到 definite
+   rejected promise 时转发 rejection，fulfilled promise 解包 inner iterResult
+   取精确 value/done。
+3. **fallback 未启动 abrupt 恢复事前快照**：`GenSuspendFrame` 增加 `pre`
+   （`collectGenBody` 跑体前 capture；heap codec 克隆/比较/合并，仅全臂同一
+   快照时保留）。fallback `.return()` / `.throw()` 在 `state.i === 0` 且未
+   done/poisoned 时恢复 `pre`，与 live 路径「未启动不误写事后值」对齐；已消费
+   挂起点仍按时间轴快照。
+4. **`.throw()` 进 catch 的写入保守化与安全 finalizer 重放**：转译器为每个
+   yield 点收集当前活动 catch 链的 free-write 名字（`yieldCatchWrites`，与
+   `genOuterFreeWriteNames` 同口径含 cell/别名扩展）；钩子新增 `widen(names)`
+   把这些绑定置 `unknown`（sound 过近似，修掉 catch 写外层绑定时的
+   `0 #exact` wrong-exact）。catch 无 yield 且活动 finalizer 可安全重放时，
+   在宽化后的状态上按内→外重放 finalizer（`try { yield } catch { n=5 } finally
+   { n=7 }` → exact `7`；原 C 兜底 `false | true` 收窄为 `true`）。
+5. **`yield*` 委托段号/显式 throw 对齐**：`$yieldStar` 对生成器委托延迟
+   `replayGenDeferred`，通过 drain 视图读取 `consumed` / 委托效果时间轴 /
+   显式 throw 段号，把委托效果映射到 `offset + (seg - consumed)` 桶；委托在
+   N 个元素后显式 throw 时先收集前缀再抛，外层 `collectGenBody` 记录正确
+   `thrownAt`（外层 try/catch 可按 native 顺序恢复并继续 yield）。`yield*` 委托
+   内的 `.throw` 若内层挂起点带 catch/委托位，则不再判外层定值抛（返回未知
+   结果 + 必要 may-throw）。
+6. **别名/ cell 快照身份**：新增 `snapshotAliasGroups`（前导声明段含
+   `let`/`var` 的直接别名，独立于 fork 用的 `aliasGroups`）；生成器
+   capture/restore 扩展该组并映射 `__nudoCell_<name>` cell 别名，修掉
+   `let a={v:0}; const b=a; generator` 回放首挂起点时 `b.v` 为事后 `5` 的
+   wrong-exact（共享 memo 保持 `a === b`）。
+
+**回归**：`exec/__tests__/gen-local-timing.test.ts`（20 例：作用域收口排空 ×3、
+async promise/`yield*` ×4、未启动 abrupt ×4、catch 宽化/finalizer ×4、`yield*`
+委托 throw/效果/内层 catch ×4、cell/别名身份 ×1）；`abrupt-completion.test.ts`
+的 catch+finally 用例收窄为 `true`；`gen-suspend-replay.test.ts` 捕获计数含
+`pre`（2 挂起点+终态+pre=4）。
+
+**2026-12-26 第二轮剩余边界**：安全 replay 子集之外的 catch（外层 catch
+链、catch 含 `yield`/`return`/`await`、inner pre-catch finalizer）仍保守宽化；
+委托 `.throw` 仅 terminal-tail 外层完成精确，非 terminal 外层续体宽化捕获绑定；
+`finally` 含 `yield`/`return` 维持 ABS-13 保守口径；fallback 任意宿主调用非绑定
+副作用仍整体在首次消费点（未全量 CPS）；抽象多臂 yield 序列段号不可逐路径区分。
+
+---
+
+## 2026-12-26 · 安全 catch replay 与 delegate `.throw` 内层 catch
+
+**目标**：在不引入全量 CPS 的前提下，闭合 fallback generator `.throw()` 的 catch
+体副作用与 `yield*` 委托 `.throw()` 进入内层 catch 的可局部判定路径。
+
+**落地**：
+
+1. **安全 catch-body replay**：转译器为直接 terminal generator `try/catch`
+   （catch 无 `yield`/`return`/`break`/`continue`/`await`/`var`、无外层活动 catch）
+   发射 replay thunk；运行时恢复挂起点后执行 catch thunk，使 catch 写入与软
+   may-throw 在 `.throw()` 步落盘，并区分 definite catch-body throw。finalizer
+   按 pre-/post-catch 顺序拆分；已完成后生成器的重复 `.throw()` 不再重放。
+2. **delegate `.throw` 内层 catch 精度**：新增 generator `throwAt` rewind
+   registry（与 `returnAt` 同形）。`yield*` 委托 `.throw(e)` 在消费步重放真实内层
+   `.throw` 路径：内层 catch 写入/抛出可精确传播、definite throw 经外层
+   catch/finalizer 处理；terminal 匹配 `yield*` 完成折 `done: true`；非 terminal
+   或不安全续体宽化捕获绑定并保守返回 unknown。
+3. **局部元数据保持**：fork/单臂 yield 合并保留 per-yield `finals`、catch replay
+   descriptors 与 tail-safe delegate flags；新增 `widenAll` 钩子用于 delegate
+   无 replay 时保守宽化捕获。
+
+**回归**：`gen-local-timing.test.ts` 33 例（新增 13 例 catch/delegate 回归，
+更新 2 例）；生成器/转译/try/cell 定向 25 文件 / 565 tests 通过；全仓 changed
+测试无 core/generator 失败（仅既有环境敏感 service 测试失败）。
+
+**剩余边界**：见上方 2026-12-26 第二轮剩余边界；全量 fallback CPS、任意宿主
+副作用时序、`finally` 含 `yield`/`return` 仍不在当前架构内推进。
+
+---
+
+## 2026-12-27 · 外层 catch 链、inner pre-catch finalizer 与纯常量非 terminal delegate 续体
+
+**落地**：
+
+1. **外层 catch 链 replay**：安全 replay 扩到 nested `try/catch` 链，按 inner→outer 顺序
+   重放；内层 catch 吸收跳过外层，替换错误与 `done: true` 精确。
+2. **inner pre-catch finalizer**：被重放 catch 的 try 内 finalizer 在 catch body 前按 native
+   顺序执行；finalizer throw 替换注入错误；outer finalizer 在 catch 后执行。
+3. **`YIELD_FINALLY_UNSAFE` guard**：活动 finalizer 含 `yield`/`return`/`break`/`continue`/
+   `await`/`var` 时禁止部分 replay。
+4. **delegate `.throw` 非 terminal 续体**：内层 replay-safe catch 吸收 `.throw()` 后，纯/常量
+   外层续体（常量 literal yield、纯读、常量 return）在已收集的外层 yield 精确 resume；
+   active outer terminal finalizer 按 native 顺序 replay；捕获名重叠保守拒绝。
+5. **async generator 路径**同口径覆盖。
+
+**回归**：新增 `exec-generator-local-replay.test.ts`（21 例）；17 个生成器测试文件 311 例通过，
+相邻 transpile/try 5 文件 240 例通过。
+
+**剩余边界**：catch 含 `yield`/`return`/`await` 或任何不安全活动 catch 保守宽化；catch 链/
+非 terminal 续体含 post-try 写仍为 `unknown #opaque`；delegate 外层续体写绑定（即使常量赋值）、
+读取内层写绑定、捕获名重叠或 unsafe finalizer 保守；`finally` 含 `yield`/`return`、任意宿主
+调用非绑定副作用时序（全量 CPS）、host generator `liveState` 仍 fail-closed。

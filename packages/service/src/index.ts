@@ -419,6 +419,7 @@ export {
 export {
   buildEvalInjection,
 } from "./inject-assembly.ts";
+export { bundlerConfigEnvNames } from "./bundler-config-context.ts";
 export { parseIgnoreThrows, configIgnoreThrows } from "./gate-config.ts";
 export { normalizeRealPath } from "./normalize-path.ts";
 export { writeFileAtomic, writeFileAtomicAsync } from "./write-atomic.ts";

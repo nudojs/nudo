@@ -9,6 +9,7 @@ import { createScopedSlot, registerCollectorScopeParticipant } from "../collecto
 import { isNudoThrow } from "../diagnostics/nudo-throw.ts";
 import { noteUnsupportedReason } from "../diagnostics/unsupported-reason-stats.ts";
 import { NudoUnsupportedError } from "./unsupported.ts";
+import { isEvalRuntimeAbort } from "../state/eval-runtime-budget.ts";
 
 /**
  * evaluator 回落事件（观测单一埋点）。
@@ -20,6 +21,8 @@ import { NudoUnsupportedError } from "./unsupported.ts";
  *     求值时逃逸的原生异常**：拼错标识符 / 空值访问 / JSON.parse …）⇒
  *     catch 可吸收，**不是**引擎缺陷（BUG-073：此前一律归 internal ⇒ CLI
  *     把用户的拼写错误报成「engine bug」）；
+ *   - `eval-aborted` —— **运行时预算/取消中止**（`EvalRuntimeAbortError`
+ *     哨兵）：求值被显式限额或取消信号中止，结果保守回落 unknown。
  *   - `internal` —— **引擎/宿主边界自身违约**（宿主函数抛、引擎产出非 Abs
  *     结果等）：引擎看不见其源码 ⇒ 按 DEC-006 记 canary。
  * - `gateFatal` = **可见性**（这次回落是否让引擎**无法裁决**该文件）：
@@ -63,12 +66,14 @@ export type EvalFallbackStats = {
   internal: number;
   unsupported: number;
   moduleThrow: number;
+  evalAborted: number;
   total: number;
 };
 
 let _fbInternal = 0;
 let _fbUnsupported = 0;
 let _fbModuleThrow = 0;
+let _fbEvalAborted = 0;
 
 /** 始终累计（与 collector 无关）——health / 测试读同一口径 */
 export function getEvalFallbackStats(): EvalFallbackStats {
@@ -76,7 +81,8 @@ export function getEvalFallbackStats(): EvalFallbackStats {
     internal: _fbInternal,
     unsupported: _fbUnsupported,
     moduleThrow: _fbModuleThrow,
-    total: _fbInternal + _fbUnsupported + _fbModuleThrow,
+    evalAborted: _fbEvalAborted,
+    total: _fbInternal + _fbUnsupported + _fbModuleThrow + _fbEvalAborted,
   };
 }
 
@@ -85,6 +91,7 @@ export function resetEvalFallbackStats(): void {
   _fbInternal = 0;
   _fbUnsupported = 0;
   _fbModuleThrow = 0;
+  _fbEvalAborted = 0;
 }
 
 /**
@@ -97,6 +104,9 @@ export type EvalFallbackOrigin = "engine" | "host" | "module";
 
 /** 回落事件归类（unsupported:* 能力边界 / module-throw 程序自身抛 / internal 引擎缺陷） */
 export function evalFallbackOf(e: unknown, origin: EvalFallbackOrigin = "module"): EvalFallback {
+  if (isEvalRuntimeAbort(e)) {
+    return { reason: "eval-aborted", message: e.message, origin };
+  }
   if (e instanceof NudoUnsupportedError) {
     return {
       reason: `unsupported:${e.reason}`,
@@ -142,6 +152,9 @@ export function gateFatalOf(
   origin: EvalFallbackOrigin,
   loadFailure: boolean,
 ): boolean {
+  // Budget/cancel abort leaves the result incomplete; the gate cannot decide
+  // this file/entry, so fail-closed regardless of load-time vs call-time.
+  if (isEvalRuntimeAbort(e)) return true;
   if (e instanceof NudoUnsupportedError) return false;
   if (isNudoThrow(e)) return false;
   if (origin !== "module") return true;
@@ -163,6 +176,7 @@ export function noteEvalFallback(
   };
   if (f.reason === "internal") _fbInternal++;
   else if (f.reason === "module-throw") _fbModuleThrow++;
+  else if (f.reason === "eval-aborted") _fbEvalAborted++;
   else if (f.reason.startsWith("unsupported:")) {
     _fbUnsupported++;
     noteUnsupportedReason(f.reason, "fallback");

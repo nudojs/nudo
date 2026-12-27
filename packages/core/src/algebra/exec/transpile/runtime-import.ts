@@ -206,8 +206,9 @@ export const DEFAULT_RUNTIME_IMPORT = "@nudojs/core/exec";
  * `$a as $a$1`（本地绑定取生成名，生成码按生成名引用）。空表 / 缺省时
  * 产物逐字不变。
  * `extraNames`：仅当本单元确实发射了模块-face 原型算子时追加的 `$` 名
- * （当前为 Phase 4 `cellPrototype` 的 `$cellNew/$cellGet/$cellSet`）；缺省
- * 或空时保持默认 import 行逐字不变。
+ * （当前为 Phase 4 cell 降级的 `$cellNew/$cellGet/$cellSet` 等；该路径默认
+ * 开启，但只有源含可 cell 化绑定时才追加）；缺省或空时保持默认 import 行
+ * 逐字不变。
  */
 export function runtimeImportOf(
   runtime: string,
@@ -288,9 +289,9 @@ export function parseOpRenameMarker(code: string): Map<string, string> {
  * 这些符号经 `runtime.ts` / `class.ts` / `calls.ts` facade 导出进入 rt.ts
  * 绑定表；前四项是运行时**内部**帮手（数组 mutator 容器 / 集合遍历 / class 静态
  * 派发 / 生成器 yield 收集），生成代码不按名引用——历史上它们随 `$` 前缀
- * 过滤**意外**进入模块单元形参面。`CELL_PROTO_RUNTIME_OPS`（Phase 4 cell 原型）
- * 则仅在 `cellPrototype` flag 开启时由 `runtimeImportOf(..., extraNames)` 按需
- * 追加到 ESM 头；默认产物不出现其名（保持默认字节不变）。此处显式记录差集：
+ * 过滤**意外**进入模块单元形参面。`CELL_PROTO_RUNTIME_OPS`（Phase 4 cell
+ * 降级）由 `runtimeImportOf(..., extraNames)` 在源含可 cell 化绑定时按需追加
+ * 到 ESM 头；无 cell 化的源仍保持默认 import 行逐字不变。此处显式记录差集：
  * 未来新增 `$` 前缀 facade 导出若非生成码引用面，必须归入本表（或去前缀），
  * 否则 runtime-import-surface 守卫的差集断言失败。
  */
@@ -307,7 +308,9 @@ export const MODULE_FACE_ONLY_OPS: readonly string[] = [
   "$collectionForEach",
   "$staticInvoke",
   "$yieldStarElems",
-  // Phase 4 cell prototype（flag 开启时才在 ESM 头按需追加导入；默认产物不变）
+  // run.ts 模块求值隔离：顶层块绑定访问器（内部宿主 flag 专属，不进 ESM import 行）
+  "$recordBindingAccessor",
+  // Phase 4 cell 降级（按需追加到 ESM 头；无 cell 化的源默认产物不变）
   ...CELL_PROTO_RUNTIME_OPS,
 ];
 

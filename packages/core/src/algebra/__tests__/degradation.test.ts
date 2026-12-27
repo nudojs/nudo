@@ -41,12 +41,13 @@ describe("canonical degradation taxonomy", () => {
         DIAG.unknownInference,
         DIAG.moduleThrow,
         DIAG.moduleEvalAborted,
+        DIAG.evalAborted,
         DIAG.annotationUnresolved,
         DIAG.typeExpansionTruncated,
         DIAG.recursionTruncated,
       ]),
     );
-    expect(SURFACE_DEGRADED_CODES).toHaveLength(12);
+    expect(SURFACE_DEGRADED_CODES).toHaveLength(13);
   });
 
   it("谓词与族成员一致，非降级诊断不混入", () => {

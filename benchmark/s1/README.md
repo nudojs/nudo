@@ -1,6 +1,6 @@
 # S1 — monorepo cold / warm / edit 基线
 
-中型 monorepo 的采用延迟证据（`docs/design/plans/2026-09-19-close-remaining-dx-gaps.md` S1 / A6）。
+中型 monorepo 的采用延迟证据（已完成计划 S1 / A6 的基线工具；未闭环事项见 `docs/design/plans/2026-12-24-open-tasks-reapproval.md`）。
 
 ```bash
 pnpm run benchmark:s1
@@ -20,7 +20,7 @@ pnpm run benchmark:s1:real:quick    # 低采样档（首测用）
   ⚠️ **2026-11-12 口径订正**：该首测的 cold 102.8s 里 44.2% 来自误纳入语料的
   `packages/vscode/out/extension.js`（15 KiB esbuild bundle），宿主 `NODE_OPTIONS` 注入的
   fs-broker shim 又让磁盘密集的 harness 放大约 2×。**旧文件保留不覆盖、不再引用其数字**，
-  结论与 A/B 见 `docs/design/plans/2026-11-09-abs-improvement-plan.md` §5。
+  结论与 A/B 见 `docs/design/evaluation.md`「有界参数化摘要（ABS-14 决策锚）」与 `docs/design/plans/2026-12-24-open-tasks-reapproval.md` B2/B3。
 - 额外产出：主机信息（node / CPU / 内存 / 峰值 RSS）、`fn-summary` 两层缓存的
   **命中率遥测**、以及被跳过的 bundle 文件数（> 256 KiB 视为构建产物，如实计数）
 - `--quick` 只减少重复次数，报告会写明各相的 `n`；默认档的 3/5/3/8/10 次采样不变

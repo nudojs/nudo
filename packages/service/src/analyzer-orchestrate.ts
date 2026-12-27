@@ -12,6 +12,7 @@ import {
   beginDepFingerprintEpoch,
   endDepFingerprintEpoch,
   getEvalFallbackStats,
+  isEvalRuntimeAborted,
   runWithCollectorScope,
   runWithCollectorScopeSync,
 } from "@nudojs/core/internal";
@@ -19,7 +20,12 @@ import { collectEvalGateFailures } from "./check-issues.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
 import { noteEnvPathDeps } from "./env-path-deps.ts";
 import { absolutizeEnvSpec, preloadPathEnvs } from "./evaluator/env-loader.ts";
-import { analysisCacheGet, analysisCacheSet } from "./analysis-file-cache.ts";
+import {
+  analysisCacheGet,
+  analysisCacheSet,
+  clearAnalysisFileCacheStale,
+  isAnalysisFileCacheStale,
+} from "./analysis-file-cache.ts";
 import { enforceSharedWriteBoundary } from "./shared-write-boundary.ts";
 import {
   isAnalysisMemoryBudgetArmed,
@@ -38,6 +44,7 @@ import type {
 } from "./analyzer-types.ts";
 import type { CallRecord } from "./evaluator/call-record.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
+import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { analyzeFileUncached } from "./analyzer-orchestrate-uncached.ts";
 
 export { collectEnvNames, collectCallRecords, expandTestCallbacks } from "./analyzer-orchestrate-calls.ts";
@@ -296,11 +303,17 @@ export function analyzeFile(
     // 文件」与「项目根的文件」对同一 env 名给出不同键（Bug 1098 同源）。
     const projectEnvBaseDir = projectConfig?.projectDir ?? dirname(filePath);
     const rawProjectEnv = projectConfig?.config.env;
-    const projectEnvNames = absolutizeEnvSpec(
-      Array.isArray(rawProjectEnv) ? rawProjectEnv : [],
-      projectEnvBaseDir,
+    const projectEnvNames = withBundlerConfigEnv(
+      filePath,
+      absolutizeEnvSpec(
+        Array.isArray(rawProjectEnv) ? rawProjectEnv : [],
+        projectEnvBaseDir,
+      ),
     );
     const autoBind = contractConfig(projectConfig?.config).autoBind;
+    // 宿主软失效（dirty set）后先重算一次真实依赖指纹：内容等价（例如只改
+    // 注释/空白，稳定键未变）仍可命中旧结果；真实变更则键变而 miss。
+    const revalidate = isAnalysisFileCacheStale(filePath);
     const k = analysisFileCacheKey(
       filePath,
       source,
@@ -313,10 +326,15 @@ export function analyzeFile(
       caseMode,
       // --both-paths 是独立观察面：合成 case 进台账 ⇒ 与默认互斥面分开缓存
       alsoSynthesizeCases,
+      revalidate,
     );
-    if (!k.noCache) {
+    // Cancelled/budget-aborted analysis must not be served from or written to
+    // the memo: the conservative unknown result is not a definitive answer.
+    const abortedAtEntry = isEvalRuntimeAborted();
+    if (!k.noCache && !abortedAtEntry) {
       const hit = analysisCacheGet<AnalysisResult>(k.filePath, k.source, k.auxKey);
       if (hit !== undefined) {
+        if (revalidate) clearAnalysisFileCacheStale(filePath);
         return cloneAnalysisResult(hit);
       }
     }
@@ -349,8 +367,9 @@ export function analyzeFile(
         ],
       };
     }
-    if (!k.noCache) {
+    if (!k.noCache && !abortedAtEntry && !isEvalRuntimeAborted()) {
       analysisCacheSet(k.filePath, k.source, k.auxKey, result);
+      if (revalidate) clearAnalysisFileCacheStale(filePath);
     }
     return cloneAnalysisResult(result);
     }),

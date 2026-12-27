@@ -38,10 +38,13 @@ node scripts/check-heap-write-points.mjs --json     # 结构化报告
 slot-mutation 24；78 个 nearby-barrier、95 个 no-nearby-barrier，另有 11 个
 事务内部候选不计入 nearby 统计）；253 个侧表写（含本轮新增/迁移 codec 的写点）；
 63 个带模块级 Weak 表的模块，其中 15 个模块带 Weak 表 codec（另有
-`builtins/invariants.ts` 的 symbol 属性侧表），48 个模块无 codec；源内
-`registerHeapSideCodec` 共 **22 项 / 16 个 owner 模块**（含 `super-access` 新增
-2 项与 `class-registry` 新增 `array-subclass-bridged`；后者表从 `construct.ts`
-迁入以便由 `heap-transaction.ts` 已有的 side-effect import 加载）。
+`builtins/invariants.ts` 的 symbol 属性侧表），其余模块级 WeakMap/WeakSet/可变
+Map/Set 逐项分类在 `scripts/heap-side-table-classifications.json`（
+`heap-side-table-audit.test.ts` 强制新增未分类表失败）；源内
+`registerHeapSideCodec` 共 **32 项 / 19 个 owner 模块**（含 2026-12-25 新增的
+`fn-type-predicate` 及 `symbol-meta`/`domain-shared`/`fn-parent-name`/
+`known-empty-instance-ctor`/`fn-proto`/`fn-proto-obj`/`builtin-ctor-identity`/
+`proto-brand-spec`/`gen-proto`/`array-subclass-bridged` 等）。
 
 ## 2. 写屏障 API 与不变式
 
@@ -90,21 +93,24 @@ Map/Set 不走 `noteHeapWrite`：它们在 `collections.ts` 使用独立 per-arm
 （`beginCollectionFork` / `pushCollectionArm` / `popCollectionArm` /
 `endCollectionFork`），由 `$fork` / `$switch` 与 heap transaction 同步驱动。
 
-## 4. 已注册侧表 codec（22 项 / 16 个 owner 模块）
+## 4. 已注册侧表 codec（32 项 / 19 个 owner 模块）
 
 | 模块 | codec | 备注 |
 |---|---|---|
-| `abs-fn.ts` | `fn-impl` | 自定义 `merge`（一致取之，否则 baseline；merged 非 fn 则缺席）；symbol/Rare-impl 双载体 |
+| `abs-fn.ts` | `fn-impl`、`fn-type-predicate` | `fn-impl` 自定义 `merge`（一致取之，否则 baseline；merged 非 fn 则缺席）；`fn-type-predicate` 单调身份元数据随快照视图迁移（symbol/Rare-impl 双载体） |
 | `accessors.ts` | `accessors` | `fromMergedAlways` |
+| `builtins/ctor.ts` | `builtin-ctor-identity`、`proto-brand-spec` | 单调身份元数据（原型 brand→绑定规格）随快照视图迁移 |
 | `builtins/invariants.ts` | `invariants` | 自定义 `merge`（ext 取最严，flags 一致或保守回落；symbol 属性侧表） |
 | `class-mark.ts` | `class-mark` | 默认相等合并 |
-| `exec/runtime/containers/member.ts` | `array-expando` | 深拷贝 Map |
+| `exec/runtime/containers/member.ts` | `gen-proto`、`array-expando` | `gen-proto` 单调身份映射；`array-expando` 深拷贝 Map |
 | `exec/runtime/members.ts` | `replaced-proto` | 默认相等合并 |
 | `exec/runtime/url-live.ts` | `url-parent` | 默认相等合并（`URLSearchParams` → 父 `URL` 引用） |
-| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | 本轮新增；`noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（fail-closed），构造期 path-sensitive 限制见 §6.2 |
+| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | `noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（fail-closed），构造期 path-sensitive 限制见 §6.2 |
 | `key/instance-id.ts` | `fresh-instance-id`、`external-source` | 默认相等合并；external 同时标记 shape |
+| `key/symbol-id.ts` | `symbol-meta` | symbol id/description/abstract-key 元数据随快照视图迁移 |
+| `len-sharing.ts` | `domain-shared` | 域共享标记单调身份元数据 |
 | `objects.ts` | `null-proto`、`proto-table`、`instance-proto-table`、`user-fn-slot-owners` | 默认相等合并 |
-| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged` | 本轮新增 `array-subclass-bridged`（WeakSet 随原型槽回滚；见 §4.2） |
+| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged`、`fn-parent-name`、`known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj` | `array-subclass-bridged` 随原型槽回滚（见 §4.2）；fn 身份/原型驻留单调迁移 |
 | `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline、join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
 | `state/iter-meta.ts` | `iter-meta` | `exactLen`/`rest`/`abstractSeqElem` 元数据 + copy 迁移；分歧 fail-closed |
 | `state/iter-transaction.ts` | `iter-fork-state` | iterator fork 记录映射 |
@@ -198,7 +204,7 @@ Map/Set 不走 `noteHeapWrite`：它们在 `collections.ts` 使用独立 per-arm
 | `state/heap-birth.ts` | `birthSeqs`/`sharedObjs` | transaction-internal | 分配序号/共享标记，事务内部簿记（脚本已标 ti）。 |
 | `state/host-bridge.ts` | `hostFnAbsCache`/`hostFnKindRegistry`/`hostFnSigRegistry` | host/process boundary | 宿主函数稳定门面（`markHeapShared`）与转译种类/签名戳；宿主身份边界。 |
 | `abs-fn.ts`（次级） | `ctorProbeCache` | cache-only | 宿主函数 IsConstructor 探针缓存（函数内部槽不可变）。 |
-| `abs-fn.ts`（次级） | `fnTypePredicates` | shared/immutable | 源码声明的回调类型谓词（创建时一次写入）；`$copy` 未迁移见 §6.2，未复现 wrong-exact。 |
+| `abs-fn.ts`（次级） | `fnTypePredicates` | codec (`fn-type-predicate`) | 源码声明的回调类型谓词；2026-12-25 注册单调身份 codec，快照/回滚/合并保留声明元数据；`$copy` 未迁移见 §6.2，未复现 wrong-exact。 |
 | `objects.ts`（次级） | `fnImplIds`/`fromWriteReadCache` | cache-only | impl 身份编号（sum 去重键）/纯 `joinAbs` 读投影 memo。 |
 | `state/class-registry.ts`（次级） | `fnParentNames`/`knownEmptyInstanceCtors`/`fnProtos`/`fnProtoObjs` | shared/immutable | 匿名构造器伪父名/空体事实/函数 prototype 驻留与身份集；`fnProtos` 标记 `markHeapShared`，`fork-lazy-cache-identity.test.ts` 覆盖懒建原型；`$copy` 未迁移见 §6.2。 |
 | `exec/runtime/containers/member.ts`（次级） | `genProtoByFn`/`classMethodValues` | shared/immutable | 生成器原型/类方法值懒身份缓存（`markHeapShared`/fresh-instance id）；`fork-lazy-cache-identity.test.ts` 覆盖两例（旧文档“仍共享缓存可能滞留臂变异”已不准确，已更正）。 |
@@ -284,7 +290,8 @@ barrier 的就地写（需补 `noteHeapWrite`）。
      场景未复现错值，暂不扩 codec；若后续函数副本在臂间比较 `f.prototype === f.prototype`
      触发错误需补 `migrateFnProto` 或把 prototype 挂在随 shape 携带的槽。
    - `fnTypePredicates` / `knownEmptyInstanceCtors` 声明元数据不在 `$copy`
-     迁移；当前影响方向是保守降精度（谓词/空体快照），未见 wrong-exact。
+     迁移（heap snapshot/rollback 已由 `fn-type-predicate`/`known-empty-instance-ctor`
+     codec 覆盖）；当前影响方向是保守降精度（谓词/空体快照），未见 wrong-exact。
    - `genReturnAt` 生成器 abrupt-return 闭包不在 `$copy` 迁移；for-of/break/
      finally 复现用例仍精确，保留观察。
    - `selfAbsByBody` 若首次编译发生在 arm 内，其缓存的 self Abs 未标
@@ -308,7 +315,9 @@ barrier 的就地写（需补 `noteHeapWrite`）。
 3. 新值语义侧表在 owner 模块注册 `registerHeapSideCodec`（含 capture/restore，
    必要时 merge/equal/fromMergedAlways），并确保 `heap-transaction.ts` 的
    side-effect import 能加载到 owner（无环叶子优先）。表变更前先 `noteHeapWrite`
-   且在 capture 前完成 baseline（注意 marker 与槽位同一快照）。
+   且在 capture 前完成 baseline（注意 marker 与槽位同一快照）。其他新增模块级
+   WeakMap/WeakSet/可变 Map/Set 必须在 `scripts/heap-side-table-classifications.json`
+   分类（`heap-side-table-audit.test.ts` 会拒绝未分类表；纯缓存不改入事务）。
 4. 运行 `node scripts/check-heap-write-points.mjs --verbose` 复核新增/残留候选，
    更新本文 §1、§4、§4.1、§6 的分类与残余说明；不要把它加入失败门禁，除非
    清单已清零。

@@ -16,7 +16,7 @@ import type { Abs } from "../../abs.ts";
 import { abs, unknown, never, litValue, strLit, isAbsLike, numLit, markArrayView } from "../../abs.ts";
 import { assertNeverShape } from "../../check/shape-kinds.ts";
 import { joinAbs, objOf, getSlot, setSlot, setInstanceProto, type Slot } from "../../objects.ts";
-import { markFreshInstance } from "../../key/instance-id.ts";
+import { markFreshInstance, retagFreshInstance } from "../../key/instance-id.ts";
 import { hostBuiltinCtorOf, evalClassChain, isBuiltinProtoName } from "../runtime/members.ts";
 import {
   protoBrandAbs,
@@ -50,6 +50,8 @@ import { typedArrayElementOf, numPrim } from "../../builtins/shared.ts";
 import { $set } from "../runtime/containers/guarded-entry.ts";
 import { asAbsVal, callAtFunctionBoundary, clearStaleTermPred, NudoThrow } from "../../state/runtime-state.ts";
 import { noteHeapWrite } from "../../state/heap-barrier.ts";
+import { activeEvalRuntimeBudgetCount } from "../../state/eval-runtime-budget.ts";
+import { runtimeStepBoundary } from "../../state/eval-runtime-guard.ts";
 import { pushCtorFrame, popCtorFrame, withNewTargetReset, throwStrictWrite } from "../../state/runtime-state.ts";
 import { $call, routeApplyThrows } from "../call.ts";
 // 直连 calls.ts（不经 barrel）：原单文件（declare.ts）拓扑中本导入伴随
@@ -991,6 +993,7 @@ export function $new(
   args: Abs[],
   typeHint?: Abs,
 ): Abs {
+  if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
   // BUG-368：host 面的 `Array` 是原生函数（非 Abs）⇒ 类型实参提示在
   // 宿主分支会被丢掉。按名折叠到同一构造器模型。
   if (typeHint && typeof cls === "function" && cls.name === "Array") {
@@ -1467,7 +1470,7 @@ export function $new(
     }
     // R2b：每次 new 产出新实例——brand 形打新鲜实例标（=== 折 false；
     // 构造器 return 既有对象时重打只改该 Abs 引用的 id，别名恒等不受影响）
-    return inst.shape.k === "brand" ? markFreshInstance(inst) : inst;
+    return inst.shape.k === "brand" ? retagFreshInstance(inst) : inst;
   } finally {
     popCtorFrame();
   }

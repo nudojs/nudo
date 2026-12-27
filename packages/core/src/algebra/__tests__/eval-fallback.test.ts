@@ -355,6 +355,67 @@ export function f() { return 1; }`;
     expect(records[0]!.line).toBe(2);
   });
 
+  it("模块体 try/catch 内直调依赖函数抛出：进入原生 catch，不吸收、不记诊断", () => {
+    // 顶层 try 的 $tryMark 必须生效（模块体有独立退出作用域）⇒ 吸收守卫
+    // 看到用户 try 帧，NudoThrow 交给原生 catch 吸收。
+    const src = `import { boom } from "${DEP}";
+let v;
+try { v = boom(); } catch { v = "caught"; }
+export function f() { return v; }`;
+    const records: Array<{ name: string; cause: string }> = [];
+    setModuleInitThrowCollector((t) => records.push(t));
+    let run: Record<string, unknown> | undefined;
+    try {
+      run = withModules(src);
+    } finally {
+      setModuleInitThrowCollector(null);
+    }
+    expect(run).toBeDefined();
+    expect(litValue(callTranspiledExportFull(run!, "f", []).result)).toEqual({
+      ok: true,
+      value: "caught",
+    });
+    expect(records).toHaveLength(0);
+  });
+
+  it("模块体 try/catch 包裹本地抛出函数：catch 生效（对照）", () => {
+    const src = `function local() { throw new TypeError("user"); }
+let v;
+try { v = local(); } catch { v = "caught"; }
+export function f() { return v; }`;
+    const run = withModules(src);
+    expect(run).toBeDefined();
+    expect(litValue(callTranspiledExportFull(run!, "f", []).result)).toEqual({
+      ok: true,
+      value: "caught",
+    });
+  });
+
+  it("模块体嵌套 try + catch 重抛：外层 catch 吸收，不泄漏 try 标记", () => {
+    const src = `import { boom } from "${DEP}";
+let v;
+try {
+  try { v = boom(); } catch (e) { throw e; }
+} catch {
+  v = "caught";
+}
+export function f() { return v; }`;
+    const records: Array<{ name: string; cause: string }> = [];
+    setModuleInitThrowCollector((t) => records.push(t));
+    let run: Record<string, unknown> | undefined;
+    try {
+      run = withModules(src);
+    } finally {
+      setModuleInitThrowCollector(null);
+    }
+    expect(run).toBeDefined();
+    expect(litValue(callTranspiledExportFull(run!, "f", []).result)).toEqual({
+      ok: true,
+      value: "caught",
+    });
+    expect(records).toHaveLength(0);
+  });
+
   it("对照：用户代码自己的顶层确定抛仍中止装载（不吸收）", () => {
     const src = `function local() { throw new TypeError("user"); }
 local();

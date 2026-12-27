@@ -12,7 +12,7 @@
 | standard | `nudo export --format standard`；`@nudojs/standard`（`projectStandard`） | 0.x | 实验（pre-1.0；minor 可破坏） |
 | migrate | 独立 CLI `nudo-migrate`；`@nudojs/migrate` | 0.x | 可选独立工具；pre-1.0；不是 `nudo` 动词，也不属于 `--format` |
 
-三种校验器投影（guard / schema / standard）输入同一份 `EntrySemantics[]`（`resolveEntrySemantics` / `resolveEntrySemanticsForContract` + `normalizeProjectionAbs` 的共享语义决策层），支持检查与递归遍历只来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs`；各投影只实现自身输出语法，不重新决定 observed vs contract 优先级、widen、tuple 折叠、optional/nullish 或诊断策略。
+三种校验器投影（guard / schema / standard）输入同一份 `EntrySemantics[]`（`resolveEntrySemantics` / `resolveEntrySemanticsForContract` + `normalizeProjectionAbs` 的共享语义决策层），支持检查、Pred 识别与递归遍历只来自 `@nudojs/guard` 的 `analyzeProjectionEntry` / `walkProjectionAbs` / `analyzeProjectionPredicate`；各投影只实现自身输出语法，不重新决定 observed vs contract 优先级、widen、tuple 折叠、optional/nullish 或诊断策略。
 
 ## 2. 校验器投影支持矩阵（guard / schema / standard 同一子集）
 
@@ -24,8 +24,9 @@
 | 字面量 | 有限 `number` / `string` / `boolean` / `bigint` 精确相等；`null` / `undefined` |
 | 声明 `any` | 无条件接受（仅语义层标记为声明 any 时；裸 any 仍诊断） |
 | `never` | 无条件拒绝 |
+| Abs `Pred`（节点级约束） | 共享 `packages/guard/src/support.ts` 识别并渲染受支持子集：`true`/`false`；`eq`/`ne`（节点自身项与字面量；`===` + NaN 同字面量、`-0 === 0`，不做 `Object.is`）；数值 `lt/le/gt/ge`（节点自身项与数字字面量，保持 JS 严格比较、NaN 不满足关系界）；`length(own) op literal`（`op` 含 `eq/ne/lt/le/gt/ge`；string/array 长度，`.min/.max/.length` 的编码）；`typeof`（own 项）；`assumeFinite`（own 项）；`startsWith`/`endsWith`；以及 `and`/`or`/`not`。参数/返回/嵌套槽均可携带（契约参数在 `contractParam` widen 后保留谓词注记）；guard/standard 内联同一 JS 表达式，schema 用同一表达式包 `.superRefine`。不支持的 Pred/项/畸形形式按共享 `unsupported` 诊断整条 entry fail-closed，绝不静默忽略。 |
 | `sum`（联合） | 任一臂通过；任一臂不支持则整个 entry fail-closed |
-| `arr` | `Array.isArray` + 逐元素校验；长度任意 |
+| `arr` | `Array.isArray` + 逐元素校验；长度任意（节点 Pred 长度界另由 Pred 行约束） |
 | 定长 `tuple` | 长度精确匹配 + 逐位校验；`holes` 固定前缀洞位要求 `!(i in v)`（显式 `undefined` / 有值拒绝），非洞位逐位校验 |
 | 带 rest 的 `tuple` | 长度下界 + 固定位逐位 + rest 段逐元素 |
 | 普通对象 `obj` | 非 null、非数组对象；按结构校验声明的自有槽位（必填键存在、可选键缺失允许/存在时校验）；允许额外自有键（`open` 仅用于分析层键集完整性）；`__proto__` 按自有属性处理（zod 走 `z.preprocess` 剥离继承属性） |
@@ -48,7 +49,7 @@
 
 **契约层 P1.2.5 接入（2026-12-22）**：`rel(op, name)` 是 check 专用证明义务，不是运行时谓词。`resolveDtsContractFace` 把有效契约里带 `relational` 的槽（参数 / 返回 / overload 臂，按声明序）记为 `relational: ["<slot>: rel(...)"]` 并随 `EntrySemantics` 传入三面；共享 `analyzeProjectionEntry` 在 path `entry` 报 `unsupported`，整条 entry 生成 fail-closed 产物（不再静默降级为只查 `number` 域），CLI `nudo export --format guard|schema|standard` 因此 exit 1 且不落盘。dts 不变：域类型 `number` + `Contract:` JSDoc 注释（TS 无法表达数值关系）。
 
-**契约层 P1.2.8 接入（2026-12-22）**：`string().startsWith(s)` / `.endsWith(s)` 是 Pred 级字符串模式谓词（非字符串链抛错）；check 对字面量实参与字面量返回值判定前缀/后缀，蕴含规则只覆盖「更紧同类模式 / 字面量 / `eq` 字面量」，符号字符串保持 unproven；dts 发射模板字面量类型（`` `on${string}` `` / `` `${string}.md` ``，两者并存为交集），guard/schema/standard 忽略该谓词、只按 `string` 域校验（与其它 Pred 同口径）。
+**契约层 P1.2.8 接入（2026-12-22）**：`string().startsWith(s)` / `.endsWith(s)` 是 Pred 级字符串模式谓词（非字符串链抛错）；check 对字面量实参与字面量返回值判定前缀/后缀，蕴含规则只覆盖「更紧同类模式 / 字面量 / `eq` 字面量」，符号字符串保持 unproven；dts 发射模板字面量类型（`` `on${string}` `` / `` `${string}.md` ``，两者并存为交集）。guard/schema/standard 自 2026-12-27 起经共享 Pred 子集校验该谓词（非字符串拒绝；不支持的 Pred 形式整条 entry fail-closed）。
 
 **契约层 P1.2.7 接入（2026-12-22）**：`array(...).readonly()` / `tuple(...).readonly()` 在非字段位置降级为 Abs `arr`/`tuple` 的 `readonly: true`；dts 发射 `readonly T[]` / `readonly [...]`（参数/返回/嵌套位保留标记）；三面运行时校验器忽略 readonly（仍校验值域）。check 在 body 求值期对 readonly 目标（对象字段、`array()/tuple()` 只读容器）上的对象写、`delete`、下标写、`length` 写与数组 mutator 调用报 error `nudo:readonly-write`，不改变运行时结果（与 TS `readonly` 同口径）。
 
@@ -56,7 +57,7 @@
 
 ### 不支持（显式 error 诊断 + 该 entry fail-closed）
 
-`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名；未配置 `brandRegistry` 时自定义 brand 名同样 fail-closed）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、携带 check-only 关系义务（`rel` / `@nudo:contract return > x`）的 entry、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
+不支持的 Abs `Pred`（非节点自身项、未知 app 项/函数如 `.int()` 的 `eq(x % 1, 0)`、畸形 `and/or/not`/`typeof`/前缀后缀形式、非法字面量类型等）、`unknown` / 非声明 `any`、未列入支持集合的 `brand`（用户/局部类实例如 `Counter`、带泛型实参的名字如 `Map<string, number>`、`ctor` 构造器形 brand、未知品牌名；未配置 `brandRegistry` 时自定义 brand 名同样 fail-closed）、对象 `view` / `internal` / `symbolKey` 槽、对象 `index` 的非 primitive `string`/`number` key 形状（如 `unknown`/`any`/`symbol`/对象/字面量 key）、未列入支持集合的 `eff` 种类、环或深度 > 64、`hof` 签名、携带 check-only 关系义务（`rel` / `@nudo:contract return > x`）的 entry、畸形 rest 绑定（非 `array` / 非末位 / 可选 rest）、畸形字面量、空 entry 名。
 
 各面 fail-closed 产物形态（不会生成放行任何值或部分校验器）：
 
@@ -83,14 +84,15 @@
 
 | 输入 / 路径 | 权威与行为 | 失败关闭 |
 |---|---|---|
-| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts`，`--dts-authority auto\|tsc`（默认） | `.d.ts` 唯一权威 = TypeScript 编译器 emit；nudo 只补充观测不到导出的事实（tsc 声明保留，nudo 未观测值导出列在 `unobservedExports`） | 无法解析 `typescript` 或 tsc 发射失败 ⇒ exit 1，不写回退产物 |
-| `--dts-authority nudo`（TS 输入的 legacy-only 通道） | 纯 Abs 观测输出，不承诺还原 `namespace` / `enum` / 重载 / 泛型约束 / TS 注解原文；模块 marker 行后落 `// nudo:dts-authority nudo — <原因>` 台账 | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；产物仍需通过 dts 有效性闸门 |
-| JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts` | `--dts-gate on`（默认）强制产物自编译通过；`typescript` 不可解析时 fail-closed 或按 CLI 契约记 `note:`，不把非法产物当作有效声明 |
+| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts` | 同 JS 输入：Abs + `SemanticIndex` + contract → 最小合法 `.d.ts`（不读 TS 类型注解、不加载 `typescript`、无 tsc 权威 / 有效性闸门） | TS 专有导出（`interface` / `type` / `enum` / `namespace` / 类型再导出 / `export default interface|type`）不发布，stderr 与 `--json` 的 `unpublishedExports` 点名；投影诊断 fail-closed |
+| JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts`（与 TS 输入同一投影路径；不加载 `typescript`） | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；不提供运行时自编译闸门 |
 | 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2/P2.7/P2.13） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、`klass` → `declare class`（constructor/实例/静态/`@deprecated`，方法 `This` 解析为类名）、普通对象袋递归为对象类型、值约束 `const`、escape marker（含 `deprecated` → `@deprecated`）、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 任意非约束值/非法对象袋/非法导出名 `nudo:contract-not-projectable`；加载/语法/非法 marker/非法 `klass` 形态 `nudo:contract-load`；诊断非空不输出/不落盘；类值不走 `klass` 不猜测为 class |
 
-- **TS-only legacy 条目**：只可能在显式 `--dts-authority nudo` 通道出现的 7 条旧残余（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`，详见 `plans/2026-12-05-dts-authority-and-host-parity.md`）按 legacy-only 记档，不再承诺补齐；`--dts-authority auto` 下 TS 族输入不再经过该通道，默认由 tsc 权威覆盖。TS 族输入的 tsc 声明若含 nudo 未观测到的值导出，保留 tsc 声明并列入 `unobservedExports`。
-- **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；`--dts-authority` / `--dts-gate` 只作用于 dts；非法组合为用法错误（exit 1）。不提供 `--format all`。
-- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export`、[`limitations.md`](./limitations.md)「`.d.ts` 权威与纯 JS 推断通道」与 [`2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)。
+- **TS-only 导出**：TS 族输入与 JS 输入走同一条 Abs/contract 投影；`interface` / `type` / `enum` / `namespace` / 类型再导出不发布，逐一点名在 stderr 与 `--json` 的 `unpublishedExports`（同名已有运行时值导出时不报告）。历史 legacy-only 条目（`BUG-437 / 454 / 461 / 472 / 482 / 493 / 502`）按 legacy-only 记档，不再承诺补齐。
+- **JS 通道投影细则（2026-12-15 第二轮）**：TS1016 可选参数后跟必填参数在 JS 类发布 `T | undefined`；稀疏元组洞发布 `undefined`；类计算键（字面量 const / well-known symbol / 数字键）与未导出 unique symbol const 的 `declare const` 同步补齐；无注解 getter 的观测类型只在唯一 `return` 时采用；`Record<字面量联合, V>` 发布有限槽；`keyof` 与产物面不发布运行期不存在的字符串 symbol 键（展示面按 `@@iterator` 投影契约渲染）。
+- **契约 `eff` dts 投影**：`eff("promise", inner)` → `Promise<inner>`；`eff("generator", inner)` → `Generator<inner>`（同步单参形式；异步/双向 `TReturn`/`TNext` 无契约槽，实际生成器对象按观测 facets 投影 `Generator<yield, return, next>` / `AsyncGenerator<...>`）。
+- **旗标组合**：`--include-return on|off`、`--dialect zod` 只作用于校验器格式；不提供 `--format all` 或 dts 权威/有效性闸门旗标。
+- 细节见 [`cli-semantics.md`](./cli-semantics.md) §`export` 与 [`limitations.md`](./limitations.md)「`.d.ts` Abs/contract 单向投影」。
 
 ## 4. migrate 面（独立可选 0.x 工具）
 
@@ -105,16 +107,16 @@
 
 | 面 | 状态 / 开关 | 冻结与发布口径 |
 |---|---|---|
-| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub`（`@nudojs/core/exec`）+ `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=1` | **实验，默认关闭**；仅显式开启时转译产物才引用/导入这些名字，默认产物逐字不变 | 刻意列入 `public-api.snapshot.json` 只为让误增/误删可见；**不受 `./exec` 冻结承诺保护**，可在正式 Phase 4 决策前随 changeset 改名/移除。Phase 4 全量 cell 化仍暂缓 |
+| `$cellNew`, `$cellGet`, `$cellSet`, `$cellPostUpdateAdd`, `$cellPostUpdateSub`（`@nudojs/core/exec`）+ `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` / `NUDO_CELL_PROTOTYPE=0` | **默认开启（2026-12-25 store-passing 重写）；`cellPrototype:false` / `NUDO_CELL_PROTOTYPE=0` opt-out** | cell helper 仅在源含可 cell 化绑定时按需导入；仍不受 `./exec` 冻结承诺保护，可在后续 changeset 调整。 |
 | guard / schema / standard 0.x | 实验 pre-1.0，支持矩阵见 §2 | minor 可破坏；不承诺与 1.x 同等兼容 |
 | inlay / template / denote / language 等渲染面 | 实验性展示辅助（`packages/core/PUBLIC_API.md`） | 无兼容承诺；不进入分析/校验决策 |
-| `--dts-authority nudo` | TS 输入 legacy-only 观测通道 | 不承诺还原 TS 专有表面；失败关闭 / 产物 gate 仍适用 |
 
 ## 6. 已接受的语义边界（不是静默跳过）
 
 - **生成器体时间轴**：线性安全体已编译为真挂起（`function*` + `$gen(..., live=true)`）；fallback 体（分支/循环/try/`yield*`/async generator）仍在首次消费点收集，外层绑定写按 yield 段号回放，显式 throw/may-throw 按段或保守首段记录。**未闭合**：fallback 体内任意宿主调用的非绑定副作用仍在首次消费点执行（全量 CPS 未做）。见 [`generator-laziness.md`](./generator-laziness.md)。
-- **fork 臂内动态被调写词法绑定**：无法静态证明被调写集时以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值；`cellPrototype` 原型只作为默认关闭的实验 flag 保留。
+- **fork 臂内动态被调写词法绑定**：默认 cell 化覆盖捕获可变绑定、classic `for`/catch/host 导出后，动态被调写这些位置由 EvalStore 事务隔离；显式 `cellPrototype:false` / 未覆盖绑定形态仍以 `nudo:unsupported-syntax` 局部降级（`fork-dynamic-callee` / `fork-dynamic-callee:eval` / `fork-callee-shadowed` / `fork-callee-budget`），不输出自信错值。
 - **未支持语法 / 显式逃生**：`using`、类 `accessor`、装饰器、合并 `namespace` 等局部降级并报 `nudo:unsupported-syntax`；`@nudo:skip` / 侧车 escape / `// @nudo:opaque` 是显式逃生，均不静默跳过。见 [`limitations.md`](./limitations.md)。
+- **可选原型名槽的 dts / zod 输出不对称（D5=B）**：`Object.prototype` 成员名（如 `toString` / `valueOf` / `constructor`）作可选槽时，dts 按 TS 表观规则发布 `<T> | Function`；schema/zod 的 `z.output` 保持声明域 `T | undefined`（不合成 `Function` 断言）。guard/standard/运行时校验器对缺席可选键统一按自有属性判定。该 dts/zod 输出侧不对称按文档化边界接受，不做机制类型断言同步。
 - **React / JSX 边界**：分析语法转换由项目工具链完成（Babel 配置及隐式注入的内部插件，或无 Babel 配置时的 Vite/esbuild / tsup / SWC），`@nudojs/core` 不内置 JSX lowering 或 React hooks/元素模型；缺失的运行时框架语义由项目侧宿主模型或独立适配包提供，无法建模时诚实报 `unknown` warning。
 
 ## 7. 变更纪律

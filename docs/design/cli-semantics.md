@@ -3,7 +3,7 @@
 > Status: **landed** — product CLI verbs, L2 entry-may-throw, any≠unknown display, test case reports, check JSON.
 > Primary verbs: `check` / `test` / `contract` / `export` / `health`.
 > Harvest is **not** a product verb — analysis auto-fills `@types` modules; env-package generation uses `@nudojs/harvester`.
-> Product flags: `--from`, `test --freeze`, `test --both-paths [--only]`, `export --format dts|guard|schema|standard` + `export --out`, `--include-return on|off`, `--dialect zod`, `--dts-authority auto|tsc|nudo`, `--dts-gate on|off`.
+> Product flags: `--from`, `test --freeze`, `test --both-paths [--only]`, `export --format dts|guard|schema|standard` + `export --out`, `--include-return on|off`, `--dialect zod`.
 > Abs 架构真源：[`kernel-merge.md`](./kernel-merge.md)。
 > 限制与路线图：[`limitations.md`](./limitations.md)。
 
@@ -22,7 +22,7 @@
 5. **门禁只出现在带门禁语义的命令上**（exit 1）。
 6. **Debug 能力可以存在，不得占据一级 help**。
 7. **`any` 与 `unknown` 在产品语义上永不混用**（见 §2）。
-8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 重载 / 可选形参 `?` 的可选位，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景读取：`nudo contract --from-dts`（草稿来源）、`nudo export --format dts` 的 tsc 权威通道、LSP 导航 / 局部重构展示原文。需要表达 TS 可选形参时只能走显式侧车：`contract --from-dts` 草稿保留 `.optional()`，审阅并接受进运行时侧车后才生效；分析路径没有启用 TS 注解语义的开关。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
+8. TS 输入按纯 JS 语义分析：类型注解在解析期剥除，不进入入口 Abs / 返回域 / 局部声明 / 断言 / type predicate / 重载 / 可选形参 `?` 的可选位，也不产生 `nudo:annotation-unresolved`。同形 `.ts` 与剥除注解的等价 `.js` 必须给出相同的 `check` / `test` / 投影结论；注解只在显式场景作为类型证据读取：`nudo contract --from-dts`（草稿来源）；`nudo export --format dts` 不读类型注解。LSP 导航 / 局部重构基于 Babel AST 与 Abs/SemanticIndex，不调用 TypeScript 编译器、不把注解作为类型语义。需要表达 TS 可选形参时只能走显式侧车：`contract --from-dts` 草稿保留 `.optional()`，审阅并接受进运行时侧车后才生效；分析路径没有启用 TS 注解语义的开关。CI 门禁是 `nudo check` 本身，不冒充 `tsc --noEmit`；check 成功时仍打印 signatures（不能静默）。
 
 ---
 
@@ -68,6 +68,7 @@ issues
 - 入口无约束参数显示 **`any`**，不得显示 `unknown`。
 - 推导失败显示 **`unknown`** + conf 标注，并触发引擎债相关诊断。
 - throws 域必须上屏。
+- 类型文本是 **Abs 记法**（如 `promise<inner>`、字面量 `NaN` / `Infinity` / `-0` 保真），不是 TypeScript 类型语法；TS 声明看 `nudo export --format dts`。
 
 #### `test` 默认输出（观察 = case 报告）
 
@@ -92,19 +93,25 @@ assertions
 | `nudo check` | Day 0 / CI 门禁；默认打印 signatures + L2 entry may-throw |
 | `nudo test` | case 报告 + 声明断言；`--from` 注入使用处；`--freeze` 固化见证 |
 | `nudo contract` | 打印 / `--draft` / `--emit` 侧车契约；`--from` 供域证据；**`--from-dts`** 逆向 `.d.ts`/TS 注解 → `@nudo:draft`（草稿 `.nudo.draft.ts`，接在源声明/TS 源旁，**不执法**；审阅后复制进运行时 `*.nudo.ts` / `*.nudo.js` 侧车才是 L1；支持 `.d.mts`/`.d.cts`/`.mts`/`.cts` 与目录/包输入，TS 无类型标注可选形参保留 `.optional()`；`export default <本地声明>`/`export =` 解析本地声明投影为 `default`，具名 default 类以本地类名作为类/方法侧车键，类方法/构造器重载与顶层函数同口径合并并计入 `skipped`）；`--json` 覆盖 print / `--draft` / `--emit` / `--from-dts`（顶层恒为数组；`--from-dts` 元素含 `files`/`inputs`、`draftPath`/`draftSource`/`diff`、`acceptTargets`、`stats`（projectable/skipped）、`exports`、`requested`/`dryRun`/`changed`/`draftable`/`written`/`refused` 状态；路径/用法错误进 `pathErrors[]`） |
-| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts`；校验器格式成对写 `<stem>.nudo.<format>.js` + 兄弟 `<stem>.nudo.<format>.d.ts`）；`dts`：TS 系列输入权威 = TypeScript 编译器 emit（`--dts-authority auto/tsc`），nudo 通道仅在回流场景（显式请求 / CJS 风格 TS 输入）启用，tsc 声明里有 nudo 未观测到的值导出时保留 tsc 的声明；JS 输入与回流通道的产物都过有效性闸门（`--dts-gate`，默认 on）；`typescript` 不可解析或声明 emit 失败时 fail-closed（不落盘，exit 1）；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
+| `nudo export` | 一次性投影：`--format dts\|guard\|schema\|standard`（默认 `dts`；不提供 `--format all`）；`--out` 写出目录（`<stem>.d.ts`；校验器格式成对写 `<stem>.nudo.<format>.js` + 兄弟 `<stem>.nudo.<format>.d.ts`）；`dts`：TS/JS 输入走同一条 Abs/contract 单向投影（不读 TS 类型注解，不加载 `typescript`，无 `tsc` 声明权威/有效性闸门）；TS 专有导出（interface / type / enum / namespace / 类型再导出）不发布，在 stderr 与 `--json` 的 `unpublishedExports` 点名；`guard` / `schema` / `standard` 共享语义入口层，`--include-return on\|off`（默认 on）仅三者有效，`schema` 仅 `--dialect zod`，不支持 entry 产生投影诊断并 fail-closed（不发布产物、exit 1） |
 | `nudo health` | 分析错误 + 固化漂移（`--from` 再固化使用处证据并报 drift；`--from` 需显式 paths——不再默认扫 cwd，无 paths 时为 usage error）；`--watch` 可选 |
+
+`nudo health` 只收**分析错误 + 固化漂移**；装载期必抛（`module-throw`）的产品裁决归 `nudo check`，不是 health 的失败判据。
 
 `nudo contract --api-docs <paths…> [--out <file>] [--json]`：从导出契约表面生成确定性 Markdown API 文档（与 `nudo contract` 打印同一批条目；省略本地辅助函数、包含并标注 `implicit`；路径/侧车/分析错误与不可满足导出契约 fail-closed exit 1 且不写 `--out`；`--out` 原子写盘并创建父目录；`--json` 输出 `{ ok, files[], out?, written?, pathErrors?, targetErrors?, diagnostics? }`）。
 
 `nudo contract --registry <paths…> [--out <file>] [--json] [--trusted]`：从包目录（或其 `package.json`）与显式 `*.nudo.js` / `*.nudo.mjs` 构建确定性 JSON 契约注册表（`nudo-contract-registry-v1`）。包输入复用 `--health` 的 manifest 扫描（`nudo.contracts` / `exports.nudo`、`files`、`contractApiHashes`），缺失/非法声明、加载错误与期望 hash 不匹配 fail-closed exit 1 且不写 `--out`；显式文件附带最近包 name/version。条目按 file/subpath 排序，含 `apiHash`/`declaredApiHash`/`apiHashMatches`/`fingerprint` 与逐导出 `{ exportName, kind, hash, display, deprecation? }`；`--json` 输出 `{ ok, schema, entries[], out?, written?, pathErrors?, diagnostics? }`（诊断带 `actions[]`），`--out` 仅在 ok 时原子写入 `{ schema, entries }`。
+
+`nudo contract --accept <draft...> [--write] [--dry-run] [--force] [--json]`：把审阅后的 `*.nudo.draft.js` / `*.nudo.draft.ts` 显式提升为同源正式侧车（剥离 draft 头部；默认预览，写入前经 `execNudoModule` + `isNudoConstraint` 校验，已有目标需 `--force`；绝不改源码 / 草稿 / `package.json`；与其它契约模式互斥）。
+
+`nudo export --brand-registry <specifier>`：guard / schema / standard 面对自定义 `brand(name, ...)` 的消费者谓词注册表（非空模块 specifier；对 `dts` 或空值为用法错误）。生成的校验器模块 import `__nudoBrands` 并按名调用 `__nudoBrands[name](v) === true`，缺导出 / 非函数 / 抛错 fail-closed；契约本身不序列化 JS，包契约不能自注册。
 
 ### 1.3 exit code 契约
 
 | 命令 | exit 1 |
 |------|--------|
 | `nudo init` | 用法 / IO 错误（无 package.json、目标 package.json 非法 JSON、**遮蔽祖先可继承配置**、**越界写容器根**、非法 `--project-env`、已有不同非空 `nudo.env` 冲突、`--write-react-model` 路径越界/已有不同内容）；幂等重跑 exit 0 |
-| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：dts 权威失败（fail-closed，不落盘）、nudo 通道 `.d.ts` 未过 dts 有效性闸门，或 `guard` / `schema` / `standard` 任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态）；`--api-docs` 路径/侧车/分析错误、不可满足导出契约或 `--out` 写盘错误也 exit 1；`--registry` 路径错误、manifest/加载/API hash 错误或 `--out` 写盘错误也 exit 1 |
+| `export` / `contract`（只读） | 用法 / IO 错误；`export` 另加：任一投影诊断（fail-closed，不发布产物）；`contract --from-dts --write` 拒绝覆盖既有不同草稿、人工改过草稿、无可写导出或写盘守卫拒绝时也 exit 1（`--json` 下仍输出合法 JSON 并携带 refuse/errors 状态）；`--api-docs` 路径/侧车/分析错误、不可满足导出契约或 `--out` 写盘错误也 exit 1；`--registry` 路径错误、manifest/加载/API hash 错误或 `--out` 写盘错误也 exit 1 |
 | `check`（含 `--abs` / `--json`） | 任一 error 级诊断（L1 或未 ignore 的 L2）；`--abs` 是观察面，**不是**关 CI 的旁路；路径/IO/语法错也 exit 1（`--json` 下并入 `pathErrors` 且 `ok:false`；语法错人类面为 tsc 风格 `path:line:col` 块） |
 | `check --isolated` | 同普通 `check`（子进程退出状态原样透传）；冲突旗标 / 启动或运行时权限能力不支持时 usage/启动错误 exit 1（fail-closed，不退回进程内分析） |
 | `check --fix[ --write]` | 物化后**残余** error 级诊断 > 0（物化前的 error 不直接挡 exit——能被 [fix]/[adjust] 吃掉的已落盘计划）。**dry-run 反映磁盘未变的真实门禁状态**（计划中尚未应用的 error 仍计入残余，CI 门禁不因「可修」转绿）；`--write` 反映应用后剩余。`--fix` 与 `--json` / `--abs` / `--gha` / `--gitlab` / `--watch` / `--verbose` / `--from` / `--what-if` 组合为 usage error（物化面不与观察/机器面组合） |
@@ -131,6 +138,7 @@ CI 门禁只认 `check`（及 `test` 的声明断言、`health` 的 drift）。
 | `--ignore-throws <names>` | L2：忽略这些入口 may-throw 类型名（`TypeError,RangeError`） |
 | `--entry-throws <mode>` | L2：`error` \| `warning` \| `off`（默认 `error`；**显式值压过** `--profile`） |
 | `--profile <adoption\|near-strict\|strict>` | 门禁**命名档**（默认 `strict`）。`near-strict` ≡ 有显式契约（侧车 `fn(...)`/`@nudo:contract`/`@nudo:throws`）入口 L2 `entryThrows: error`、未约束入口降 warning（`nudo:module-throw` 保持 error）；`adoption` ≡ 全入口 L2 `entryThrows: warning`（迁移档）；`strict` ≡ 今日默认。**不吞 L1**：契约违例始终 error |
+| `--lint` | 从 Abs 签名派生 warning 级类型 lint：`nudo:lint-unconstrained-param`（导出形参仍为无约束 `any`）与 `nudo:lint-unknown-inference`（形参 / 返回位含推导失败 `unknown`）；不改变退出码，未传旗标零变化；lint issue 为 live-only（不写入 check 缓存）；不可与 `--fix` 组合 |
 | `--quiet` | 压 signatures 段（大仓 CI 日志降噪）：issues + summary + 门禁 exit 语义不变；成功且零 issue 时只打一行摘要（`文件 + OK + 计数`）。仅人类文本面——`--json` / `--gitlab` 机器契约不受影响 |
 | `--explain-unknown` | ABS-02：人类报告后追加 `unknown` / `any` 来源清单（预算截断 / 缺 env / 未建模构造 / 求值失败 / 无契约 / 显式 any / 推断失败）。纯观察面（旁路，不进 Abs / 键 / 缓存）：默认输出逐字节不变；`--json` / `--gitlab` 不动 |
 

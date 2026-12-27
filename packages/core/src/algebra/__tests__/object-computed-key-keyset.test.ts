@@ -9,9 +9,10 @@
  * （arr(string) + partial），不钉标记位本身。
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { str, strLit, num, litValue, type Abs } from "../abs.ts";
-import { call, resetEngineCaches } from "./eval-helpers.ts";
-import { keySetIncompleteAbs } from "../objects.ts";
+import { str, strLit, num, numLit, litValue, anyAbs, unknown as unknownAbs, type Abs } from "../abs.ts";
+import { call, effects, resetEngineCaches, throwsError } from "./eval-helpers.ts";
+import { keySetIncompleteAbs, markNullProtoObj, objOf } from "../objects.ts";
+import { $forInKeys } from "../exec/runtime/containers/for-in-keys.ts";
 
 /** 结果是否为 `string[]` 的诚实 partial（键集不完备的键家族折叠） */
 function isPartialStringArr(a: Abs): boolean {
@@ -164,6 +165,32 @@ function tupleParts(a: Abs): Abs[] | undefined {
 /** prim 的 type（非 prim ⇒ undefined） */
 function primTypeOf(a: Abs | undefined): string | undefined {
   return a?.shape.k === "prim" ? (a.shape as { type?: string }).type : undefined;
+}
+
+/** 值域里的 prim 类型集合（sum 递归展开） */
+function primTypesOf(a: Abs | undefined): string[] {
+  if (!a) return [];
+  if (a.shape.k === "sum") {
+    return [...new Set((a.shape as { members: Abs[] }).members.flatMap(primTypesOf))];
+  }
+  const t = primTypeOf(a);
+  return t === undefined ? [] : [t];
+}
+
+/** obj 的索引签名（非 obj / 无 index ⇒ undefined） */
+function indexInfoOf(a: Abs): { key: Abs; value: Abs; fromWrite?: boolean } | undefined {
+  return a.shape.k === "obj"
+    ? (a.shape as { index?: { key: Abs; value: Abs; fromWrite?: boolean } }).index
+    : undefined;
+}
+
+/** 值域（sum 递归）是否含 undefined 字面量成员 */
+function hasUndefinedMember(a: Abs): boolean {
+  if (a.term?.op === "lit") return a.term.value === undefined;
+  if (a.shape.k === "sum") {
+    return (a.shape as { members: Abs[] }).members.some(hasUndefinedMember);
+  }
+  return false;
 }
 
 /** 值域里的字符串字面量（按字典序；非字面量成员忽略） */
@@ -320,5 +347,328 @@ describe("索引签名槽（shape.index.value）与键家族值域投影", () =>
     expect(vals.shape.k).toBe("tuple");
     expect(vals.conf).toBe("exact");
     expect(litValue(tupleParts(vals)![0]!)).toEqual({ ok: true, value: 1 });
+  });
+});
+
+describe("spread 双索引签名合并与计算键写 index.key 域", () => {
+  it("spread 两侧都有索引签名：键/值域保守并（base number ∪ over string），不只保留 over；fromWrite 保留", () => {
+    const out = call(
+      `export function f(k, n, s) { const base = {}; base[k] = n; const over = {}; over[k] = s; return { ...base, ...over }; }`,
+      "f",
+      [str(), num(), str()],
+    ).result;
+    const idx = indexInfoOf(out);
+    expect(idx).toBeDefined();
+    expect(primTypeOf(idx!.key)).toBe("string");
+    expect(primTypesOf(idx!.value).sort()).toEqual(["number", "string"]);
+    expect(idx!.fromWrite).toBe(true);
+
+    const vals = call(
+      `export function f(k, n, s) { const base = {}; base[k] = n; const over = {}; over[k] = s; return Object.values({ ...base, ...over }); }`,
+      "f",
+      [str(), num(), str()],
+    ).result;
+    expect(primTypesOf(arrElement(vals)).sort()).toEqual(["number", "string"]);
+
+    const miss = call(
+      `export function f(k, n, s, j) { const base = {}; base[k] = n; const over = {}; over[k] = s; const out = { ...base, ...over }; return out[j]; }`,
+      "f",
+      [str(), num(), str(), str()],
+    ).result;
+    expect(hasUndefinedMember(miss)).toBe(true);
+  });
+
+  it("spread 单侧索引签名保持既有行为（base 侧或 over 侧均沿用该侧索引域）", () => {
+    const baseIdx = call(
+      `export function f(k, n) { const a = {}; a[k] = n; return { ...a, ...{ x: "s" } }; }`,
+      "f",
+      [str(), num()],
+    ).result;
+    const bi = indexInfoOf(baseIdx);
+    expect(bi).toBeDefined();
+    expect(primTypesOf(bi!.value)).toEqual(["number"]);
+    expect(bi!.fromWrite).toBe(true);
+
+    const overIdx = call(
+      `export function f(k, n) { const a = {}; a[k] = n; return { ...{ x: "s" }, ...a }; }`,
+      "f",
+      [str(), num()],
+    ).result;
+    const oi = indexInfoOf(overIdx);
+    expect(oi).toBeDefined();
+    expect(primTypesOf(oi!.value)).toEqual(["number"]);
+    expect(oi!.fromWrite).toBe(true);
+  });
+
+  it("spread 任一侧 fromWrite 都保留：base 写累积 + over 声明索引 ⇒ 合并不清 fromWrite（任意键读含 undefined）", () => {
+    const out = call(
+      `export function f(k, n, s) { const base = {}; base[k] = n; const over = Object.fromEntries([[k, s]]); return { ...base, ...over }; }`,
+      "f",
+      [str(), num(), str()],
+    ).result;
+    const idx = indexInfoOf(out);
+    expect(idx).toBeDefined();
+    expect(idx!.fromWrite).toBe(true);
+    expect(primTypesOf(idx!.value).sort()).toEqual(["number", "string"]);
+
+    const miss = call(
+      `export function f(k, n, s, j) { const base = {}; base[k] = n; const over = Object.fromEntries([[k, s]]); const out = { ...base, ...over }; return out[j]; }`,
+      "f",
+      [str(), num(), str(), str()],
+    ).result;
+    expect(hasUndefinedMember(miss)).toBe(true);
+  });
+
+  it("计算键写 index.key 从键域导出：string/number 抽象键收成 string 域，`o[k]=v` 与 `{[k]:v}` parity", () => {
+    for (const key of [str(), num()]) {
+      const viaAssign = call(
+        `export function f(k, v) { const o = {}; o[k] = v; return o; }`,
+        "f",
+        [key, num()],
+      ).result;
+      const viaLiteral = call(
+        `export function f(k, v) { return { [k]: v }; }`,
+        "f",
+        [key, num()],
+      ).result;
+      for (const o of [viaAssign, viaLiteral]) {
+        const idx = indexInfoOf(o);
+        expect(idx).toBeDefined();
+        expect(idx!.key.shape.k).toBe("prim");
+        expect(primTypeOf(idx!.key)).toBe("string");
+      }
+      expect(indexInfoOf(viaAssign)!.key.shape).toEqual(indexInfoOf(viaLiteral)!.key.shape);
+    }
+  });
+
+  it("any/unknown 计算键的 index.key 保持保守 unknown（两种写法一致）", () => {
+    for (const key of [anyAbs, unknownAbs]) {
+      const viaAssign = call(
+        `export function f(k, v) { const o = {}; o[k] = v; return o; }`,
+        "f",
+        [key, num()],
+      ).result;
+      const viaLiteral = call(
+        `export function f(k, v) { return { [k]: v }; }`,
+        "f",
+        [key, num()],
+      ).result;
+      for (const o of [viaAssign, viaLiteral]) {
+        const idx = indexInfoOf(o);
+        expect(idx).toBeDefined();
+        expect(idx!.key.shape.k).toBe("unknown");
+      }
+    }
+  });
+
+  it("字面量计算键仍走精确槽（不建 index）", () => {
+    const o = call(
+      `export function f() { const k = "x"; const o = {}; o[k] = 1; return o; }`,
+      "f",
+    ).result;
+    expect(indexInfoOf(o)).toBeUndefined();
+
+    const keys = call(
+      `export function f() { const k = "x"; return Object.keys({ [k]: 1 }); }`,
+      "f",
+    ).result;
+    expect(keys.shape.k).toBe("tuple");
+    expect(keys.conf).toBe("exact");
+    expect(tupleKeys(keys)).toEqual(["x"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A3 残余：索引签名源的 Object.assign（shape.index 拷贝/合并 + 守恒卫）与
+// for-in / Object.getOwnPropertyNames 键面（索引键域无界 ⇒ 不得折 exact）。
+// ---------------------------------------------------------------------------
+describe("索引签名 × Object.assign / for-in / gOPN", () => {
+  it("Object.assign 把源 shape.index 复制到空 obj 目标；直接面与 second-class 面同结论", () => {
+    const r = call(
+      `export function f(k, n) {
+        const s = Object.fromEntries([[k, n]]);
+        const a = {};
+        const b = {};
+        Object.assign(a, s);
+        const g = Object.assign;
+        g(b, s);
+        return [a, b];
+      }`,
+      "f",
+      [str(), num()],
+    ).result;
+    expect(r.shape.k).toBe("tuple");
+    const [a, b] = tupleParts(r)!;
+    const ia = indexInfoOf(a!);
+    const ib = indexInfoOf(b!);
+    expect(ia).toBeDefined();
+    expect(ib).toBeDefined();
+    expect(primTypeOf(ia!.key)).toBe("string");
+    expect(primTypesOf(ia!.value)).toEqual(["number"]);
+    expect(ia!.fromWrite).toBeUndefined();
+    expect(ib!.key.shape).toEqual(ia!.key.shape);
+    expect(primTypesOf(ib!.value)).toEqual(["number"]);
+    expect(keySetIncompleteAbs(a!)).toBe(true);
+    expect(keySetIncompleteAbs(b!)).toBe(true);
+  });
+
+  it("Object.assign 合并两侧索引域（key/value joinAbs、fromWrite 保留）且不清目标既有索引", () => {
+    const merged = call(
+      `export function f(k, n, s, j) {
+        const base = {};
+        base[k] = n;
+        const over = Object.fromEntries([[j, s]]);
+        Object.assign(base, over);
+        return base;
+      }`,
+      "f",
+      [str(), num(), str(), str()],
+    ).result;
+    const idx = indexInfoOf(merged);
+    expect(idx).toBeDefined();
+    expect(primTypeOf(idx!.key)).toBe("string");
+    expect(primTypesOf(idx!.value).sort()).toEqual(["number", "string"]);
+    expect(idx!.fromWrite).toBe(true);
+
+    // 源无索引：目标既有索引保留；已知槽仍复制。
+    const kept = call(
+      `export function f(k, n) {
+        const t = {};
+        t[k] = n;
+        Object.assign(t, { a: 1 });
+        return t;
+      }`,
+      "f",
+      [str(), num()],
+    ).result;
+    const kidx = indexInfoOf(kept);
+    expect(kidx).toBeDefined();
+    expect(primTypesOf(kidx!.value)).toEqual(["number"]);
+    expect(kidx!.fromWrite).toBe(true);
+    const slots = (kept.shape as { slots: Record<string, { value: Abs }> }).slots;
+    expect(litValue(slots.a!.value)).toEqual({ ok: true, value: 1 });
+  });
+
+  it("frozen 目标 × 索引源：不静默丢弃（可能新建键 ⇒ may TypeError，不折确切不抛）", () => {
+    const src = `export function f(k) {
+      Object.assign(Object.freeze({}), Object.fromEntries([[k, 1]]));
+      return 1;
+    }`;
+    expect(throwsError(call(src, "f", [str()]).throws, "TypeError")).toBe(false);
+    expect(effects(src)).toEqual(["TypeError"]);
+  });
+
+  it("sealed / nonext 目标 × 索引源：不假定无新键（may TypeError），索引域仍保守合并、键集开放", () => {
+    for (const method of ["seal", "preventExtensions"]) {
+      const src = `export function f(k) {
+        const t = {};
+        Object.${method}(t);
+        Object.assign(t, Object.fromEntries([[k, 1]]));
+        return t;
+      }`;
+      const r = call(src, "f", [str()]);
+      expect(throwsError(r.throws, "TypeError"), method).toBe(false);
+      expect(effects(src), method).toEqual(["TypeError"]);
+      const idx = indexInfoOf(r.result);
+      expect(idx, method).toBeDefined();
+      expect(primTypesOf(idx!.value), method).toEqual(["number"]);
+      expect(keySetIncompleteAbs(r.result), method).toBe(true);
+    }
+  });
+
+  it("普通目标 × 索引源命中自有只读属性 ⇒ may TypeError（不静默假定安全）", () => {
+    const src = `export function f(k) {
+      const t = {};
+      Object.defineProperty(t, "x", { value: 1, writable: false });
+      Object.assign(t, Object.fromEntries([[k, 2]]));
+      return t;
+    }`;
+    expect(throwsError(call(src, "f", [str()]).throws, "TypeError")).toBe(false);
+    expect(effects(src)).toEqual(["TypeError"]);
+  });
+
+  it("不能表示索引的目标形状（tuple / brand / fn）保守降级为 open / partial 而非静默丢弃", () => {
+    const arr = call(
+      `export function f(k) {
+        const t = [1];
+        Object.assign(t, Object.fromEntries([[k, 2]]));
+        return t;
+      }`,
+      "f",
+      [str()],
+    ).result;
+    expect(arr.shape.k).toBe("arr");
+    expect(arr.conf).toBe("partial");
+    expect(keySetIncompleteAbs(arr)).toBe(true);
+
+    const brand = call(
+      `export function f(k) {
+        class A {}
+        const a = new A();
+        Object.assign(a, Object.fromEntries([[k, 2]]));
+        return a;
+      }`,
+      "f",
+      [str()],
+    ).result;
+    expect(brand.shape.k).toBe("brand");
+    expect(keySetIncompleteAbs(brand)).toBe(true);
+
+    const fn = call(
+      `export function f(k) {
+        const g = function () {};
+        Object.assign(g, Object.fromEntries([[k, 2]]));
+        return g;
+      }`,
+      "f",
+      [str()],
+    ).result;
+    expect(fn.shape.k).toBe("fn");
+    expect(keySetIncompleteAbs(fn)).toBe(true);
+  });
+
+  it("for-in 键序列：索引签名 obj ⇒ 抽象字符串数组 partial（不是只含已知槽的 exact）；闭 / null-proto 仍 exact", () => {
+    const idxObj = objOf(
+      { a: { value: strLit("x") } },
+      { index: { key: str(), value: numLit(2) } },
+    );
+    const keys = $forInKeys(idxObj);
+    expect(keys.shape.k).toBe("arr");
+    expect(keys.conf).toBe("partial");
+    expect(isPartialStringArr(keys)).toBe(true);
+
+    const closed = $forInKeys(objOf({ a: { value: strLit("x") } }));
+    expect(tupleKeys(closed)).toEqual(["a"]);
+    expect(closed.conf).toBe("exact");
+
+    const nullProto = $forInKeys(markNullProtoObj(objOf({ x: { value: strLit("y") } })));
+    expect(tupleKeys(nullProto)).toEqual(["x"]);
+    expect(nullProto.conf).toBe("exact");
+  });
+
+  it("Object.getOwnPropertyNames：索引签名 obj（含已知槽）保持保守 partial；封闭 obj 仍 exact", () => {
+    const withKnown = call(
+      `export function f(k) {
+        const o = { a: 1 };
+        o[k] = 2;
+        return Object.getOwnPropertyNames(o);
+      }`,
+      "f",
+      [str()],
+    ).result;
+    expect(isPartialStringArr(withKnown)).toBe(true);
+
+    const fromEntriesNames = call(
+      `export function f(k) { return Object.getOwnPropertyNames(Object.fromEntries([[k, 1]])); }`,
+      "f",
+      [str()],
+    ).result;
+    expect(isPartialStringArr(fromEntriesNames)).toBe(true);
+
+    const closed = call(
+      `export function f() { return Object.getOwnPropertyNames({ a: 1, b: 2 }); }`,
+    ).result;
+    expect(tupleKeys(closed)).toEqual(["a", "b"]);
+    expect(closed.conf).toBe("exact");
   });
 });

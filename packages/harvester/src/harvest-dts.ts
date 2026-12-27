@@ -38,7 +38,7 @@ export type HarvestedEnv = {
    * - `degraded`：**降级**（符号在，但类型有未建模的部分 ⇒ 值域未知）——族 52 第 6 条
    *   新增的**可选**字段（旧磁盘缓存 / 外部构造的 env 不带它 ⇒ `undefined`）。
    */
-  stats: { files: number; symbols: number; skipped: number; degraded?: number };
+  stats: { files: number; symbols: number; skipped: number; degraded?: number; budgetHit?: true };
 };
 
 type NamedTypeDecl = TS.InterfaceDeclaration | TS.ClassDeclaration;
@@ -113,6 +113,14 @@ interface HarvestContext {
   degraded: number;
   /** 未建模类型节点的**单调标记**（按符号取增量 ⇒ 每个符号最多计 1） */
   degradedMark: number;
+  /** mapType 工作量计数（有界；防止共享 DAG 的条件/别名展开把宿主 OOM） */
+  typeWork: number;
+  /** 是否触发过工作量预算（精度回退：剩余类型映射为 unknown） */
+  budgetHit: boolean;
+  /** 已计入的不同 Abs 节点数（按对象身份；有界结构预算） */
+  nodeCount: number;
+  /** 已计入的节点身份集合（弱引用，不额外保留图） */
+  countedNodes: WeakSet<Abs>;
   /** 匿名默认导出类的合成名计数（族 52 第 7 条） */
   anonDefaultClass: number;
 }
@@ -366,6 +374,88 @@ function collectTypeVars(roots: readonly Abs[]): Set<string> {
   return out;
 }
 
+/**
+ * 单次 harvest 的 mapType 工作量上限（确定性计数，不依赖堆/GC）。
+ *
+ * 病态声明包（`@types/lodash` 的链式 wrapper 条件类型互相展开）会在
+ * materialize 阶段产生数百万 Abs → 宿主 OOM。超限后 mapType 退化为
+ * `unknown`（保守；`stats.budgetHit = true` + 计入 `degraded`），保持冷 / 热
+ * 收割结果一致。正常包（`@types/node` ~几万次以下、`typescript` 实测 50,619
+ * 次）留有裕量。
+ */
+export const MAX_HARVEST_TYPE_WORK = 1 << 16;
+
+/**
+ * 单次 harvest 的结构节点上限（按 Abs 对象身份去重计数，覆盖 mapType 产出与
+ * 保留的 instanceCache/env 图）。实测 `typescript.d.ts` 完整收割经 mapType
+ * 产出 ~2,864,355 个不同 Abs（cache+env 保留 2,156,658），`@types/lodash` 7 文件
+ * 子集在 48k mapType 调用时会膨胀到 3.87M 个不同 Abs；取 3.0M 让 typescript
+ * 保持完整、拦下 lodash 类病态展开（实测 7 文件 768 MB 堆 ~5.6s / 344 MB）。
+ * 超限后与工作量预算同口径：剩余映射回退 `unknown` + `stats.budgetHit`。
+ */
+export const MAX_HARVEST_ABS_NODES = 3_000_000;
+
+/** 遍历一个 Abs 图的全部子节点（含 relation / overloads / brand args） */
+function countNewAbs(ctx: HarvestContext, root: Abs): void {
+  if (ctx.budgetHit || !root || typeof root !== "object") return;
+  const stack: Abs[] = [root];
+  while (stack.length > 0) {
+    const a = stack.pop()!;
+    if (!a || typeof a !== "object" || ctx.countedNodes.has(a)) continue;
+    ctx.countedNodes.add(a);
+    ctx.nodeCount++;
+    if (ctx.nodeCount > MAX_HARVEST_ABS_NODES) {
+      ctx.budgetHit = true;
+      ctx.degradedMark++;
+      return;
+    }
+    const sh = a.shape;
+    if (!sh) continue;
+    switch (sh.k) {
+      case "arr":
+        stack.push(sh.element);
+        break;
+      case "tuple":
+        for (const e of sh.elements) stack.push(e);
+        if (sh.rest) stack.push(sh.rest);
+        break;
+      case "obj":
+        for (const sl of Object.values(sh.slots)) stack.push(sl.value);
+        if (sh.index) {
+          stack.push(sh.index.key);
+          stack.push(sh.index.value);
+        }
+        break;
+      case "fn": {
+        const rel = getFnImpl(a)?.relation;
+        for (const p of rel?.paramTypes ?? sh.paramTypes ?? []) stack.push(p);
+        const ret = rel?.returnType ?? sh.returnType;
+        if (ret) stack.push(ret);
+        if (rel?.condFallback) stack.push(rel.condFallback);
+        for (const sl of Object.values(sh.slots ?? {})) stack.push(sl.value);
+        for (const o of sh.overloads ?? []) {
+          for (const p of o.paramTypes) stack.push(p);
+          stack.push(o.returnType);
+        }
+        break;
+      }
+      case "sum":
+        for (const m of sh.members) stack.push(m);
+        break;
+      case "eff":
+        stack.push(sh.inner);
+        if (sh.rejected) stack.push(sh.rejected);
+        break;
+      case "brand":
+        stack.push(sh.shape);
+        if (sh.args) for (const arg of sh.args) stack.push(arg);
+        break;
+      default:
+        break;
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -418,6 +508,10 @@ export function harvestDts(
     skipped: 0,
     degraded: 0,
     degradedMark: 0,
+    typeWork: 0,
+    budgetHit: false,
+    nodeCount: 0,
+    countedNodes: new WeakSet(),
     anonDefaultClass: 0,
   };
 
@@ -456,6 +550,10 @@ export function harvestDts(
     skipped: ctx.skipped,
   };
   if (ctx.degraded > 0) stats.degraded = ctx.degraded;
+  if (ctx.budgetHit) {
+    stats.budgetHit = true;
+    if (stats.degraded === undefined) stats.degraded = 1;
+  }
   // 身份键 × 就地写：env 离开收割器之前，实例缓存里每个带身份的 brand 登记身份子树
   // （磁盘读回在 `materializeHarvestJson` 同口径）。副本点的登记只覆盖经副本产生的孪生；
   // 同一个包从不同目录各收割一次会产出不经副本点的同键对象。brand 列表留存给缓存 env
@@ -1762,6 +1860,7 @@ function materialize(ctx: HarvestContext): void {
           // 族 52 第 6 条：类成员里有**未建模**的类型 ⇒ 记一次降级
           const markBefore = ctx.degradedMark;
           rec[p.name] = classValueAbs(ctx, cls, key);
+          countNewAbs(ctx, rec[p.name]!);
           if (ctx.degradedMark > markBefore) {
             ctx.degraded++;
             ctx.degradedMark = markBefore;
@@ -1785,6 +1884,7 @@ function materialize(ctx: HarvestContext): void {
         // `shape({ Red: 1, Green: 2 })` ⇒ 同一 harvester 两面矛盾。
         // 这里与草稿面同款建模：成员名 → 字面量（数字 enum 自增序号也复现）。
         rec[p.name] = enumValueAbs(p.decl);
+        countNewAbs(ctx, rec[p.name]!);
         break;
     }
   }
@@ -2185,6 +2285,7 @@ function instanceFor(
   /** 引用点所在命名空间链（族 52 第 1 条；undefined ⇒ 全局作用域） */
   refNs?: readonly string[],
 ): Abs {
+  if (ctx.budgetHit) return absUnknown();
   const decls = resolveIfaceDecls(ctx, key, refNs);
   const decl = decls[0];
   if (!decl) return absUnknown();
@@ -2340,6 +2441,7 @@ function signatureToFnSig(
   /** 外层（接口）的类型实参绑定（族 52 第 4 条：签名也在实参作用域里映射） */
   bindings?: Map<string, Abs>,
 ): Abs {
+  if (ctx.budgetHit) return absUnknown();
   const savedTp = ctx.typeParams;
   ctx.typeParams = new Set(savedTp);
   for (const tp of sig.typeParameters ?? []) {
@@ -3280,6 +3382,28 @@ function analyzeCondPattern(
 }
 
 function mapType(
+  ctx: HarvestContext,
+  node: TS.TypeNode | undefined,
+  depth: number,
+  bindings?: Map<string, Abs>,
+): Abs {
+  if (!node || depth > MAX_ALIAS_DEPTH) return absUnknown();
+  if (ctx.budgetHit) {
+    ctx.degradedMark++;
+    return absUnknown();
+  }
+  if (ctx.typeWork >= MAX_HARVEST_TYPE_WORK) {
+    ctx.budgetHit = true;
+    ctx.degradedMark++;
+    return absUnknown();
+  }
+  ctx.typeWork++;
+  const out = mapTypeInner(ctx, node, depth, bindings);
+  countNewAbs(ctx, out);
+  return out;
+}
+
+function mapTypeInner(
   ctx: HarvestContext,
   node: TS.TypeNode | undefined,
   depth: number,

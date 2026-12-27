@@ -16,6 +16,7 @@ import {
   preloadPathEnvs,
 } from "../evaluator/env-loader.ts";
 import { contractEmitCacheKey, openDiskCache, type DiskCache } from "../disk-cache.ts";
+import { withBundlerConfigEnv } from "../bundler-config-context.ts";
 import { writeFileAtomic } from "../write-atomic.ts";
 import type { EmitContractResult } from "./contract-emit-types.ts";
 
@@ -118,7 +119,9 @@ export async function prepareEmitCache(
     ...(proj?.projectDir !== undefined ? { projectDir: proj.projectDir } : {}),
     sidecarContent: sidecarRaw,
     depContents: [...(dep.depContents ?? []), ...envDepContents],
-    projectEnvNames: [...new Set([...projectEnvSpec, ...fileEnvNames])],
+    projectEnvNames: withBundlerConfigEnv(abs, [
+      ...new Set([...projectEnvSpec, ...fileEnvNames]),
+    ]),
     analysisCfg: {
       mode: aCfg.mode,
       evalMissingSlot: aCfg.evalMissingSlot,

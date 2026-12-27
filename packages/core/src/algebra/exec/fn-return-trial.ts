@@ -15,6 +15,16 @@
  * 形参域三面同源：函数值自带的源码注解 > 调用方给出的声明域（`return inner`
  * 的门面：只有名字与元数都对得上才用）> any（未约束形参）。
  *
+ * ## 试算成本封顶
+ *
+ * 试算只是旁证，不能按宿主默认上限展开整棵符号执行树：
+ * - 每次合成调用带更紧的调用深度 / 调用次数 / 分叉预算，撞上限 ⇒ 丢弃本次
+ *   试算（不把截断结果写进返回位）；
+ * - 同一函数实现 + 同一实参域的克隆 / 共享 shape 复用已有结论，不重复执行
+ *   函数体；
+ * - 形参域完全未约束（全 `any` 实参）的推测性试算按根值、会话分别封顶：
+ *   返回对象里成片的 bound/成员函数只探一个，嵌套柯里化仍保留所需下探。
+ *
  * ## 只在全部求值完成之后调用
  *
  * 合成调用执行的是**真函数体**：闭包捕获的模块级状态会被它改动（`count += 1`）。
@@ -37,6 +47,7 @@
 import type { Abs, Shape } from "../abs.ts";
 import { anyAbs, provenanceOf, withProvenance } from "../abs.ts";
 import { attachFnImpl, getFnImpl } from "../abs-fn.ts";
+import { absKey } from "../key/abs-key.ts";
 import { noteHeapBorn } from "../state/heap-birth.ts";
 import { contractDiagCount, takeContractDiagsSince } from "../contract/contract.ts";
 import { getMayThrowCollector, setMayThrowCollector } from "../diagnostics/may-throw.ts";
@@ -91,6 +102,25 @@ type FnShape = Extract<Shape, { k: "fn" }>;
 /** 一次分析会话最多 32 次合成调用；嵌套函数值（`() => () => …`）最多下探 3 层 */
 const MAX_PROBES = 32;
 const MAX_DEPTH = 3;
+/**
+ * 形参域完全未约束（全部以 `any` 试算）的探针单独封顶：它们只是推测性
+ * 旁证，在真实包里常成片出现（同一返回对象里的 bound 方法 / 导出的箭头
+ * 函数），且 any 实参会把函数体展开得很贵。函数根值最多 2 次（嵌套柯里化
+ * 的一层返回函数仍可补全）；非函数根值（返回对象里的成批成员函数）最多
+ * 1 次——同一返回对象里的兄弟函数探针收益低，任意展开会把预算吃光。
+ * 整个会话最多 8 次。
+ */
+const MAX_ANY_PROBES_PER_FN_ROOT = 2;
+const MAX_ANY_PROBES_PER_VALUE_ROOT = 1;
+const MAX_ANY_PROBES = 8;
+
+/**
+ * 试算自己的调用/分叉预算：试算只是**旁证**（无源码调用点），不能按宿主
+ * 默认上限跑满整棵符号执行树。撞上限 ⇒ 本次试算丢弃（不写返回位）。
+ */
+const TRIAL_MAX_CALL_DEPTH = 8;
+const TRIAL_MAX_CALLS = 32;
+const TRIAL_MAX_FORKS = 32;
 
 /** 合成调用的导出槽名（源码里不可能出现的合成名）。 */
 const TRIAL_SLOT = "__nudoFnReturnTrial";
@@ -178,8 +208,13 @@ function callTrial(target: Abs, args: Abs[], anyArg: boolean): TrialOutcome {
   setMayThrowCollector(null);
   setEvalFallbackCollector(null);
   try {
-    const run = runWithIsolatedCallBudget(() =>
-      callTranspiledExportFull({ [TRIAL_SLOT]: target }, TRIAL_SLOT, args),
+    const run = runWithIsolatedCallBudget(
+      () => callTranspiledExportFull({ [TRIAL_SLOT]: target }, TRIAL_SLOT, args),
+      {
+        maxDepth: TRIAL_MAX_CALL_DEPTH,
+        maxCalls: TRIAL_MAX_CALLS,
+        maxForks: TRIAL_MAX_FORKS,
+      },
     );
     if (run.truncated) return REJECTED;
     const r = run.result.result;
@@ -213,14 +248,52 @@ function callTrial(target: Abs, args: Abs[], anyArg: boolean): TrialOutcome {
  */
 export function createFnReturnTrials(opts: FnReturnTrialOptions = {}): FnReturnTrials {
   const probed = new WeakSet<object>();
+  /** 同一实现（同一闭包对象）+ 同一实参域的试算结论：克隆/共享 shape 复用，不重跑函数体 */
+  const outcomesByImpl = new WeakMap<object, Map<string, Abs | null>>();
   let probes = 0;
+  let anyProbes = 0;
 
-  const probe = (a: Abs, s: FnShape, depth: number): Abs | undefined => {
+  const cachedOutcome = (impl: object, key: string): Abs | null | undefined => {
+    const bucket = outcomesByImpl.get(impl);
+    return bucket?.get(key);
+  };
+  const rememberOutcome = (impl: object, key: string, result: Abs | null): void => {
+    let bucket = outcomesByImpl.get(impl);
+    if (bucket === undefined) {
+      bucket = new Map();
+      outcomesByImpl.set(impl, bucket);
+    }
+    bucket.set(key, result);
+  };
+
+  const probe = (
+    a: Abs,
+    s: FnShape,
+    rootAny: { n: number; limit: number },
+  ): Abs | undefined => {
     if (probes >= MAX_PROBES || probed.has(s)) return undefined;
     const impl = getFnImpl(a);
     if (impl === undefined) return undefined;
     const plan = trialArgsOf(s, opts.declaredArgsOf);
     if (plan === undefined) return undefined;
+    const argKey = plan.args.map((x) => absKey(x)).join("\u0000");
+    const cached = cachedOutcome(impl, argKey);
+    if (cached !== undefined) {
+      probed.add(s);
+      if (cached === null) return undefined;
+      if (plan.names !== undefined) {
+        s.params = plan.names;
+        s.paramTypes = plan.args;
+      }
+      s.returnType = cached;
+      return cached;
+    }
+    const anyArg = plan.args.some((x) => x.shape.k === "any");
+    if (anyArg) {
+      if (rootAny.n >= rootAny.limit || anyProbes >= MAX_ANY_PROBES) return undefined;
+      rootAny.n++;
+      anyProbes++;
+    }
     probed.add(s);
     probes++;
     // 试算目标用副本：调用出口的 refineFnReturnType 会就地写目标的 shape，
@@ -228,8 +301,11 @@ export function createFnReturnTrials(opts: FnReturnTrialOptions = {}): FnReturnT
     const target: Abs = { ...a, shape: { ...s } };
     noteHeapBorn(target);
     attachFnImpl(target, impl);
-    const outcome = callTrial(target, plan.args, plan.args.some((x) => x.shape.k === "any"));
-    if (!outcome.accepted) return undefined;
+    const outcome = callTrial(target, plan.args, anyArg);
+    if (!outcome.accepted) {
+      rememberOutcome(impl, argKey, null);
+      return undefined;
+    }
     if (plan.names !== undefined) {
       // 调用方给了声明域的门面：形参面取自声明。形参名换引用不就地改数组
       // （fork 快照之间共享 params 数组）
@@ -237,31 +313,51 @@ export function createFnReturnTrials(opts: FnReturnTrialOptions = {}): FnReturnT
       s.paramTypes = plan.args;
     }
     const r = outcome.result;
-    s.returnType = provenanceOf(r) === undefined ? withProvenance(r, "observed") : r;
+    const ret = provenanceOf(r) === undefined ? withProvenance(r, "observed") : r;
+    rememberOutcome(impl, argKey, ret);
+    s.returnType = ret;
     // 返回值里的嵌套函数值（`() => () => …`）继续补
-    return r;
+    return ret;
   };
 
   /** depth 只在下试探算结果时递增（待补判定与补全走同一条可达性规则）。 */
-  const walk = (a: Abs, depth: number, visited: WeakSet<object>, completing: boolean): boolean => {
+  const walk = (
+    a: Abs,
+    depth: number,
+    visited: WeakSet<object>,
+    completing: boolean,
+    rootAny: { n: number; limit: number },
+  ): boolean => {
     const s = a.shape;
     if (visited.has(s)) return false;
     visited.add(s);
     if (s.k === "fn") {
       if (s.returnType !== undefined || depth > MAX_DEPTH) return false;
       if (!completing) return true;
-      const r = probe(a, s, depth);
-      return r === undefined ? false : walk(r, depth + 1, visited, true);
+      const r = probe(a, s, rootAny);
+      return r === undefined ? false : walk(r, depth + 1, visited, true, rootAny);
     }
     let wrote = false;
     forEachNestedAbs(s, (c) => {
-      if (walk(c, depth, visited, completing)) wrote = true;
+      if (walk(c, depth, visited, completing, rootAny)) wrote = true;
     });
     return wrote;
   };
 
   return {
-    hasPending: (a) => a !== undefined && walk(a, 0, new WeakSet<object>(), false),
-    complete: (a) => a !== undefined && walk(a, 0, new WeakSet<object>(), true),
+    hasPending: (a) => {
+      if (a === undefined) return false;
+      return walk(a, 0, new WeakSet<object>(), false, {
+        n: 0,
+        limit: a.shape.k === "fn" ? MAX_ANY_PROBES_PER_FN_ROOT : MAX_ANY_PROBES_PER_VALUE_ROOT,
+      });
+    },
+    complete: (a) => {
+      if (a === undefined) return false;
+      return walk(a, 0, new WeakSet<object>(), true, {
+        n: 0,
+        limit: a.shape.k === "fn" ? MAX_ANY_PROBES_PER_FN_ROOT : MAX_ANY_PROBES_PER_VALUE_ROOT,
+      });
+    },
   };
 }

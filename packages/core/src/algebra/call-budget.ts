@@ -59,11 +59,27 @@ const truncReasonsSlot = createScopedStateSlot<Set<AbsTruncationReason>>({
 const truncNoteQuietSlot = createScopedSlot<boolean>(() => false);
 
 /**
+ * 隔离试算（`runSpeculativeEvalTrial`）的**自身**截断轴记录。
+ *
+ * 与共享观测面的 latch 分开：宿主此前可能已经截断过（`forkTruncated` /
+ * `loopTruncated` / `unionTruncated` 为 true），不能拿「试算后是否为 true」
+ * 判断这次试算有没有撞上限——那样会把被截断的试算结果当成可用证据。
+ */
+type TrialTruncation = { fork: boolean; loop: boolean; union: boolean };
+const trialTruncationSlot = createScopedSlot<TrialTruncation | null>(() => null);
+
+function noteTrialTruncation(axis: keyof TrialTruncation): void {
+  const trial = trialTruncationSlot.get();
+  if (trial !== null) trial[axis] = true;
+}
+
+/**
  * 循环迭代预算截断（两段 maxIters 抽象 / MAX_CONCRETE_LOOP_ITERS 硬上限
  * 仍未终止）。与调用预算不同轴：`@nudo:budget calls=/depth=` 抬不动它，
  * 不进 reasons——但计入 truncated 可观测（诊断与 budget 块不得矛盾）。
  */
 export function noteLoopTruncation(label: string): void {
+  noteTrialTruncation("loop");
   if (truncNoteQuietSlot.get()) return;
   loopTruncatedSlot.set(true);
   noteAbsTruncation(label);
@@ -1458,6 +1474,7 @@ const maxUnionWidthSlot = createScopedStateSlot<number>({
 
 /** 联合超宽观测（check / service 映射 nudo:union-truncated；与调用截断同 collector 管道） */
 export function noteUnionWidthTruncation(width: number): void {
+  noteTrialTruncation("union");
   if (width > maxUnionWidthSlot.get()) maxUnionWidthSlot.set(width);
   if (unionTruncNotedSlot.get()) return;
   unionTruncNotedSlot.set(true);
@@ -1470,6 +1487,60 @@ export function resetUnionWidthBudget(): void {
   maxUnionWidthSlot.set(0);
 }
 
+/**
+ * 隔离试算的共享截断观测：把 fork 计数/上限、循环与联合截断旗标重置为
+ * 试算自己的初始值，跑完后原样恢复；同时开启 quiet/summary 挂起（与
+ * `withSpeculativeEvalObservability` 同纪律）。返回**这次试算**是否在共享
+ * 轴（fork / loop / union）上截断——与宿主此前是否截断无关。
+ *
+ * 只用于 `runWithIsolatedCallBudget`（core 内部；调用方另有独立 A/B 调用
+ * 预算实例）。同步执行，不含 await。
+ */
+export function runSpeculativeEvalTrial<R>(
+  maxForks: number,
+  body: () => R,
+): { result: R; truncated: TrialTruncation } {
+  const prevQuiet = truncNoteQuietSlot.get();
+  const prevSummary = evalSummarySuspendedSlot.get();
+  const prevLoop = loopTruncatedSlot.get();
+  const prevUnion = unionTruncNotedSlot.get();
+  const prevUnionWidth = maxUnionWidthSlot.get();
+  const forkState = forkBudgetSlot.get();
+  const prevFork = {
+    limit: forkState.limit,
+    count: forkState.count,
+    obs: forkState.obs,
+    noted: forkState.noted,
+  };
+  const prevTrial = trialTruncationSlot.get();
+  const trial: TrialTruncation = { fork: false, loop: false, union: false };
+  truncNoteQuietSlot.set(true);
+  evalSummarySuspendedSlot.set(true);
+  loopTruncatedSlot.set(false);
+  unionTruncNotedSlot.set(false);
+  maxUnionWidthSlot.set(0);
+  forkState.limit = maxForks;
+  forkState.count = 0;
+  forkState.obs = 0;
+  forkState.noted = false;
+  trialTruncationSlot.set(trial);
+  try {
+    const result = body();
+    return { result, truncated: trial };
+  } finally {
+    truncNoteQuietSlot.set(prevQuiet);
+    evalSummarySuspendedSlot.set(prevSummary);
+    loopTruncatedSlot.set(prevLoop);
+    unionTruncNotedSlot.set(prevUnion);
+    maxUnionWidthSlot.set(prevUnionWidth);
+    forkState.limit = prevFork.limit;
+    forkState.count = prevFork.count;
+    forkState.obs = prevFork.obs;
+    forkState.noted = prevFork.noted;
+    trialTruncationSlot.set(prevTrial);
+  }
+}
+
 /** $fork 入口：超限放弃该分支（调用方返回 unknown = 最保守，安全）。 */
 export function bumpEvalForkBudget(): boolean {
   // 观测口径 = 尝试次数（与预算计数同 ++，可超 maxForks——超限量本身就是信号）
@@ -1477,6 +1548,7 @@ export function bumpEvalForkBudget(): boolean {
   state.obs++;
   const next = ++state.count;
   if (next <= state.limit) return true;
+  noteTrialTruncation("fork");
   if (!state.noted) {
     state.noted = true;
     noteEvalForkTruncation();

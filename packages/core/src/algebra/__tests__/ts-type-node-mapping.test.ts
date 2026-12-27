@@ -197,8 +197,10 @@ describe("TS 类型注解节点折叠", () => {
   it("documented-approx 钉：模板字面量 / this / readonly·unique / 谓词 / mapped 宽键与不可枚举键", () => {
     expect(show(nodeAbsOf("`u${number}`"))).toBe("string #exact");
     expect(show(absTypeForTsTypeNode({ type: "TSThisType" }))).toBe("any #exact");
-    expect(nodeAbsOf("readonly number[]")?.shape.k).toBe("arr");
-    expect(nodeAbsOf("readonly [number, string]")?.shape.k).toBe("tuple");
+    expect(nodeAbsOf("readonly number[]")).toMatchObject({ shape: { k: "arr", readonly: true } });
+    expect(nodeAbsOf("readonly [number, string]")).toMatchObject({
+      shape: { k: "tuple", readonly: true },
+    });
     expect(show(nodeAbsOf("unique symbol"))).toBe("symbol #exact");
     const pred = tsTypeNodeOfText("x is string", "return");
     expect(show(absTypeForTsTypeNode(pred.node, undefined, pred.source))).toBe("boolean #exact");
@@ -210,6 +212,134 @@ describe("TS 类型注解节点折叠", () => {
       expect(open.shape.open).toBe(true);
       expect(Object.keys(open.shape.slots)).toEqual([]);
     }
+  });
+
+  it("Readonly / ReadonlyArray / readonly 算子：容器保留 readonly 维度与元素语义", () => {
+    const arrOf = (text: string): Abs => {
+      const a = nodeAbsOf(text);
+      expect(a?.shape.k, text).toBe("arr");
+      return a!;
+    };
+    const tupleOf = (text: string): Abs => {
+      const a = nodeAbsOf(text);
+      expect(a?.shape.k, text).toBe("tuple");
+      return a!;
+    };
+
+    expect(arrOf("Readonly<number[]>").shape).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "prim", type: "number" } },
+    });
+    expect(arrOf("Readonly<string[]>").shape).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "prim", type: "string" } },
+    });
+    expect(tupleOf("Readonly<[number, string]>").shape).toMatchObject({
+      k: "tuple",
+      readonly: true,
+      elements: [
+        { shape: { k: "prim", type: "number" } },
+        { shape: { k: "prim", type: "string" } },
+      ],
+    });
+
+    // rest / 可选位 / 纯变长元组在只读包装下保留既有语义。
+    expect(tupleOf("Readonly<[string, ...number[]]>").shape).toMatchObject({
+      k: "tuple",
+      readonly: true,
+      elements: [{ shape: { k: "prim", type: "string" } }],
+      rest: { shape: { k: "prim", type: "number" } },
+    });
+    const roOptional = nodeAbsOf("Readonly<[string, number?]>")!;
+    expect(roOptional.shape.k).toBe("sum");
+    if (roOptional.shape.k === "sum") {
+      expect(roOptional.shape.members).toHaveLength(2);
+      for (const arm of roOptional.shape.members) {
+        expect(arm.shape.k).toBe("tuple");
+        expect(arm.shape.k === "tuple" ? arm.shape.readonly : undefined).toBe(true);
+      }
+      expect(roOptional.shape.members[0]!.shape).toMatchObject({
+        k: "tuple",
+        elements: [{ shape: { k: "prim", type: "string" } }],
+      });
+      expect(roOptional.shape.members[1]!.shape).toMatchObject({
+        k: "tuple",
+        readonly: true,
+        elements: [
+          { shape: { k: "prim", type: "string" } },
+          { shape: { k: "sum" } },
+        ],
+      });
+    }
+    expect(arrOf("Readonly<[...string[]]>").shape).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "prim", type: "string" } },
+    });
+
+    // ReadonlyArray：带实参 / 裸名都是只读 arr。
+    expect(arrOf("ReadonlyArray<number>").shape).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "prim", type: "number" } },
+    });
+    expect(arrOf("ReadonlyArray").shape).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "any" } },
+    });
+
+    // readonly 类型算子的数组 / 元组同样保留只读维度。
+    expect(arrOf("readonly (string | number)[]").shape).toMatchObject({
+      k: "arr",
+      readonly: true,
+      element: { shape: { k: "sum" } },
+    });
+    expect(tupleOf("readonly [number, string]").shape).toMatchObject({
+      k: "tuple",
+      readonly: true,
+      elements: [
+        { shape: { k: "prim", type: "number" } },
+        { shape: { k: "prim", type: "string" } },
+      ],
+    });
+
+    // Readonly 对象行为不变；非容器不映射（不伪造只读 prim）。
+    expect(nodeAbsOf("Readonly<{ a: number; b?: string }>")).toMatchObject({
+      shape: {
+        k: "obj",
+        slots: {
+          a: { readonly: true },
+          b: { readonly: true, optional: true },
+        },
+      },
+    });
+    expect(nodeAbsOf("Readonly<number>")).toBeUndefined();
+    expect(nodeAbsOf("Readonly<string>")).toBeUndefined();
+
+    // 嵌套槽 / 参数 / 返回位保留 readonly；普通容器不被误标。
+    const nested = nodeAbsOf(
+      "{ ro: ReadonlyArray<string>; pair: Readonly<[number, boolean]>; plain: number[] }",
+    )!;
+    expect(nested.shape).toMatchObject({
+      k: "obj",
+      slots: {
+        ro: { value: { shape: { k: "arr", readonly: true } } },
+        pair: { value: { shape: { k: "tuple", readonly: true } } },
+        plain: { value: { shape: { k: "arr" } } },
+      },
+    });
+    if (nested.shape.k === "obj") {
+      const plain = nested.shape.slots.plain?.value;
+      expect(plain?.shape.k === "arr" ? plain.shape.readonly : "missing").toBeUndefined();
+    }
+    expect(nodeAbsOf("(xs: ReadonlyArray<number>) => Readonly<[string, number]>")?.shape).toMatchObject({
+      k: "fn",
+      paramTypes: [{ shape: { k: "arr", readonly: true } }],
+      returnType: { shape: { k: "tuple", readonly: true } },
+    });
   });
 
   it("silent-fallback 钉：对象成员 / mapped 值 / 接口未知基静默丢弃，开放对象覆盖未知面", () => {
@@ -464,6 +594,63 @@ describe("具名声明的有界展开", () => {
     const bare = mapWithLabels("type R = R;", "R");
     expect(show(bare.abs)).toBe("any #exact type-truncated(recursion)");
     expect(bare.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}R`]);
+  });
+
+  it("递归组的展开层数按 SCC 规范化：直接引用与嵌套在宽自递归 wrapper 里截断前沿一致", () => {
+    // 120 个字段的 wrapper 第 1 层 ownSize 不超界、第 2 层超 128 节点 ⇒ 加深
+    // 途中退到第 1 层。修复前嵌套的 List 继承 wrapper 的浅层（1 层），直接
+    // 引用却是 8 层；现在 List 按自己的 SCC 规范层数展开，两者一致。
+    const wideFields = Array.from({ length: 120 }, (_, i) => `f${i}: number`).join("; ");
+    const decl = `type List = { next: List; value: number }; type Wide = { self: Wide; list: List; ${wideFields} };`;
+    const direct = mapWithLabels(decl, "List");
+    const nested = mapWithLabels(decl, "Wide");
+    // wrapper 输出仍被自己的节点上限封顶：第 1 层，`self` 立刻截断，不随
+    // List 的展开一起膨胀。
+    expect(occurrences(show(nested.abs), "self: any")).toBe(1);
+    expect(occurrences(show(nested.abs), "f0: number")).toBe(1);
+    expect(show(slotOf(nested.abs!, "list"))).toBe(show(direct.abs));
+    const hole = walk(
+      slotOf(nested.abs!, "list"),
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+      "next",
+    );
+    expect(show(hole)).toBe("any #exact type-truncated(recursion)");
+    expect(nested.labels).toEqual(
+      expect.arrayContaining([`${TYPE_RECURSION_LABEL_PREFIX}Wide`, `${TYPE_RECURSION_LABEL_PREFIX}List`]),
+    );
+    expect(direct.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}List`]);
+  });
+
+  it("互递归 SCC 从不同成员进入得到同一规范层数，整组节点数受同一上限封顶", () => {
+    const wideFields = Array.from({ length: 120 }, (_, i) => `f${i}: number`).join("; ");
+    const decl = `type A = { b: B; ${wideFields} }; type B = { a: A; value: number };`;
+    const fromA = mapWithLabels(decl, "A");
+    const fromB = mapWithLabels(decl, "B");
+    // 整组一层约 124 个节点（<=128），第二层超界 ⇒ 规范层数为 1：从 A 或 B
+    // 进入都只展开一层，环上的引用处立刻是截断位。
+    expect(occurrences(show(fromA.abs), "f0: number")).toBe(1);
+    expect(occurrences(show(fromB.abs), "f0: number")).toBe(1);
+    expect(show(walk(fromA.abs!, "b", "a"))).toBe("any #exact type-truncated(recursion)");
+    expect(show(walk(fromB.abs!, "a", "b"))).toBe("any #exact type-truncated(recursion)");
+  });
+
+  it("宽的非递归 wrapper 不偷嵌套递归声明的层数（沿用 ownSize 口径）", () => {
+    const wideFields = Array.from({ length: 120 }, (_, i) => `f${i}: number`).join("; ");
+    const decl = `type List = { next: List; value: number }; type Box = { list: List; ${wideFields} };`;
+    const direct = mapWithLabels(decl, "List");
+    const boxed = mapWithLabels(decl, "Box");
+    expect(show(slotOf(boxed.abs!, "list"))).toBe(show(direct.abs));
+    expect(
+      walk(slotOf(boxed.abs!, "list"), "next", "next", "next", "next", "next", "next", "next", "next")
+        .pathNote,
+    ).toBe("type-truncated(recursion)");
+    expect(boxed.labels).toEqual([`${TYPE_RECURSION_LABEL_PREFIX}List`]);
   });
 
   it("递归声明套进内建泛型：值域按节点数截断，迭代器面的环不参与展开", () => {

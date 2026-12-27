@@ -363,6 +363,18 @@ describe("dts 类型 IR 快照", () => {
     expect(ir(thunk)).toMatchSnapshot();
   });
 
+  it("effect：generator 包装为同步 Generator<inner>，promise 行为不变", () => {
+    const generator = mk({ k: "eff", eff: "generator", inner: num() } as never);
+    expect(dtsTypeOfAbs(generator)).toEqual({
+      kind: "generic",
+      name: "Generator",
+      args: [{ kind: "prim", name: "number" }],
+    });
+    expect(ir(generator)).toBe("Generator<number>");
+    const promise = mk({ k: "eff", eff: "promise", inner: num() } as never);
+    expect(ir(promise)).toBe("Promise<number>");
+  });
+
   it("符号成员 / 访问器 / 数组视图伴生槽 / contract or", () => {
     const iterFn = mk({
       k: "fn",

@@ -57,7 +57,7 @@ return x + y;   // 契约 ge(3)
   `assumeFinite(x)`，错误面文案在实施时按 `actual ⊭ expected` 复核（不新造展示层）。
 - 纯数据形态（侧车 JSON / `@nudo:contract` 模板求值产物）用同义 Pred 表示，
   不新增 `NudoConstraint` 字段；`toPlainConstraint` 与 `absToSchemaSource` 按既有
-  Pred 投影处理（schema 面仍写 `z.number()`，有限性属于运行期精化）。
+  Pred 投影处理（guard/schema/standard 经共享 Pred 子集执行 `assumeFinite`；schema 基础域仍为完整 number 并加 `.superRefine`）。
 - **不新增 `op`**：复用 `assumeFinite`，因此 `absKey` / `generalize-key` /
   `summary-bounds` / `hof` 的逐 op 分派已就绪，无 schema 迁移。
 
@@ -168,7 +168,8 @@ return x + y;   // 契约 ge(3)
 3. **命名**：采用 `.finite()`（`Number.isFinite` 语义，同时排除 ±Inf）。
    `.notNaN()` 会暗示 `Infinity` 合法，不采用。
 4. **`.nan()`**：不暴露（当前无需求）。
-5. **schema / guard 投影**：默认不表达有限性（运行时校验器按 `z.number()`），
-   避免「校验通过但契约未满足」的假绿；需要时另立投影增强。
+5. **schema / guard / standard 投影**：2026-12-27 起经共享 Pred 子集执行
+   `assumeFinite`（`Number.isFinite`）；schema 基础域仍保留完整 number union，
+   谓词经 `.superRefine` 叠加。
 6. **`.finite().ge(0)` 展示顺序**：沿用 `preds` 声明序，`and()` 去重。
 7. **`@nudo:assume finite(x)`**：未提供；`.finite()` 已覆盖契约面需求。

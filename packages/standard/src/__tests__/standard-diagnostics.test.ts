@@ -2,10 +2,15 @@ import { describe, it, expect } from "vitest";
 import {
   abs,
   anyAbs,
+  app,
+  eq,
+  gt,
+  lit,
   num,
   obj,
   undefAbs,
   unknown,
+  v,
   type Abs,
 } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
@@ -425,5 +430,32 @@ describe("standard unsupported shapes fail closed with guard/schema-aligned diag
       if (!args) throw new Error("stub missing");
       expect("issues" in args["~standard"].validate([1]), label).toBe(true);
     }
+  });
+});
+
+describe("standard unsupported predicates fail closed with guard/schema-aligned diagnostics", () => {
+  it("non-own terms and unknown app terms fail closed instead of being ignored", async () => {
+    const own = v("x");
+    const badParam = abs(
+      { k: "prim", type: "number" },
+      own,
+      gt(v("other"), lit(0)),
+      "exact",
+    );
+    const retOwn = v("r");
+    const badReturn = abs(
+      { k: "prim", type: "number" },
+      retOwn,
+      eq(app("unknownFn", [retOwn]), lit(0)),
+      "exact",
+    );
+    const sem = entry(badParam, badReturn, "pred");
+    const projection = projectStandard([sem]);
+    expect(projection.diagnostics.map((d) => [d.code, d.path])).toEqual([
+      ["standard-unsupported", "args[0]"],
+      ["standard-unsupported", "return"],
+    ]);
+    expect(projection.diagnostics.every((d) => d.message.includes("predicate"))).toBe(true);
+    await expectAlignedForUnsupported(sem);
   });
 });

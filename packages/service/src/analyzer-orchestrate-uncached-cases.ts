@@ -71,6 +71,7 @@ import {
   resolveExportSlotCall,
   type MayThrowEffect,
   type EvalMemberDiag,
+  classWitnessStates,
 } from "@nudojs/core/internal";
 import { isCaseExpectedParseFailure, type CaseDirective } from "@nudojs/parser";
 import {
@@ -948,9 +949,10 @@ function ctorArgAbsListOf(
   filePath: string | undefined,
   clsName: string,
 ): Abs[] | undefined {
-  const clsNode = classNodeOfName(parseSource(source), clsName);
+  const ast = parseSource(source);
+  const clsNode = classNodeOfName(ast, clsName);
   if (!clsNode) return undefined;
-  const ctorNode = classConstructorNodeOf(clsNode);
+  const ctorNode = classConstructorNodeOf(ast, clsNode);
   if (!ctorNode) return [];
   return buildEntryDomain(clsName, source, extractFormals(ctorNode, source), {
     paramNodes: (ctorNode as { params?: unknown[] }).params,
@@ -1219,26 +1221,57 @@ function evalClassMethodWitness(
       return undefined;
     }
   };
+  const fileAst = parseSource(source);
+  const dispatchStates = (witness: { states: Abs[]; collapsed: boolean }): Abs | undefined => {
+    if (witness.collapsed) return undefined;
+    let out: Abs | undefined;
+    let unknownArm = false;
+    for (const state of witness.states) {
+      const r = dispatch(state);
+      if (r === undefined) {
+        unknownArm = true;
+        continue;
+      }
+      out = out === undefined ? r : joinAbs(out, r);
+    }
+    if (unknownArm) return undefined;
+    return out;
+  };
+  const staticStates = () =>
+    classWitnessStates(clsAbs!, clsAbs!, clsName, {
+      targetMember: methodName,
+      static: true,
+      cloneBase: true,
+      omitCollapsedState: true,
+      file: fileAst,
+      source,
+    });
   // 静态成员：类 Abs 上的静态槽（链上有静态方法 / 静态 getter 且没有同名实例
   // 成员时优先——与 check 面 `classMethodIsStatic` 的链上口径一致，否则继承的
   // 静态成员在实例接收者上读成 `undefined`，两面不同源）。
   const staticOwn = has((s) => Boolean(s.staticMethods?.[methodName]) || Boolean(s.staticAccessors?.[methodName]?.get));
   const instanceOwn = has((s) => Boolean(s.methods?.[methodName]) || Boolean(s.accessors?.[methodName]?.get));
-  if (explicitStatic) return dispatch(clsAbs);
-  if (staticOwn && !instanceOwn) return dispatch(clsAbs);
+  if (explicitStatic) return dispatchStates(staticStates());
+  if (staticOwn && !instanceOwn) return dispatchStates(staticStates());
   // 实例方法：类 Abs → $new → 原型方法槽。构造实参 = 构造器形参的声明域；
   // 类节点查不到时按元数回落 any 播种。
   const ctorArity = Math.max(0, (spec?.ctor?.length ?? 1) - 1);
   const ctorArgs = ctorArgAbsListOf(source, filePath, clsName);
   try {
     const inst = $new(clsAbs, ctorArgs ?? Array.from({ length: ctorArity }, () => anyAbs));
-    const r = dispatch(inst);
+    const witness = classWitnessStates(inst, clsAbs, clsName, {
+      targetMember: methodName,
+      omitCollapsedState: true,
+      file: fileAst,
+      source,
+    });
+    const r = dispatchStates(witness);
     if (r) return r;
   } catch {
     /* 构造失败 → 退到静态槽派发 */
   }
   // 静态方法兜底（注册表未登记 / 同名歧义）。
-  return dispatch(clsAbs);
+  return dispatchStates(staticStates());
 }
 
 /**

@@ -649,6 +649,204 @@ export function collectFreeAssignedNamesLexicalWithRoots(
   return collectFreeAssignedImpl(true, null, nodes as unknown[], memberRootNames);
 }
 
+type FreeAssignedWalkCtx = {
+  lexicalOnly: boolean;
+  memberRootNames?: ReadonlySet<string>;
+  free: Set<string>;
+};
+
+function markFreeAssignedName(
+  ctx: FreeAssignedWalkCtx,
+  name: string | undefined,
+  shadowed: Set<string>,
+): void {
+  if (name && !HOST_INTRINSIC_SET.has(name) && !shadowed.has(name)) ctx.free.add(name);
+}
+
+function pushShadowedNames(shadowed: Set<string>, names: Iterable<string>): Set<string> {
+  let add: string[] | undefined;
+  for (const name of names) {
+    if (name && !shadowed.has(name)) (add ??= []).push(name);
+  }
+  if (add === undefined) return shadowed;
+  const next = new Set(shadowed);
+  for (const name of add) next.add(name);
+  return next;
+}
+
+function markFreeMemberRootName(
+  ctx: FreeAssignedWalkCtx,
+  node: unknown,
+  shadowed: Set<string>,
+): void {
+  let cur = node as { type?: string; object?: unknown; name?: string } | undefined;
+  while (cur?.type === "MemberExpression") {
+    cur = cur.object as { type?: string; object?: unknown; name?: string } | undefined;
+  }
+  if (cur?.type !== "Identifier" || !cur.name) return;
+  if (!ctx.lexicalOnly) markFreeAssignedName(ctx, cur.name, shadowed);
+  else if (ctx.memberRootNames?.has(cur.name) === true) {
+    markFreeAssignedName(ctx, cur.name, shadowed);
+  }
+}
+
+function walkFreeAssigned(node: unknown, shadowed: Set<string>, ctx: FreeAssignedWalkCtx): void {
+  if (!node || typeof node !== "object") return;
+  const n = node as {
+    type?: string;
+    operator?: string;
+    left?: unknown;
+    right?: unknown;
+    argument?: unknown;
+    id?: unknown;
+    param?: unknown;
+    params?: unknown[];
+    body?: unknown;
+    declarations?: Array<{ id?: unknown }>;
+    callee?: {
+      type?: string;
+      object?: unknown;
+      property?: { type?: string; name?: string };
+      computed?: boolean;
+      name?: string;
+    };
+    [k: string]: unknown;
+  };
+
+  let nextShadowed = shadowed;
+  if (FUNCTION_SCOPE_TYPES.has(n.type as string)) {
+    const bound = new Set<string>();
+    collectPatternNames(n.id, bound);
+    for (const p of n.params ?? []) collectPatternNames(p, bound);
+    // 内层函数体的**函数级**绑定（`var` 提升 + 本层函数声明）属于内层
+    // 作用域 ⇒ 写到它们不是对**外层**绑定的自由写。
+    const bodyStmts =
+      (n.body as { type?: string; body?: unknown[] } | undefined)?.type === "BlockStatement"
+        ? ((n.body as { body?: unknown[] }).body ?? [])
+        : [];
+    for (const name of collectVarHoistNames(bodyStmts)) bound.add(name);
+    for (const s of bodyStmts) {
+      const st = s as { type?: string; id?: unknown } | null | undefined;
+      if (st?.type === "FunctionDeclaration") collectPatternNames(st.id, bound);
+    }
+    nextShadowed = pushShadowedNames(nextShadowed, bound);
+  } else if (n.type === "BlockStatement") {
+    // 块作用域：块**本层**的词法声明（TDZ 覆盖整个块 ⇒ 先整体 shadow，
+    // 再看增量语句序）。不下降嵌套块。
+    const bound = new Set<string>();
+    for (const stmt of (n.body as unknown[] | undefined) ?? []) {
+      collectListStatementDeclNames(stmt, bound);
+    }
+    nextShadowed = pushShadowedNames(nextShadowed, bound);
+  } else if (n.type === "VariableDeclaration") {
+    if (n.kind !== "var") {
+      const bound = new Set<string>();
+      for (const d of n.declarations ?? []) collectPatternNames(d.id, bound);
+      nextShadowed = pushShadowedNames(nextShadowed, bound);
+    } else {
+      // Bug 21：`var x = init` 是对函数作用域（提升）绑定的写
+      const written = new Set<string>();
+      for (const d of (n.declarations ?? []) as Array<{ id?: unknown; init?: unknown }>) {
+        if (d.init) collectPatternNames(d.id, written);
+      }
+      for (const name of written) markFreeAssignedName(ctx, name, nextShadowed);
+    }
+  } else if (n.type === "CatchClause") {
+    const bound = new Set<string>();
+    collectPatternNames(n.param, bound);
+    nextShadowed = pushShadowedNames(nextShadowed, bound);
+  } else if (n.type === "ForOfStatement" || n.type === "ForInStatement") {
+    const bound = new Set<string>();
+    const left = n.left as
+      | { type?: string; declarations?: Array<{ id?: unknown }>; name?: string }
+      | undefined;
+    if (left?.type === "VariableDeclaration") {
+      for (const d of left.declarations ?? []) collectPatternNames(d.id, bound);
+    } else {
+      collectPatternNames(left, bound);
+    }
+    nextShadowed = pushShadowedNames(nextShadowed, bound);
+  } else if (n.type === "ForStatement") {
+    const init = n.init as
+      | { type?: string; kind?: string; declarations?: Array<{ id?: unknown }> }
+      | undefined;
+    if (init?.type === "VariableDeclaration" && init.kind !== "var") {
+      const bound = new Set<string>();
+      for (const d of init.declarations ?? []) collectPatternNames(d.id, bound);
+      nextShadowed = pushShadowedNames(nextShadowed, bound);
+    }
+  }
+
+  if (n.type === "AssignmentExpression") {
+    const left = n.left as
+      | { type?: string; name?: string; object?: unknown }
+      | undefined;
+    if (left?.type === "Identifier") markFreeAssignedName(ctx, left.name, nextShadowed);
+    else markFreeMemberRootName(ctx, left, nextShadowed);
+  }
+  if (n.type === "UpdateExpression") {
+    const arg = n.argument as { type?: string; name?: string; object?: unknown } | undefined;
+    if (arg?.type === "Identifier") markFreeAssignedName(ctx, arg.name, nextShadowed);
+    else markFreeMemberRootName(ctx, arg, nextShadowed);
+  }
+  if (
+    (!ctx.lexicalOnly || ctx.memberRootNames !== undefined) &&
+    n.type === "CallExpression" &&
+    n.callee?.type === "MemberExpression" &&
+    n.callee.computed !== true &&
+    n.callee.property?.type === "Identifier" &&
+    isStatefulMethodName((n.callee.property as { name: string }).name)
+  ) {
+    markFreeMemberRootName(ctx, n.callee.object, nextShadowed);
+  }
+
+  for (const key of Object.keys(n)) {
+    if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+    if (key === "callee" || key === "property" || key === "param" || key === "params") continue;
+    const child = n[key];
+    if (Array.isArray(child)) {
+      if (
+        n.type === "BlockStatement" ||
+        n.type === "Program" ||
+        n.type === "StaticBlock" ||
+        n.type === "SwitchCase"
+      ) {
+        let blockShadow = nextShadowed;
+        for (const stmt of child) {
+          walkFreeAssigned(stmt, blockShadow, ctx);
+          const stmtNode = stmt as {
+            type?: string;
+            declarations?: Array<{ id?: unknown }>;
+            id?: unknown;
+          } | null;
+          if (!stmtNode) continue;
+          const declared = new Set<string>();
+          if (stmtNode.type === "VariableDeclaration") {
+            for (const d of stmtNode.declarations ?? []) collectPatternNames(d.id, declared);
+          } else if (
+            stmtNode.type === "FunctionDeclaration" ||
+            stmtNode.type === "ClassDeclaration"
+          ) {
+            collectPatternNames(stmtNode.id, declared);
+          }
+          if (declared.size > 0) {
+            if (blockShadow === nextShadowed) blockShadow = new Set(blockShadow);
+            for (const name of declared) blockShadow.add(name);
+          }
+        }
+        continue;
+      }
+      for (const item of child) walkFreeAssigned(item, nextShadowed, ctx);
+    } else if (child && typeof child === "object") {
+      walkFreeAssigned(child, nextShadowed, ctx);
+    }
+  }
+
+  if (FUNCTION_SCOPE_TYPES.has(n.type as string) && n.body) {
+    walkFreeAssigned(n.body, nextShadowed, ctx);
+  }
+}
+
 function collectFreeAssignedImpl(
   lexicalOnly: boolean,
   cache: WeakMap<object, string[]> | null,
@@ -673,207 +871,13 @@ function collectFreeAssignedImpl(
     return [...merged];
   }
   const free = new Set<string>();
-  const markFree = (name: string | undefined, shadowed: Set<string>): void => {
-    if (name && !HOST_INTRINSIC_SET.has(name) && !shadowed.has(name)) free.add(name);
-  };
   // 同批节点是**同一语句表**里的兄弟语句（switch 臂语句 / if 分支体 /
-  // 函数体余下语句）——本层声明（let/const/class/function）遮蔽本批自由写：
-  // 臂内 `let shares = []; shares.push(1)` 不得进外层 fork 协议（$copy(TDZ)）。
-  // 只收**本层**声明（不下降嵌套块）：块内 `let a` 只 shadow 该块，
-  // `case 1: { let a = … } a.v = 7` 的外层 `a` 仍是合法自由写。
+  // 函数体余下语句）——本层声明（let/const/class/function）遮蔽本批自由写。
   const batchDecl = new Set<string>();
   for (const node of nodes) collectListStatementDeclNames(node, batchDecl);
-  const walk = (node: unknown, shadowed: Set<string>): void => {
-    if (!node || typeof node !== "object") return;
-    const n = node as {
-      type?: string;
-      operator?: string;
-      left?: unknown;
-      right?: unknown;
-      argument?: unknown;
-      id?: unknown;
-      param?: unknown;
-      params?: unknown[];
-      body?: unknown;
-      declarations?: Array<{ id?: unknown }>;
-      callee?: {
-        type?: string;
-        object?: unknown;
-        property?: { type?: string; name?: string };
-        computed?: boolean;
-      };
-      [k: string]: unknown;
-    };
-
-    let nextShadowed = shadowed;
-    const pushShadow = (names: Iterable<string>): void => {
-      const add: string[] = [];
-      for (const name of names) {
-        if (name && !nextShadowed.has(name)) add.push(name);
-      }
-      if (add.length === 0) return;
-      nextShadowed = new Set(nextShadowed);
-      for (const name of add) nextShadowed.add(name);
-    };
-
-    if (FUNCTION_SCOPE_TYPES.has(n.type as string)) {
-      const bound = new Set<string>();
-      collectPatternNames(n.id, bound);
-      for (const p of n.params ?? []) collectPatternNames(p, bound);
-      // 内层函数体的**函数级**绑定（`var` 提升 + 本层函数声明）属于内层
-      // 作用域 ⇒ 写到它们不是对**外层**绑定的自由写。缺这一层时
-      // `function g() { var a = 1; a = 2 }` 会把外层（多半不存在的）`a`
-      // 拉进 fork/pack 协议 ⇒ 发射 `$copy(a)` 运行时 ReferenceError ⇒
-      // 假 never / L2 假 throws（臂内 var 是**内层**绑定，外层无同名绑定）。
-      // 箭头函数表达式体没有提升层（表达式体不是语句列表）。
-      const bodyStmts =
-        (n.body as { type?: string; body?: unknown[] } | undefined)?.type === "BlockStatement"
-          ? ((n.body as { body?: unknown[] }).body ?? [])
-          : [];
-      for (const name of collectVarHoistNames(bodyStmts)) bound.add(name);
-      for (const s of bodyStmts) {
-        const st = s as { type?: string; id?: unknown } | null | undefined;
-        if (st?.type === "FunctionDeclaration") collectPatternNames(st.id, bound);
-      }
-      pushShadow(bound);
-    } else if (n.type === "BlockStatement") {
-      // 块作用域：块**本层**的词法声明（TDZ 覆盖整个块 ⇒ 先整体 shadow，
-      // 再看增量语句序）。不下降嵌套块——`{ { let a = … } a.v = 7 }` 的内层
-      // `let a` 只 shadow 内层，外层 `a` 仍是自由写。
-      const bound = new Set<string>();
-      for (const stmt of (n.body as unknown[] | undefined) ?? []) {
-        collectListStatementDeclNames(stmt, bound);
-      }
-      pushShadow(bound);
-    } else if (n.type === "VariableDeclaration") {
-      if (n.kind !== "var") {
-        const bound = new Set<string>();
-        for (const d of n.declarations ?? []) collectPatternNames(d.id, bound);
-        pushShadow(bound);
-      } else {
-        // Bug 21：`var x = init` 是对函数作用域（提升）绑定的写——臂内
-        // var 声明进 fork 协议（snapshot/join）；裸 `var x;` 无写不进
-        const written = new Set<string>();
-        for (const d of (n.declarations ?? []) as Array<{ id?: unknown; init?: unknown }>) {
-          if (d.init) collectPatternNames(d.id, written);
-        }
-        for (const name of written) markFree(name, nextShadowed);
-      }
-    } else if (n.type === "CatchClause") {
-      const bound = new Set<string>();
-      collectPatternNames(n.param, bound);
-      pushShadow(bound);
-    } else if (n.type === "ForOfStatement" || n.type === "ForInStatement") {
-      const bound = new Set<string>();
-      const left = n.left as
-        | { type?: string; declarations?: Array<{ id?: unknown }>; name?: string }
-        | undefined;
-      if (left?.type === "VariableDeclaration") {
-        for (const d of left.declarations ?? []) collectPatternNames(d.id, bound);
-      } else {
-        collectPatternNames(left, bound);
-      }
-      pushShadow(bound);
-    } else if (n.type === "ForStatement") {
-      // `for (let i = …)` / `for (const i = …)`：init 名是循环内绑定，
-      // 不得进 fork 协议（否则臂外 `$copy(i)` → ReferenceError）。
-      // `var` 是函数作用域——仍作自由写（与 extractForInitName 口径一致）。
-      const init = n.init as
-        | { type?: string; kind?: string; declarations?: Array<{ id?: unknown }> }
-        | undefined;
-      if (init?.type === "VariableDeclaration" && init.kind !== "var") {
-        const bound = new Set<string>();
-        for (const d of init.declarations ?? []) collectPatternNames(d.id, bound);
-        pushShadow(bound);
-      }
-    }
-
-    // 成员链根标识符（`a.b.c = …` 的 a；ThisExpression / 非标识符根不标）——
-    // 赋值 / 更新 / 有状态调用三面同款，单源。词法口径只跟踪闭包绑定重绑，
-    // 堆就地变异不进 fork 绑定集。
-    const markFreeMemberRoot = (node: unknown): void => {
-      let cur = node as { type?: string; object?: unknown; name?: string } | undefined;
-      while (cur?.type === "MemberExpression") {
-        cur = cur.object as { type?: string; object?: unknown; name?: string } | undefined;
-      }
-      if (cur?.type !== "Identifier" || !cur.name) return;
-      if (!lexicalOnly) markFree(cur.name, nextShadowed);
-      else if (memberRootNames?.has(cur.name) === true) markFree(cur.name, nextShadowed);
-    };
-
-    if (n.type === "AssignmentExpression") {
-      const left = n.left as
-        | { type?: string; name?: string; object?: unknown }
-        | undefined;
-      if (left?.type === "Identifier") markFree(left.name, nextShadowed);
-      else markFreeMemberRoot(left);
-    }
-    if (n.type === "UpdateExpression") {
-      const arg = n.argument as { type?: string; name?: string; object?: unknown } | undefined;
-      if (arg?.type === "Identifier") markFree(arg.name, nextShadowed);
-      else markFreeMemberRoot(arg);
-    }
-    if (
-      (!lexicalOnly || memberRootNames !== undefined) &&
-      n.type === "CallExpression" &&
-      n.callee?.type === "MemberExpression" &&
-      n.callee.computed !== true &&
-      n.callee.property?.type === "Identifier" &&
-      isStatefulMethodName((n.callee.property as { name: string }).name)
-    ) {
-      markFreeMemberRoot(n.callee.object);
-    }
-
-    for (const key of Object.keys(n)) {
-      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
-      if (key === "callee" || key === "property" || key === "param" || key === "params") continue;
-      const child = n[key];
-      if (Array.isArray(child)) {
-        if (
-          n.type === "BlockStatement" ||
-          n.type === "Program" ||
-          n.type === "StaticBlock" ||
-          n.type === "SwitchCase"
-        ) {
-          let blockShadow = nextShadowed;
-          for (const stmt of child) {
-            walk(stmt, blockShadow);
-            const stmtNode = stmt as {
-              type?: string;
-              declarations?: Array<{ id?: unknown }>;
-              id?: unknown;
-            } | null;
-            if (!stmtNode) continue;
-            const declared = new Set<string>();
-            if (stmtNode.type === "VariableDeclaration") {
-              for (const d of stmtNode.declarations ?? []) collectPatternNames(d.id, declared);
-            } else if (
-              stmtNode.type === "FunctionDeclaration" ||
-              stmtNode.type === "ClassDeclaration"
-            ) {
-              collectPatternNames(stmtNode.id, declared);
-            }
-            if (declared.size > 0) {
-              if (blockShadow === nextShadowed) blockShadow = new Set(blockShadow);
-              for (const name of declared) blockShadow.add(name);
-            }
-          }
-          continue;
-        }
-        for (const item of child) walk(item, nextShadowed);
-      } else if (child && typeof child === "object") {
-        walk(child, nextShadowed);
-      }
-    }
-
-    // 函数参数/体在扩展后的 shadow 下求值
-    if (FUNCTION_SCOPE_TYPES.has(n.type as string) && n.body) {
-      walk(n.body, nextShadowed);
-    }
-  };
-
+  const ctx: FreeAssignedWalkCtx = { lexicalOnly, memberRootNames, free };
   for (const node of pending) {
-    walk(node, new Set(batchDecl));
+    walkFreeAssigned(node, new Set(batchDecl), ctx);
   }
   const computed = [...free].filter((n) => !batchDecl.has(n));
   if (cache) for (const node of pending) cache.set(node, computed);
@@ -3135,6 +3139,52 @@ export interface ForkBindingNames {
   untraceableCalls?: UntraceableCallSite[];
   /** 仅经**继承**被调写到的名字 → 写它的被调函数节点（遮蔽精确解析用）。 */
   calleeWriters?: ReadonlyMap<string, readonly unknown[]>;
+  /** 臂内（含被调展开）存在 cell 写（`$cellSet` / 后缀更新 / 解构 set 标记）
+   *  ——cell 是堆状态，analyze 顶层效应剥离据此保留对应语句。 */
+  hasCellWrites?: boolean;
+}
+
+const CELL_WRITE_OPS: ReadonlySet<string> = new Set([
+  "$cellSet",
+  "$cellPostUpdateAdd",
+  "$cellPostUpdateSub",
+]);
+
+const cellWritePresenceCache = new WeakMap<object, boolean>();
+
+/** 节点子树（含无位置元数据属性）是否含 cell 写。 */
+function containsCellWrite(root: unknown): boolean {
+  if (!root || typeof root !== "object") return false;
+  const cached = cellWritePresenceCache.get(root);
+  if (cached !== undefined) return cached;
+  const stack: unknown[] = [root];
+  let found = false;
+  while (stack.length > 0 && !found) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== "object") continue;
+    if (Array.isArray(cur)) {
+      for (const item of cur) stack.push(item);
+      continue;
+    }
+    const rec = cur as {
+      __nudoCellOp?: string;
+      __nudoCellBind?: { mode?: string };
+    };
+    if (
+      (typeof rec.__nudoCellOp === "string" && CELL_WRITE_OPS.has(rec.__nudoCellOp)) ||
+      rec.__nudoCellBind?.mode === "set"
+    ) {
+      found = true;
+      break;
+    }
+    for (const key of Object.keys(cur)) {
+      if (key === "loc" || key === "start" || key === "end" || key === "range") continue;
+      const child = (cur as Record<string, unknown>)[key];
+      if (child && typeof child === "object") stack.push(child);
+    }
+  }
+  cellWritePresenceCache.set(root, found);
+  return found;
 }
 
 export function collectForkBindingNamesDetailed(
@@ -3155,6 +3205,9 @@ export function collectForkBindingNamesDetailed(
         : collectFreeAssignedNamesLexical(...ns)
       : collectFreeAssignedNames(...ns);
   const direct = scanNodes(nodes);
+  let hasCellWrites = !lexicalOnly && nodes.some(containsCellWrite);
+  const cellWriteField = (): Pick<ForkBindingNames, "hasCellWrites"> =>
+    hasCellWrites ? { hasCellWrites: true } : {};
   // 无任何调用形节点 ⇒ 扫描必然无产出（不触发边界捕获分析的解析）。
   const dyn =
     trackDynamic && hasAnyCallLike(nodes) ? collectDynamicCallSites(nodes, scopeFns) : undefined;
@@ -3163,7 +3216,7 @@ export function collectForkBindingNamesDetailed(
       ? undefined
       : { untraceableCalls: dyn.untraceableCalls, hasDirectEval: dyn.hasDirectEval };
   if (scopeFns === undefined || scopeFns.size === 0) {
-    return { names: direct, calleeNames: [], ...dynFields };
+    return { names: direct, calleeNames: [], ...dynFields, ...cellWriteField() };
   }
   const seen = new Set<object>();
   const extra: Array<{ node: unknown; inherited: boolean }> = [];
@@ -3208,9 +3261,17 @@ export function collectForkBindingNamesDetailed(
     }
   }
   if (pendingRoots.length > 0) budgetExceeded = true;
+  if (!lexicalOnly && !hasCellWrites) {
+    for (const { node } of extra) {
+      if (containsCellWrite(node)) {
+        hasCellWrites = true;
+        break;
+      }
+    }
+  }
   const budgetField = budgetExceeded ? { budgetExceeded } : {};
   if (extra.length === 0) {
-    return { names: direct, calleeNames: [], ...budgetField, ...dynFields };
+    return { names: direct, calleeNames: [], ...budgetField, ...dynFields, ...cellWriteField() };
   }
   // 逐节点调用：`collectFreeAssignedNames` 的 AST 节点缓存让同一被调函数在
   // 多个 fork 站点只扫一遍（批量调用会把「整批合并结果」缓存到每个节点上）。
@@ -3246,6 +3307,7 @@ export function collectForkBindingNamesDetailed(
     ...(calleeWriters.size > 0 ? { calleeWriters } : {}),
     ...budgetField,
     ...dynFields,
+    ...cellWriteField(),
   };
 }
 
@@ -3651,18 +3713,22 @@ type AliasRunStep =
  * - 其余（`let`/`var` 声明、函数/类声明、表达式语句、`export default …`）
  *   → `break`。
  */
-function aliasRunStepOf(stmt: Statement): AliasRunStep {
+function aliasRunStepOf(stmt: Statement, anyDeclKind = false): AliasRunStep {
   if (stmt.type === "ImportDeclaration") return { kind: "skip" };
   if (stmt.type === "ExportNamedDeclaration") {
     const decl = stmt.declaration;
     if (!decl) return { kind: "skip" };
     if (decl.type === "VariableDeclaration") {
-      return decl.kind === "const" ? { kind: "const", decl } : { kind: "break" };
+      return decl.kind === "const" || anyDeclKind
+        ? { kind: "const", decl }
+        : { kind: "break" };
     }
     return { kind: "break" };
   }
   if (stmt.type === "VariableDeclaration") {
-    return stmt.kind === "const" ? { kind: "const", decl: stmt } : { kind: "break" };
+    return stmt.kind === "const" || anyDeclKind
+      ? { kind: "const", decl: stmt }
+      : { kind: "break" };
   }
   return { kind: "break" };
 }
@@ -3682,6 +3748,21 @@ function aliasRunStepOf(stmt: Statement): AliasRunStep {
  * 由 transpile.ts 单独计算并下发（见 TranspileOptions.aliasGroups）。
  */
 export function leadingConstAliasGroups(stmts: readonly Statement[]): string[][] {
+  return leadingAliasGroupsImpl(stmts, false);
+}
+
+/**
+ * 生成器快照用的**前导变量别名组**（允许 let/var 声明参与）：同一前导
+ * 声明段的直接别名在任意调用前均已初始化；生成器 capture/restore 对每个
+ * 名字独立快照并共享 memo（非同一对象时各自恢复，不会像 fork 绑定那样
+ * 假设同一绑定），因此纳入 let/var 别名伙伴只会修复共享对象身份，不会
+ * 引入重绑语义错误。不得用于 fork/pack 的 `aliasGroups`。
+ */
+export function leadingSnapshotAliasGroups(stmts: readonly Statement[]): string[][] {
+  return leadingAliasGroupsImpl(stmts, true);
+}
+
+function leadingAliasGroupsImpl(stmts: readonly Statement[], anyDeclKind: boolean): string[][] {
   const parent = new Map<string, string>();
   const declared = new Set<string>();
   const find = (x: string): string => {
@@ -3701,7 +3782,7 @@ export function leadingConstAliasGroups(stmts: readonly Statement[]): string[][]
     if (ra !== rb) parent.set(ra, rb);
   };
   for (const stmt of stmts) {
-    const step = aliasRunStepOf(stmt);
+    const step = aliasRunStepOf(stmt, anyDeclKind);
     if (step.kind === "skip") continue;
     if (step.kind === "break") break;
     for (const d of step.decl.declarations) {
@@ -3808,9 +3889,10 @@ export function mergeAliasGroups(
 export function expandAliasNames(
   names: Iterable<string>,
   opts: TranspileOptions,
+  groupsIn?: ReadonlyArray<readonly string[]>,
 ): string[] {
   const out = new Set<string>(names);
-  const groups = opts.aliasGroups;
+  const groups = groupsIn ?? opts.aliasGroups;
   if (!groups || groups.length === 0) return [...out];
   let changed = true;
   while (changed) {

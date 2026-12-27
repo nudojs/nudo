@@ -66,6 +66,7 @@ glob 模式支持任意扩展名（`**/*.js`、`**/*.mjs`、`**/*.ts` 等）、�
 - **文件匹配**：插件会处理匹配 `include` 且不匹配 `exclude` 的文件，`exclude` 总是优先。默认 `include` 为 `["**/*.js", "**/*.mjs", "**/*.ts"]`，与 `isNudoTargetPath` 一致（`.cjs`/`.cts`/`.mts`/`.tsx` 不是分析目标）。匹配在**剥掉 query 串（`?t=` / `?v=`）**的模块 id 上进行 ⇒ HMR 更新前后选中的文件集合相同。
 - **分析门控**：glob 之后经 `shouldAnalyzeFile`（`package.json#nudo.analysis.mode`）。默认 `"exports"`；可配置 `"all"` / `"directives"`。
 - **分析**：匹配文件使用 `@nudojs/service` 的 `analyzeFileAsync` 运行类型推断。
+- **打包器配置文件**：`vite.config.*` / `tsup.config.*` / `esbuild.config.*` 按 Node/打包器配置上下文分析（并入内置 `node` env），`__dirname` / `__filename` 等 CJS 包装全局无需逐文件指令即可使用；普通源文件不会自动获得该 env。
 - **源码顺序**：插件在 Vite 的 `esbuild` 转换**之前**运行 ⇒ 它看到的是 `.ts` 文件的**原始源码**（含类型注解）。⇒ 写在注释里的 `@nudo:` 指令对分析可见，`.ts` 文件与同一份 `.js` 写法**判定完全一致**。诊断行号指的是**你的源码文件**，不是转译产物。分析器无法解析的源码（例如 decorator）只报一条 `Failed to analyze` 警告；**构建不中断**。
 - **契约门禁**：匹配的文件同时会经过 Abs 契约门禁（`@nudojs/core` 的 `checkSource`）：`nudo:constraint-violated`、`nudo:assign-mismatch`、`nudo:arg-structure` 问题会并入同一条诊断管线，与求值器诊断一起报告。
 - **缓存**：分析结果按文件缓存。缓存在 `buildStart` 及每次 `watchChange`（dev server 文件变更）时清除。

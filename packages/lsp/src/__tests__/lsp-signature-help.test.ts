@@ -1168,7 +1168,10 @@ export const objRes = obj.bump(4);
         expect(help?.activeParameter, needle).toBe(0);
         expect(docOf(help), needle).toContain("Counter.bump");
       }
-      // codeLens 面逐项不变（成员被调者的弹窗不得改动它）
+      // codeLens 面与 class 见证同源（成员被调者的弹窗不得改动它）；
+      // `entry@L7` 是 `Counter.twice` 的见证：类实例字段可被其它成员方法
+      // 变更 ⇒ 合成状态包含 count 被 unknown 实参 bump 后的 `number|string`，
+      // 因而返回位从旧 fresh-only 的精确 `10` 加宽为 `10 | number | string`。
       const lenses = req("textDocument/codeLens")({
         textDocument: { uri: uri("m2.ts") },
         position: { line: 0, character: 0 },
@@ -1180,7 +1183,7 @@ export const objRes = obj.bump(4);
         "● contract / imp",
         "⚡ persist contract",
         "⚡ draft contract",
-        "entry@L7  (number) => 10",
+        "entry@L7  (number) => 10 | number | string",
         "call@L15  (3) => 3",
         "call@L16  (4) => 8",
       ]);

@@ -23,6 +23,7 @@ import {
   isBabelConfigAbsentForDir,
   type BabelConfigState,
 } from "../babel/config.ts";
+import { isBundlerConfigFile } from "../bundler-config-context.ts";
 
 const VITE_CONFIG_FILENAMES = [
   "vite.config.js",
@@ -446,5 +447,11 @@ export function getTransformToolchainState(
     projectState === undefined ? getProjectToolchainState(filename) : projectState;
   if (state === null) return null;
   if (state.kind === "babel") return state;
+  // 打包器配置文件（vite/tsup/esbuild.config.*）与 `.js`/`.mjs` 配置一样
+  // 直接交给分析器解析；Vite/tsup 的 esbuild 转换服务的是项目源模块
+  // （TSX/JSX 等），不能因为分析配置文件本身而要求项目里可解析到 SDK
+  // （否则裸项目分析 vite.config.ts 会因 SDK 缺失报无关的 fail-closed
+  // module-throw）。
+  if (isBundlerConfigFile(filename)) return null;
   return isToolchainTransformExtension(filename) ? state : null;
 }

@@ -1,11 +1,9 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**评估结论 + 模型 B Phase 0–3 已落地（2026-12-17）；§1.4.2 残余 P0/P1/P2 已修（2026-12-18）；per-reason 统计/CI 基线门禁、shadow-scope 精度、残余侧表迁移、Phase 4 `cellPrototype` flag 原型扩展（解构/复杂形参/for-of·in 头/模块级绑定，默认+扩展 140 文件语料 0 warning）、入口精度抽样脚本（`stats:entry-precision`）、类方法/访问器早退函数边界修复、WeakMap 私有字段身份表、用户 symbol 计算类方法与 CJS 非可调用别名静默跳过均已完成（2026-12-18）；正式全量 Phase 4 仍暂缓（见 §1.4.1）**；**不是**经典全量
-> store-passing 重写，不改 `kernel-merge.md` 的单引擎纪律。
+> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`/`for (var …)`、`for-of/in` 头与赋值左值、`for(var …)` 头、catch、host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 模块级可变侧表由 `scripts/heap-side-table-classifications.json` + `heap-side-table-audit.test.ts` 机审分类。仍不改 `kernel-merge.md` 的单引擎纪律；后续硬化与残余见 §8–§10。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
-> [`plans/2026-12-05-dts-authority-and-host-parity.md`](./plans/2026-12-05-dts-authority-and-host-parity.md)
-> 的 fork 残余、`plans/2026-11-24-root-cause-eradication.md` §2.6。
+> [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)（fork 残余 B5/B7）。
 
 ## 1. 问题与目标
 
@@ -40,7 +38,7 @@
 
 **落地范围**：fork/switch 臂内非词法堆变异的事务隔离（模型 B 的 Phase 0/1）。
 词法绑定的静态 snapshot/join 原样保留；不是全量 store-passing，Phase 2/3
-见 §1.2 / §1.3；Phase 4 评估见 §1.4。
+见 §1.2 / §1.3；Phase 4 评估见 §1.4（2026-12-25 起已默认开启，见 §8/§10）。
 
 ### API 与数据流
 
@@ -82,25 +80,28 @@
    在 `$fork`/`$switch` 中与 heap fork 同步 begin/arm/end；二者是并列分区，不是
    同一套 codec。
 
-### 已注册侧表 codec（22 项 / 16 个 owner 模块）
+### 已注册侧表 codec（32 项 / 19 个 owner 模块）
 
 | 模块 | codec | 合并口径 |
 |---|---|---|
-| `abs-fn.ts` | `fn-impl` | 各臂一致取之，否则回落 baseline（`merged` 非 fn 时为缺席） |
+| `abs-fn.ts` | `fn-impl`、`fn-type-predicate` | `fn-impl` 各臂一致取之，否则回落 baseline（`merged` 非 fn 时为缺席）；`fn-type-predicate` 单调身份元数据随快照视图迁移 |
 | `accessors.ts` | `accessors` | `fromMergedAlways`：由 `joinAbs` 后的访问器表决定 |
+| `builtins/ctor.ts` | `builtin-ctor-identity`、`proto-brand-spec` | 单调身份元数据（原型 brand→绑定规格）随快照视图迁移 |
 | `builtins/invariants.ts` | `invariants` | 自定义 merge（ext 状态取最严；flags 同/arm 否则保守回落） |
 | `class-mark.ts` | `class-mark` | 默认相等合并 |
-| `exec/runtime/containers/member.ts` | `array-expando` | 默认相等合并（深拷贝 Map） |
+| `exec/runtime/containers/member.ts` | `gen-proto`、`array-expando` | `gen-proto` 单调身份映射；`array-expando` 默认相等合并（深拷贝 Map） |
 | `exec/runtime/members.ts` | `replaced-proto` | 默认相等合并 |
 | `exec/runtime/url-live.ts` | `url-parent` | 默认相等合并（`URLSearchParams` → 父 `URL` 绑定） |
-| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | 本轮新增；`noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（构造期路径敏感限制见 [`heap-write-inventory.md`](./heap-write-inventory.md) §6.2） |
+| `exec/super-access.ts` | `super-called-marks`、`pending-super-marks` | `noteHeapWrite` + Set 快照/恢复；分歧臂回落 baseline（构造期路径敏感限制见 [`heap-write-inventory.md`](./heap-write-inventory.md) §6.2） |
 | `key/instance-id.ts` | `fresh-instance-id`、`external-source` | 默认相等合并 |
-| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged` | 默认相等合并；本轮新增 `array-subclass-bridged`（随原型槽回滚） |
+| `key/symbol-id.ts` | `symbol-meta` | symbol id/description/abstract-key 元数据随快照视图迁移 |
+| `len-sharing.ts` | `domain-shared` | 域共享标记单调身份元数据 |
+| `state/class-registry.ts` | `class-spec`、`array-subclass-bridged`、`fn-parent-name`、`known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj` | 类规格/回调身份与原型驻留；`array-subclass-bridged` 随原型槽回滚 |
 | `objects.ts` | `null-proto`、`proto-table`、`instance-proto-table`、`user-fn-slot-owners` | 默认相等合并 |
 | `state/match-iter.ts` | `match-iter` | 自定义 `equal`/`merge`：打包 match/template/user-iter/generator drain/deferred/replay/trigger/proxy 表；数组深拷贝，deferred 浅结构深拷贝并保守合并，闭包视图按引用 |
 | `state/iter-transaction.ts` | `iter-fork-state` | 迭代器/生成器 fork 记录映射（消费基线的注册侧） |
 | `state/promise-side.ts` | `promise-pending-waiters` | pending 态 + waiter 列表；同臂一致精确，分歧按回调身份并集（不丢 waiter，不误判 settled） |
-| `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline、按挂起点 join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
+| `state/gen-suspend-side.ts` | `gen-suspend-tables` | 生成器挂起帧：clone timeline 与 `pre` 事前快照、按挂起点 join/禁用不安全重放；iter-managed 帧保留迭代事务结果 |
 | `state/iter-meta.ts` | `iter-meta` | 迭代器元数据：exactLen/rest/abstractSeqElem；分歧 fail-closed 到 unknown-length 保守域 |
 
 `heap-transaction.ts` 在模块加载时 import 上述 owner（含 `state/match-iter.ts`、
@@ -142,20 +143,22 @@
 
 ### 诚实边界 / 未完成（Phase 0–1 之后）
 
-- **侧表覆盖为 22 项 codec / 16 个 owner 模块（2026-12-18 复核后）**：
+- **侧表覆盖为 32 项 codec / 19 个 owner 模块（2026-12-25 复核后）**：
   - 已迁移：`builtins/promise.ts` 的 `pendingPromiseWaiters`（`state/promise-side.ts`）、
     `exec/runtime/async.ts` 的 `genSuspendTables`（`state/gen-suspend-side.ts`）、
     `builtins/error/iterator.ts` 的 `exactLenTables` / `restTables` /
-    `abstractSeqElemTables`（`state/iter-meta.ts`）；`match-iter` 现在对
-    closure-backed `GenIterView`/`genReplay`/`genTrigger` 与用户 iterable 走保守
-    guard/合并，`genDeferred` 深拷贝副作用时间轴；`iter-fork-state` 记录映射也注册 codec。
-  - 仍未注册的次级/缓存型表：`state/class-registry.ts` 的 `fnParentNames` /
-    `knownEmptyInstanceCtors` / `fnProtos` / `fnProtoObjs`、`builtins/ctor.ts` 的
-    `builtinCtorByAbs` / `protoBrandByIdentity` / `protoBrandSpecs`、`key/symbol-id.ts`
-    的 `symbolMeta`、`exec/runtime/containers/member.ts` 的 `genProtoByFn` /
-    `classMethodValues`、`len-sharing.ts` 的 `domainShared`、`exec/runtime/containers/obj.ts`
-    的 live-root 表（`liveContainers` / `liveCopyRoots`）。这些是身份/会话/缓存或
-    已由 birth/shared 标记覆盖的次级表；如未来成为值语义 mutable 状态再升级 codec。
+    `abstractSeqElemTables`（`state/iter-meta.ts`）、`abs-fn.ts` 的 `fnTypePredicates`
+    （`fn-type-predicate`）；`match-iter` 现在对 closure-backed
+    `GenIterView`/`genReplay`/`genTrigger` 与用户 iterable 走保守 guard/合并，
+    `genDeferred` 深拷贝副作用时间轴；`iter-fork-state` 记录映射也注册 codec。
+  - 未注册且保留在事务外的表已逐项分类到
+    `scripts/heap-side-table-classifications.json`（`heap-side-table-audit.test.ts`
+    强制新模块级 WeakMap/WeakSet/可变 Map/Set 必须先分类）：身份/元数据表
+    （`state/class-registry` 及 `builtins/ctor` 的已登记项、`key/symbol-id`、
+    `len-sharing`、`exec/runtime/containers/member` 的 `classMethodValues`、
+    `exec/class/facets` 的 bind 构造 facet）、事务内部表
+    （`exec/runtime/containers/obj` 的 live-root、collection overlay、EvalStore
+    簿记）与纯缓存/会话表；`genProtoByFn` 已由 `gen-proto` codec 覆盖。
   - **残余 OPAQUE/宿主边界**：用户 iterator 的直接 `.next()` / 任意宿主闭包状态
     仍是一般 host-closure 隔离边界（经 `userIteratorFn`/spread/for-of/`yield*`
     路径已对 fork arm fail-closed）；Promise 微任务队列本身仍是进程全局，arm 中
@@ -166,14 +169,15 @@
   `scripts/check-heap-write-points.mjs` 对新建对象、缓存、不可变派生与真实共享
   写点的行级启发式分类仍需人工复核；扫描器输出不等于“全部路径已隔离”的证明。
   未列入已接线入口且经人工判定为共享写点的分支仍需补 `noteHeapWrite`。
-- **仍非全量 store-passing**：词法变量继续由转译侧 snapshot/join 管理；动态词法写
-  仍 fail-closed（`fork-dynamic-callee` / `fork-callee-shadowed` /
-  `fork-callee-budget`）；逃逸臂值仍走 `$copy` 深拷贝（Phase 2 保留了这一项，
+- **仍非全量经典 store-passing（模型 A）**：词法变量由转译侧 lowering 到
+  cell-backed 位置并保留 snapshot/join（2026-12-25 起默认开启，见 §8/§10）；
+  未覆盖词法写仍走 `fork-dynamic-callee` / `fork-callee-shadowed` /
+  `fork-callee-budget` fail-closed；逃逸臂值仍走 `$copy` 深拷贝（Phase 2 保留了这一项，
   ABS-17 残余路径精度边界见 §1.2）。
-- **Phase 2 已落地、Phase 3–4 未做**：Phase 2（fork/switch 浅引用 + 事务、循环
+- **Phase 2/3/4 均已落地**：Phase 2（fork/switch 浅引用 + 事务、循环
   pack / 生成器 capture 惰性 COW）见 §1.2；Phase 3（收窄 `scopeFns`/访问器槽/
-  `$copy` 静态写集，动态词法写 fail-closed 须保留）、Phase 4（可选词法绑定
-  cell 化）未做。
+  `$copy` 静态写集，动态词法写 fail-closed 须保留）见 §1.3；Phase 4（词法绑定
+  cell 化）2026-12-25 起默认开启，残余见 §8/§10。
 - **屏障时序纪律**：`clearStaleTermPred` / `writeInPlace` 自己调用
   `noteHeapWrite` 前置于 `term/pred` 清理；其他直接写分支必须保证屏障在实际
   变异前调用。`noteInPlaceWrite` 是身份失效钩子，不是堆事务写屏障。
@@ -249,7 +253,7 @@
     不在惰性快照的 target-aware 追踪内；沿用既有 `$copy`/collection 边界。
   - 循环 unpack / 生成器 restore / `copyEscapedForkArm` 仍用 `$copy`（活绑定
     或逃逸路径精度所必需）；`$copy` 兼容 API 与 calls.ts/run.ts 实参复制保留。
-  - 侧表覆盖边界（§1.1）与写屏障审计仍是报告型；Phase 3 已落地（§1.3），Phase 4 未做。
+  - 侧表覆盖边界（§1.1）与写屏障审计仍是报告型；Phase 3 已落地（§1.3），Phase 4 已于 2026-12-25 默认开启（§8/§10）。
 
 ## 1.3 实施状态（2026-12-17）：Phase 3 静态写集收窄已落地
 
@@ -310,13 +314,15 @@ capture/restore、setter 别名回收仍用 full 写集。值面/门禁/诊断�
   - 循环 pack/unpack、generator capture/restore、setter aliasNames 仍 full 写集
     + alias 展开（它们需要退出 join/时间轴快照），未强改；`$copy` 兼容 API 保留。
   - `analyze-strip` 与发射端为**分层同源**（full 保堆副作用 / lexical 定槽），
-    不是单一写集；侧表覆盖（§1.1）与写屏障审计仍是报告型；Phase 4 评估暂缓（§1.4）。
+    不是单一写集；侧表覆盖（§1.1）与写屏障审计仍是报告型；Phase 4 评估暂缓（§1.4，历史；2026-12-25 起已默认开启，见 §8/§10）。
 
 ## 1.4 Phase 4 词法绑定 cell 化评估与残余边界处理（2026-12-17）
 
-### 1.4.1 结论：**暂缓（NO for now）**
+> 2026-12-25 更新：Phase 4 已默认开启并扩展至 §8/§10；以下 §1.4 的「暂缓/不做/默认关闭」为 2026-12-17～20 评估历史记录。
 
-Phase 4（把闭包可变绑定迁入显式 env/cell）**当前不做**。主要依据：
+### 1.4.1 结论：**2026-12-17 暂缓（NO for now）**
+
+Phase 4（把闭包可变绑定迁入显式 env/cell）当时**不做**；后续于 2026-12-25 默认开启（见 §8/§10）。当时主要依据：
 
 - **改写面是全转译器级**：声明（`let/const/var`、var 提升）、参数/解构/默认值、
   函数与类声明/表达式、catch、for/for-of/for-in（每轮 let cell）、import/live
@@ -532,8 +538,8 @@ TypeError`；browser/node 签名与 warning 不变。剩余 14 条归因：未�
 `window: prim.unknown` / `document.documentElement: prim.unknown`（含 Electron
 `window.process` 探测）造成的 `unknown`；加 `/// @nudo:env node` 后 `load`/`log`
 转精确，`useColors` 仍因 capability-denied `tty` 保留 `unknown`。结论：这些残余
-均非词法绑定 cell 化缺口，属诚实环境 / 能力 / 未约束入口边界；正式全量 Phase 4
-继续暂缓，`cellPrototype` 保持默认关闭，不因 debug 残余改默认或触发条件。
+均非词法绑定 cell 化缺口，属诚实环境 / 能力 / 未约束入口边界；当时正式全量 Phase 4
+继续暂缓，`cellPrototype` 保持默认关闭，不因 debug 残余改默认或触发条件（2026-12-25 起默认开启，见 §8/§10）。
 
 ### 1.4.2 残余边界评估与处理顺序
 
@@ -542,7 +548,7 @@ TypeError`；browser/node 签名与 warning 不变。剩余 14 条归因：未�
 | 级别 | 残余/边界 | 证据与现状 | 处理建议 |
 |---|---|---|---|
 | **P0（已修，2026-12-18）** | Fork 臂内消费共享迭代器/生成器的 OPAQUE 闭包状态 | `function* g(){yield 1;yield 2;} const it=g(); if(c){it.next();} return it.next().value;` 引擎给 `2 #exact`（native `1 | 2`）；`[10,20].values()` 同形态给 `20 #exact`（native `10 | 20`）。`heap-write-inventory.md` §4 已知 `GenIterView`/`genReplay`/`genTrigger`、`genSuspendTables`、`error/iterator` 闭包等只按引用捕获。 | **下一内核优先项**：把迭代器/生成器消费状态（游标/remaining `restTables`/`pendingPromiseWaiters`）建模为可事务 Abs 或注册带写屏障的 side table；若暂不能全量，至少在 fork 臂内检测共享迭代器消费并 fail-closed；补 native 差分测试。 |
-| **P1（已修，2026-12-18）** | 注入模块值经本地别名/形参间接成员写 | 直接 `import { box }` 根写因 `forkMemberRootNames` 深拷贝保持 `box` 初始 `{note:"init"}`；别名 `const p=box; if(c) p.meta.note="A"` 或 `function w(t){t.meta.note="A"}` 后 `box.meta.note` 被原地 join 成 `"A" \| "init"`（跨 run 污染共享单例）。 | 将 import 绑定名的别名/参数传递闭包纳入 fork 根写集（静态别名解析）或让 heap transaction 对 `isInjectedModuleValue` 目标做 detach/避免原地 commit；补 direct/alias/param/callback 回归。 |
+| **P1（已修，2026-12-18；模块顶层 2026-12-27）** | 注入模块值经本地别名/形参间接成员写 | 直接 `import { box }` 根写因 `forkMemberRootNames` 深拷贝保持 `box` 初始 `{note:"init"}`；别名 `const p=box; if(c) p.meta.note="A"` 或 `function w(t){t.meta.note="A"}` 后 `box.meta.note` 被原地 join 成 `"A" \| "init"`（跨 run 污染共享单例）。 | 将 import 绑定名的别名/参数传递闭包纳入 fork 根写集（静态别名解析）或让 heap transaction 对 `isInjectedModuleValue` 目标做 detach/避免原地 commit；补 direct/alias/param/callback 回归。 |
 | **P1（已修，2026-12-18）** | 宿主全局函数 `prototype` 写与宿主对象写 | 探针 `Array.prototype = {x:1}; return 1` 当前返回 `1 #exact` / `throws never`（原生 ESM strict 对不可写 `prototype` 应抛 TypeError；需确认严格模式口径）。`setHostMember` 对 `key === "prototype"` 在 `isHostGlobalFn` 判断前直接走 `hostFnPrototypeSet`；宿主全局 facade 为进程级缓存。 | 加 native 差分测试（`Array/Error.prototype`、宿主对象跨 run）；在 `hostFnPrototypeSet` 前先判 `isHostGlobalFn` 并按属性描述符 fail-closed/抛 TypeError；非词法宿主对象按 env/import 共享值审计。 |
 | **P1（已修，2026-12-18）** | 未注册懒身份缓存 / OPAQUE 侧表 | `fnProtos`/`protoBrandByIdentity`/`genProtoByFn`/`classMethodValues` 首次在 arm 内创建 Abs 后写进全局 WeakMap（birth > startSeq 跳过事务）；`genSuspendTables`、`pendingPromiseWaiters`、`error/iterator` 迭代器游标无 codec；`heap-write-inventory.md` §4 已列。 | 先补 fork 臂内首访/消费差分测试；修复优先：注册 codec/写屏障，或 arm 内不持久化懒缓存；无法事务化的状态在 fork 臂越界消费时 fail-closed。（历史问题已于 2026-12-18 续作按 codec 迁移处理） |
 | **P2（已修，2026-12-18）** | 单层 `o.a ||= x` / `o.a ??= x` 显式根槽 | `assignment.ts` 保留臂仍 `extraBindingNames: [rootName]` 并重绑根；`narrow.ts` 已有 `$removeMemberNullish/Falsy(..., true)` 原地路径（`predicates-typeguard.ts` 已用）。 | 改为 `keepOf` 原地窄化并去掉根槽；补 `const/let/param/this` 根、抽象臂 join、alias 可见性、无 `__fk0_o` 发射断言；低风险。 |
@@ -552,7 +558,7 @@ TypeError`；browser/node 签名与 warning 不变。剩余 14 条归因：未�
 **2026-12-18 处理结果**：
 
 - **P0 迭代器/生成器**：新增 `state/iter-transaction.ts`（fork/arm 栈、touch 前基线捕获/恢复、分歧合并、opaque 元素域），在 `$fork`/`$switch` 臂生命周期接线；generator eager/live、Array/Map/Set 迭代器、惰性 `map/filter/take/drop`、`.return()/.throw()`、嵌套 fork 与 deferred effects 均加 native 差分回归（`iter-fork-isolation.test.ts`）。悬停 host-generator 不可回滚时 fail-closed；后续 2026-12-18 已迁入 `pendingPromiseWaiters`/`genSuspendTables`/迭代器元数据 codec，并让 `yield*`/用户 iterable 分歧走 unknown-length/fail-closed 保守面（详见下方续作）。
-- **P1 注入模块别名/形参**：`markInjectedModuleValue` 递归标记导出图；顶层 `callTranspiledExportFull` 用 heap write observer 对首次被写的注入节点做基线快照，调用结束（含抛错）原地恢复，结果若仍引用注入图则在恢复前 `$copy`。别名 / 形参 / 回调在同一调用内共享对象图，跨分析恢复初始基线；未采用易导致 const 初始化 RHS TDZ 的“全部根扩张”静态方案。残余：模块顶层求值期直接写依赖导出图不在该顶层守卫内。
+- **P1 注入模块别名/形参**：`markInjectedModuleValue` 递归标记导出图；顶层 `callTranspiledExportFull` 用 heap write observer 对首次被写的注入节点做基线快照，调用结束（含抛错）原地恢复，结果若仍引用注入图则在恢复前 `$copy`。别名 / 形参 / 回调在同一调用内共享对象图，跨分析恢复初始基线；未采用易导致 const 初始化 RHS TDZ 的“全部根扩张”静态方案。**2026-12-27 模块顶层**：`runTranspiled` 模块体在 collector 作用域内包进同一 `runWithInjectedModuleIsolation`（正常返回 / 抛出 / SyntaxError 重试均恢复共享基线）；恢复前用多根路径复制（`isolateValuesFromInjected`，按本次实际写入目标、共享 memo 保别名/环，克隆的注入节点浅标记保留注入身份）重绑 import 绑定、顶层/嵌套块/循环头绑定与导出数据值；只读装载跳过扫描/拷贝保持共享身份，导出函数/值观察模块顶层写后状态。**2026-12-27 残余捕获形态**：class 静态字段/class 声明绑定（含嵌套块与导出类）、classic `for` 头（test/update/body thunk；cell 化头读写 cell 值槽）、`for-of/in` 解构头子名（含 cell 化与 `var` 解构）和 `catch` 形参（简单/解构/cell 化）均经同一 `$recordBindingAccessor`/`bindingWriters` 机制在恢复前重绑为本次已写目标的路径复制视图；未触及注入节点保持共享身份。剩余诚实边界：直接 `eval`/`with` 仍按既有 fail-closed 处理，非注入普通对象参数继续由 heap transaction 就地隔离。
 - **P1 宿主全局 prototype / 懒缓存**：`Array/Function/...` 宿主构造器 `prototype` 按原生不可写描述符抛 strict TypeError（sloppy 静默），不再建 facade；`fnProtos`/`protoBrandByIdentity`/`protoBrandForSpec`/`genProtoByFn`/`classMethodValues` 首次 arm 内物化时 `markHeapShared` 纳入事务，`hostFnFacades` 死表删除。
 - **P2 逻辑赋值 / 分层**：单层 `o.a ||= x` / `o.a ??= x` 保留臂改 `$removeMemberFalsy/Nullish(..., true)` 原地槽窄化，无根槽/`extraBindingNames`；`narrow.ts` 修 sum 维持原地成员更新；新增 analyze/emit 矩阵测试；删 `short-circuit` 的 `extraBindingNames` 死选项。
 
@@ -586,10 +592,9 @@ TypeError`；browser/node 签名与 warning 不变。剩余 14 条归因：未�
   `iterator-residual-fork.test.ts`、generator consumption/precision/protocol、
   `algebra-async-promise`、`promise-gen-side-tables-fork.test.ts` 均通过。
 - **剩余边界**：直接 user `.next()`/任意 host closure 状态仍是一般 host-closure
-  隔离边界；未注册次级/缓存表（`symbolMeta`/`domainShared`/`live*`/ctor 关联表等）
-  按身份/缓存口径保留；`fnParentNames`/`knownEmptyInstanceCtors`/`builtinCtorByAbs`/
-  `protoBrandSpecs` 等次级表未 codec 化（已标 shared 的 `fnProtos`/
-  `protoBrandByIdentity` 等仍由事务覆盖）；loop/generator/setter full 写集与 `$copy`
+  隔离边界；身份/缓存/会话次级表（`symbolMeta`/`domainShared`/`live*`/ctor 关联表等）
+  按身份/缓存口径保留（2026-12-25 起已补 10 个 codec 并在
+  `scripts/heap-side-table-classifications.json` 全部分类，见 §1.1/§8）；loop/generator/setter full 写集与 `$copy`
   兼容 API 不变；`eval` 仍 fail-closed。
 - **本轮补充（2026-12-18）**：`collectForkBindingNames...` 改为声明边界 owner 精确
   比较（`forkDeclScope`/`forkFnDeclScope`/`calleeWriters`），修复 `p-limit` 的
@@ -601,7 +606,7 @@ TypeError`；browser/node 签名与 warning 不变。剩余 14 条归因：未�
   增至 22 项 / 16 个 owner 模块。`stats:unsupported:check` 已接入 CI lint job，
   默认基线为 3 warnings / 9 local events / 0 fallback。
 
-**后续顺序**：Phase 4 仍暂缓（扩展抽样已出现 `fork-dynamic-callee` 数量与
+**后续顺序（2026-12-18 记录；Phase 4 已于 2026-12-25 默认开启，见 §8/§10）**：当时 Phase 4 暂缓（扩展抽样已出现 `fork-dynamic-callee` 数量与
 入口级信号，但单点 cell 原型未验证）；下一步先做单点 cell flag 原型与低成本
 局部静态收窄对照，再按 §1.4.1 触发条件 2/3 决定。本轮已复现的 wrong-exact 缺口均已闭合；
 剩余为本节记录的 host-closure/缓存边界。
@@ -769,9 +774,9 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
 - 更新 `limitations.md` / 根因计划 / 本文档状态与残余；保留旧测试作为回归锚并
   校准过时断言；新增 `fork-lexical-write-set.test.ts`。残余：单层成员逻辑
   赋值 `||=`/`??=` 仍需类型窄化根槽、共享 import 根成员写保留绑定快照、循环/
-  生成器/setter 仍 full。Phase 4 评估暂缓（§1.4）。
+  生成器/setter 仍 full。Phase 4 评估暂缓（§1.4，历史；2026-12-25 起默认开启，见 §8/§10）。
 
-**Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **评估结论：暂缓（2026-12-17；2026-12-18 证据更新见 §1.4）**
+**Phase 4（可选，仅当 Phase 1–3 证明需要）· 词法绑定 store cell 化** — **评估结论：暂缓（2026-12-17；2026-12-18 证据更新见 §1.4）；2026-12-25 起已默认开启（§8/§10）**
 - 暂缓依据：全局绑定读/写/声明/参数/循环/生成器/import 改写面大；cell 读间接化
   与写屏障成本落在所有路径；arm 内新建 cell 与逃逸闭包 env 是新的 soundness 边界；
   直接 `eval` 仍无法消除；2026-12-18 per-reason 默认语料统计（3 warnings / 9 local
@@ -791,10 +796,429 @@ collection overlay 对齐；回归见 `fork-heap-isolation.test.ts` / `heap-tran
   overlay 的设计，并和 ABS-17 `$copy` 优化天然合流。
 - Phase 0–1（写屏障 + fork 臂事务）、Phase 2（fork/switch 浅引用 + 循环/
   生成器惰性 COW）与 Phase 3（静态写集收窄到词法闭包绑定）已落地，用定向回归
-  证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）评估为**暂缓**（§1.4），
+  证明零 wrong-exact；Phase 4（可选词法绑定 cell 化）初评**暂缓**（§1.4），
   2026-12-18 的 per-reason 默认语料统计（3 warnings / 9 local events / 0 fallback /
   2 文件受影响）与扩展抽样（77 warnings / 1041 local events，全部
-  `fork-dynamic-callee`）仍不足以启动全转译器级 cell 化；已复现的 OPAQUE 迭代器/
+  `fork-dynamic-callee`）在当时不足以启动全转译器级 cell 化，后于 2026-12-25 默认开启（§8/§10）；已复现的 OPAQUE 迭代器/
   生成器、import 别名共享值等残余及 `pendingPromiseWaiters`/`genSuspendTables`/
   迭代器元数据侧表已迁入事务 codec，本轮侧表审计又修复 3 个可复现 fork 缺口，
   剩余仅为 host-closure/缓存边界。
+
+## 7. 2026-12-25 B7 实验记录：大图快照的增量路径复制
+
+**背景**：`debug@3.2.7` 作为顶层依赖（`main.js → debug`，含 `ms`/`supports-color`）
+在 512 MB 堆下稳定 OOM（约 16s）。分配栈采样显示主因不是 `$copy`/`buildArmView`，
+而是 `materializeGroup`/`isolateChildrenOf` 反复整图物化：旧实现在每次
+`beginHeapFork`/`popHeapArm`/`endHeapFork` 都 `materializePendingSnapshots()`
+全量深拷贝所有 pending `$snap` 组，并在首次可达写时整组物化后移除。
+
+**变更**（`packages/core/src/algebra/exec/runtime/heap-transaction.ts`）：
+
+- `PendingGroup` 增加 `isoMemo` / `privateNodes`：记录已隔离的 source→快照节点与
+  快照私有节点，别名/环身份跨多次写保持。
+- 小图（可达可变节点 ≤ 32）仍走全量物化并移除组，避免普通求值长期扫描 pending
+  组；大图（> 32）标记 `keepPending`，写屏障只沿「快照根 → 写目标」的可达祖先
+  路径做增量 `makeSnapshotView` 路径复制，不改活图；未写子树继续共享。
+- `beginHeapFork` / `popHeapArm` / `endHeapFork` 不再全量 flush 所有 pending 组：
+  边界只清理小图组；`popHeapArm` 恢复前、`mergeForkFrame` 原地写回前按目标调用
+  `materializeForWrite(target)` 隔离相关路径。显式 checkpoint / `$snapFreeze` /
+  测试仍可使用全量 `materializePendingSnapshots()`。
+- 新增回归：`fork-snapshot-cow.test.ts` 的“大图快照写入只路径复制祖先链、
+  未写兄弟继续共享”测试。
+
+**验证（本机 Node 26，exp/b7-store-passing-cps 分支）**：
+
+- `debug@3.2.7` 顶层依赖 fixture：128 / 256 / 512 MB 堆均 exit 0（约 1.2s，输出
+  0 error / 1 warning / 1 info）；改前 512 MB 堆 OOM（退出码 134，约 16s）。
+- 定向 `fork-snapshot-cow` / `heap-transaction` / `fork-heap-isolation` /
+  `heap-barrier-coverage`：49 passed；`pnpm run lint` / `lint:tests` 通过。
+- `benchmark:oss`：L1 FP 0 / cold 13229.83ms / check all 5742.85ms / hub-edit
+  yargs 2624.63ms、semver 6132.35ms（全量 93s；与改前调查同量级，无新超时）。
+  已知 `benchmark:oss:gate` 仍报 semver/check/@changesets/cli 等超入口封套
+  （改前调查已存在，非本变更引入）。
+- 全量 `vitest run --maxWorkers=4`：1115 files passed / 1 failed（仅
+  `cli-e2e-golden.e2e.test.ts` 两条快照，源自提交 `8de1a9d1` 更新 check 报告
+  布局未同步快照，非本变更）；14,707 tests passed / 1 expected fail / 4 todo。
+
+**诚实边界**：这是 B7 的“事务路径复制”实验切片，不是生成器 fallback 全量 CPS，
+也不是经典 store-passing 整核改写；生成器 fallback 效果时间轴仍按 §5.4 的既有
+CPS 边界保留。阈值 32 是基于 debug fixture 图规模（11–124 节点）与 semver/yargs
+普通包回归的经验门槛（后续 2026-12-26 已降至 8，并补协作预算与累计 heap 估算，见 §9/§10）；极密 SCC/超大祖先链仍可能放大路径复制成本，后续若要彻底
+资源可预测仍需 live 堆预算或正式 store-passing/CPS 设计。
+
+## 8. 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）
+
+**目标**：把分散在 `heap-transaction` / `collections` / `iter-transaction` / `async`
+的模块级事务状态收敛为显式 per-scope `EvalStore`，并把捕获可变词法绑定默认迁到
+cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使词法写、堆写、
+集合、迭代器、生成器快照共享同一个 store 隔离模型。
+
+**落地**：
+
+- `state/eval-store.ts`：`EvalStore` 拥有 heap fork/arm 栈、pending snapshot 组/
+  映射、物化状态、注入模块隔离、collection arm overlays/touched stack、iterator
+  fork/arm 栈、generator delegation/suspend/effect 栈、abstract-arm loop signal；
+  `createScopedStateSlot` 每个顶层 collector scope 分配新 store，嵌套 scope 复用，
+  作用域结束 detach。`run.ts` 的 `callTranspiledExportFull` 先开 collector scope
+  再开 `runWithInjectedModuleIsolation`，注入隔离状态落在调用自己的 store。
+- `heap-transaction.ts` / `collections.ts` / `iter-transaction.ts` /
+  `exec/runtime/async.ts` / `state/runtime-state.ts`：模块级可变栈全部改走
+  `currentEvalStore()`；写屏障用 active-store dispatcher，最后一个 store 离开时
+  卸载；保留 fallback store 供直接 runtime/test 调用。
+- **per-scope 运行时预算 / 协作取消**（2026-12-25）：`EvalStore.runtimeBudget` 持有每作用域
+  独立的 `steps` / `writes` / `allocations` / `maxWallMs` / 取消信号状态；`$for`/`$whileSeq`/
+  `$forOf`/`$collectionForEach` 每轮、`$callNamed`/`$call`/`$invoke` 每次调用、`noteHeapWrite`/
+  `noteCollectionWrite` 每次写、`noteHeapBorn` 每次 Abs 分配都在边界检查（默认仅一次全局
+  计数比较；无预算时零分配）。超限或取消抛 `EvalRuntimeAbortError` 哨兵（非 `NudoThrow`，
+  用户 `catch` 透传），在模块装载与导出调用边界转保守 `unknown` + `nudo:eval-aborted` 诊断；
+  作用域关闭时 detach，fallback store 由 reset 清理；新作用域按配置克隆全新计数（支持
+  `withEvalRuntimeBudget` / `withEvalCancelSignal`、`RunTranspiledOptions.runtimeBudget` /
+  `cancelSignal`、服务/CLI 环境变量）。见 `limitations.md` §1.4 的诚实边界（协作式；2026-12-26 起提供累计
+  `maxHeapBytes` 估算，仍非 live RSS/精确堆边界，详见 §9.3/§10.3）。
+
+- **cell-backed 词法绑定默认开启**（`cellPrototypeEnabled`；opt-out 为
+  `cellPrototype:false` 或 `NUDO_CELL_PROTOTYPE=0`）：覆盖捕获可变
+  `let`/`var`/形参/解构、classic `for` 头（含函数与模块级 `for (var …)`）、
+  `for-of/in` 头（含模块顶层 `var` 头）、`catch` 形参、函数/类声明绑定（函数提升
+  cell、类 TDZ/内部不可变类名保留）、host target 导出绑定（含解构/多声明符/local
+  specifier live export 与模块顶层函数/类）；ESM target 导出保持原形态/fail-closed。
+- cell 运行时：join 保留 `internal/readonly/optional/inherited/symbolKey/cell`
+  槽元数据；cell 槽直接存值 Abs 并打 `cell: true`（`leqShape` 对 cell 槽跳过普通
+  prim 槽的字面量拓宽、`joinObjects` 走 `joinAbs`），不再用单元素 tuple 包裹；
+  模块级解构的 `$recordBinding` 走 `$cellGet`；host 导出 getter / 静态描述符
+  走 `$cellGet(cell)`（经算子卫生改名）。
+- 生成器快照：`genOuterFreeWriteNames` 扫描 `$cellSet/$cellPostUpdate*`/解构 set
+  标记，把外层 cell 变量纳入自由写集；`genFreeWriteWrap` / `genSuspendTail` 对
+  cell 用 `$cellGet` 捕获、`$cellSet` 回放/join（cell 变量是 const，不改写绑定名）。
+  `snapshotAliasGroups`（前导声明段含 let/var 直接别名）只用于生成器 capture/restore
+  的别名扩展（含 `__nudoCell_<name>` 映射），与 fork/pack 的 `aliasGroups` 分开；
+  `GenSuspendFrame.pre` 为 fallback 未启动 abrupt 恢复事前值，随 `gen-suspend-tables`
+  codec 克隆/比较/合并。
+- 静态写集/analyze 剥离：cell 写被视为可观察效应，顶层 if 臂的 cell 写不再被
+  analyze 模式剥除；legacy snapshot 协议测试显式 opt-out。
+- **`for-of/in` 赋值左值覆盖**（`cell-for-left.test.ts`）：既有捕获可变绑定
+  `for (x of xs)`/`for (x in obj)` 以及**全 cell 解构模式** `for ({a} of xs)`
+  改写为 per-iteration 临时量 + 体内 `$cellSet`/解构赋值；保留共享绑定、赋值先于
+  循环体、`break`/`continue`、单语句体和 receiver 单次求值；混合非 cell 目标当时
+  保持非 cell / fail-closed（2026-12-27 §10.1 补逐目标 cell）。`loop-stmt.ts`
+  同步补赋值模式头 `for ([a, o.x] of …)` 的通用写回（此前非 cell 模式头整条赋值
+  缺失）。
+- **`for (var …)` 函数/模块级共享 cell**：classic `for (var i = init, …; …)` 与
+  `for (var x of/in …)`（含简单与解构头）把 var 声明提升为函数体/模块体入口
+  cell，循环头在体内入口赋值（保留混合声明符初始化顺序与循环后可见性）；var 无
+  逐轮 clone，闭包共享同一 cell。模块顶层 cell 按源名登记绑定表、host 导出 getter
+  读 cell；ESM target 导出绑定保持 fail-closed。
+- **残余值语义侧表治理**（`heap-residual-side-table-codecs.test.ts`）：新增 10 个
+  `HeapSideCodec`（`symbol-meta`、`domain-shared`、`fn-parent-name`、
+  `known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj`、`builtin-ctor-identity`、
+  `proto-brand-spec`、`gen-proto`、`fn-type-predicate`）；全部模块级 WeakMap/
+  WeakSet/可变 Map/Set 在 `scripts/heap-side-table-classifications.json` 逐项分类
+  （`codec`/`identity`/`cache`/`transaction-internal`/`host-session`），由
+  `heap-side-table-audit.test.ts` 断言新增未分类表失败、codec 类 owner 必注册
+  codec；保留并分类为稳定身份/缓存/会话表而不参与事务的表（`protoBrandByIdentity`、
+  `protoBrandByName`、`builtinCtorByName`、`classMethodValues`、`liveContainers`、
+  `liveCopyRoots`、单例缓存、scoped class registry）见
+  `heap-residual-side-table-codecs.test.ts` 与本节诚实边界；值语义表在 fork/switch
+  回滚/合并中保持身份。
+- **大图调用实参惰性 COW**（`call-arg-lazy-snapshot.test.ts`）：`snapshotCallArgs`
+  小图（≤32 可变节点）保持 `$copy`，大图使用 `$snap` + `keepPending` 共享 memo；
+  跨作用域关闭后由写观察者在首个可达写前冻结（closed batch 上限 64，超出物化），
+  保留 `f(obj,obj)` 别名/入参态；`run.ts` 的 D1 导出边界和逃脱结果仍用 `$copy`。
+
+**2026-12-25 cell 化性能收口（默认开启后的降级/转译/运行时成本）**：
+
+- 转译侧：`cell-prototype.ts` 预扫去掉冗余 `allIdentNames` 收集、改并行栈免每节点
+  包装分配、`allIdentNames` 仅 possible 时构建；按 File 缓存预扫 / 父映射 / 候选
+  选择（候选键含有效 target）；合并 AST 克隆与 orig→clone 映射为单遍
+  `cloneAstWithMap`。`semantic-index.ts` 的 selected binding 索引在标识符处先按
+  selected 名字过滤、`bindingNamesOf` 支持 selected 过滤、声明符单次模式遍历。
+  `tmp-names.ts` 的 `userIdentInfoOf` 按「源信息对象 + userIdents 内容签名」缓存
+  并集结果（此前每次临时名分配都复制整份源词形集）。
+- 发射侧：`transpile.ts` 的小容量 LRU（≤8 个结果，键 = File 身份 + host/other
+  target + userIdents 内容）复用 cell lowering 结果；热转译同 AST 同时命中发射器
+  以克隆节点身份为键的 scope-collect 缓存。完整发射仍只读该克隆 AST（卫生占位
+  改写 try/finally 还原）。
+- cell 运行时：`cell.ts` 槽直接存值 Abs（`internal: true, cell: true`），去掉每次
+  `$cellNew/$cellSet/$cellPostUpdate*` 的单元素 tuple 包装与 `$cellGet` 解包；
+  `objects.ts` / `leq.ts` / `keys/abs-key.ts` / `containers/obj.ts` /
+  `control.ts` 保留 `cell` 槽标记并保持精确 leq / `joinAbs` 合并语义。
+- **测量**（`npx tsx benchmark/micro/bench-cell.mts`，10,949 字节合成夹具：10 组
+  捕获可变 let/for-let/解构/for-of/var 头 + 80 个只读填充函数；paired interleaved
+  采样；基线 `cb5014b6cd` vs 本轮，记录两次运行的区间）：
+
+| 指标 | 基线 | 本轮 | 变化 |
+|---|---|---|---|
+| 冷转译 cell on（ms） | 23.34 / 22.80 | 22.60 / 21.76 | 约 −3%–4.5% |
+| 热转译 cell on（ms） | 16.23 / 16.45 | 8.00 / 7.90 | 约 −51% |
+| 热转译 on/off 比 | 2.26× / 2.30× | 1.11× / 1.13× | 基本消除克隆导致的缓存 miss |
+| 冷分析 `analyzeFile`（ms） | 182.88 / 184.29 | 173.28 / 178.27 | 约 −3.3%–5.2% |
+| `$cellSet`+`$cellGet`（ns/op） | 63.1 / 63.8 | 48.3 / 42.6 | 约 −23%–33% |
+| 两个 cell `joinObjects`（ns/op） | 2124 / 2075 | 849 / 844 | 约 −59%–60% |
+
+- **残余成本**：冷分析首次命中候选文件仍需遍历 AST 建 selected 绑定索引、建父
+  映射并全树 clone/transform（上表冷转译 on/off 仍约 1.5×；无候选文件首次仍付
+  一次预扫，随后按 File 缓存命中）；lowering LRU 最多保留 8 份克隆 AST（键只含
+  target 与 userIdents，其他发射选项复用同一 AST）；cell 仍是稳定 Abs + 槽，
+  `$cellNew`/`$cellSet` 各含一次对象/槽分配，cell 合并时改为在 join 处递归
+  `joinAbs`（与原先延迟到 `$cellGet` 的语义一致）；generic 槽重建路径若遇到
+  cell 槽必须保留 `cell` 标记（本轮已更新 clone / join / loop-widen 路径）。
+
+**验证（本机）**：
+
+- 全量 `vitest run --maxWorkers=4`：**1119 files passed / 1 failed**；**14,763
+  tests passed / 2 failed / 1 expected fail / 4 todo**；仅 `cli-e2e-golden.e2e.test.ts`
+  两条既有快照失败（来自提交 `8de1a9d1` 的 check 报告布局未同步，与本重写无关）。
+- 变更门禁 `--changed --maxWorkers=4`：1012 files / 13,829 passed；新增/扩展回归：
+  `cell-for-left` 14、`cell-prototype` 46、`heap-residual-side-table-codecs` 12、
+  `call-arg-lazy-snapshot` 5。
+- 2026-12-25 收尾切片（`for (var …)` 共享 cell + 侧表分类审计）：
+  `--changed --maxWorkers=4`：**1013 files passed / 13,834 tests passed / 1 expected
+  fail / 4 todo**；定向 8 文件 123 passed（`cell-prototype` 47、
+  `cell-for-left` 15、`heap-residual-side-table-codecs` 13、
+  `heap-side-table-audit` 2、`analyze-strip-emit` 等）；`lint` / `lint:tests` /
+  `verify-readme-links` 通过。
+- `benchmark:oss`：L1 FP 0；cold 15569.81ms / check all 5566.26ms；`benchmark:oss:gate`
+  仍报 4 条既有信封超限（semver cold/hub-edit、@changesets/cli check all、kleur
+  check all，非本变更引入）。
+- `stats:unsupported:check`：61 files / 0 warnings / 0 events，baseline 已缩至 0；
+  `validator:roundtrip`：12 families / 726 checks / 0 divergences。
+- `lint` / `lint:tests` / `lint:website` / `lint:hygiene` / `verify-readme-links` 通过。
+- 2026-12-25 cell 性能收口：定向 20 文件 608 tests 通过（cell-prototype / cell-for-left /
+  heap-transaction / heap-barrier-coverage / fork-heap-isolation / fork-join-bindings /
+  fork-snapshot-cow / fork-analyze-emit-matrix / fork-lexical-write-set /
+  fork-callee-shadow-scope / exec-generator* / eval-generator-semantics /
+  destructure-mutability-and-export-names / runtime-import-surface / semantic-index-* /
+  ast-keys / transpile-temp-names / algebra-transpile）；扩展 fork/heap/generator/alias
+  40 文件 484 tests（新增 cache 表已登记 `scripts/heap-side-table-classifications.json`，
+  `heap-side-table-audit` 复跑通过）；新增 `cell-prototype` lowering 缓存键回归
+  （token/target/userIdents，48 tests）；`benchmark/micro/bench-cell.mts` 为可复现夹具
+  基准；`lint` / `lint:tests` / `git diff --check` 通过。
+
+**2026-12-26 残余快照 / COW 与导出边界收口**：
+
+- **pending group 簿记摊还**：`EvalStore.pendingPruneAt` 在 `$snap` 建组时按
+  「达到阈值才 prune，prune 后阈值至少翻倍」调度，避免同一同步 tick 内大量
+  存活快照触发 O(n²) prune（500 个 41 节点快照创建从约 24.6ms 降到 2.8–3.0ms）。
+  写检查点每 64 次写做一次有界 dead-group prune，超过
+  `MAX_PENDING_SNAPSHOT_GROUPS = 1024` 时先物化最旧溢出组，写屏障每次扫描
+  的 pending 组数有界（2000 组首次写约 36ms 一次性冻结溢出、后续写约
+  0.18ms/次；500 组首次可达写约 3–6ms，后续无关写约 0.03–0.14ms/次）。
+- **写时物化阈值收窄到 8 可变节点**：`SNAPSHOT_FULL_MATERIALIZE_MAX_NODES`
+  32→8；极小图（≤8）首次可达写/fork 边界仍全量物化并移除组（避免小快照长期
+  挂起屏障），>8 的组走增量路径复制并在 fork 边界保持 pending（不再整图
+  flush）。单次 `$snap` 创建在 17/33/65 节点图上的测量约 2.8/4.4/11.2µs，对比
+  `$copy` 6.1/13.2/23.1µs（见 `benchmark/micro/bench-snapshot.mts`）；首次可达
+  写的路径复制在扁平中等图上可能高于直接 eager copy（33 节点约 29µs vs
+  13µs），换来未写快照零深拷贝与超大图避免整图复制。
+- **侧表快照快路径**：`captureHeapSide` 在无任何注册侧表状态时返回共享空数组
+  （不再每节点分配 34 长度数组）；新增 `applyFreshHeapSide` 只恢复实际捕获
+  到的 codec，新鲜视图不再对 absent 槽逐 codec 调 delete/clear；现有目标
+  restore 仍走 `restoreHeapSide` 清理完整状态。所有 codec 的 absent restore
+  分支经审计均为 delete/no-op。
+- **物化使用共享 memo 的追踪深拷贝**：`copyAbsGraphTracked` 复用 `$copy` 的
+  identity graph 路径（直接迁移侧表/别名/环），把新副本登记进 group
+  `privateNodes` / `isoMemo`；`cloneImmediateShape` 修复 arr/tuple `readonly`
+  元数据丢失，`makeSnapshotView` 为带 `qid` 的 brand 登记身份子树配对，
+  `$copy` 补齐 tuple/arr/obj/eff/sum 的 `fresh-instance-id` 与 obj `view`
+  facet 迁移，cell/optional/readonly/internal/symbolKey 槽与 `fromWrite` 索引
+  标记在拷贝/快照/路径复制中保留。
+- **导出边界按已写注入目标隔离**：`runWithInjectedModuleIsolation` 暴露本次
+  调用实际写过的注入目标集合（`currentInjectedWriteTargets`）；
+  只读调用（集合为空）直接跳过结果遍历与拷贝；有写时
+  `isolateResultFromInjected(root, writtenTargets)` 只复制结果中可达的已写
+  注入节点及其祖先路径，保留别名/环/侧表/readonly 元数据，未触及的本地子树
+  继续共享（不再整图 `$copy`）。对 1,093 节点本地子树 + 1 个注入节点的结果，
+  路径复制与全量 `$copy` 大致同量级（约 0.25–0.31ms vs 0.30ms，取决于形状），
+  空写集合路径为 O(1)（约 50–80ns）。
+- **调用实参阈值保持 32**：`$snap` 裸创建约 9 节点起优于 `$copy`，但调用点
+  记录快照还付 batch/observer 建组成本且被调可能写实参；实测把阈值降到 8 后
+  20 节点只读调用夹具 700 次从 53ms 退化到 94ms，因此维持 ≤32 个可变节点
+  用 `$copy`、大图用 `$snap` + `keepPending`（closed batch 上限 64）。
+- **仍保留 `$copy` 的路径（有意）**：循环 unpack 与生成器 restore（活绑定需要
+  独立可变图；`$snap` 视图的写屏障隔离的是历史/快照侧而非活绑定侧，直接写入
+  活绑定会让嵌套写改到源对象而视图指向旧副本）、`copyEscapedForkArm` 逃逸臂
+  值、注入模块 `$forkBaseline`/`$forkArmInit` 深基线、`run.ts` D1 宿主实参
+  `shapeExportCallArgs`、`structuredClone` 的 `snapshotAbs`、以及显式 opt-out
+  的 legacy 协议。这些路径保持完整深拷贝以维持别名/逃逸/宿主隔离边界。
+- **回归与测量**：新增
+  `packages/core/src/algebra/__tests__/snapshot-metadata-boundary.test.ts`
+  （readonly/slot/fromWrite/brand pair/嵌套环/注入路径复制/写集合/组上限），
+  扩展 `call-arg-lazy-snapshot.test.ts`（lazy 子数组 readonly）、
+  `injected-module-fork-isolation.test.ts`（只读共享 vs 写入隔离 composite
+  result）；`benchmark/micro/bench-snapshot.mts` 为可复现夹具；`$copy` 默认路径
+  与基线 worktree 交替微基准比值 0.99–1.02（9/41/121 节点）。
+
+**诚实边界**：
+
+- 这是**事务堆 + cell-backed 词法位置**的 store-passing kernel；不是把 `Abs` 改成
+  不可变 IR 的经典模型 A。模块级侧表仍以 WeakMap/Map/Set 承载，值语义表由事务
+  codec 捕获/恢复（32 项 codec / 19 个 owner 模块，含本轮新增 `fn-type-predicate`），
+  其余身份/缓存/事务内部/宿主会话表由 `scripts/heap-side-table-classifications.json`
+  分类并由 `heap-side-table-audit.test.ts` 机审；`$copy`/static snapshot 仍保留给
+  非 cell 化路径、小图实参和逃逸值。
+- 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、ESM target 导出不 cell 化、
+  自引用 classic `for (let …)` header（含初始化期闭包）、非函数体嵌套块函数声明
+  （Annex B 歧义）、`delete`/未知 LVal；函数/类声明绑定、模块顶层 `for (var …)`
+  与混合 cell/non-cell `for-of/in` 赋值/`var` 解构已由 §10.1 补齐；生成器
+  fallback 全量 CPS 仍未做。
+
+## 9. 2026-12-26 当前架构剩余硬化（六个独立切片）
+
+> 全部在现有“转译 JS + Node/V8 + EvalStore + cell”架构内完成，未改经典不可变
+> store-passing 模型 A。每个切片独立提交。
+
+### 9.1 cell 剩余 lowering 与冷路径性能
+
+- **覆盖**：classic `for (let …)` multi-declarator/解构头走 per-iteration store cell +
+  局部别名（含无 `update` 的 CreatePerIterationEnvironment、init/TDZ/顺序/break/continue）；
+  classic `for (var …)` 解构头走函数/模块级共享 cell 并在声明位按序写入；混合
+  cell/non-cell `for-of/in` `let` 解构按绑定逐项 cell（2026-12-27 §10.1 补逐目标混合模式）；函数/类声明绑定与模块顶层
+  `for (var …)` 于 2026-12-27 补齐（§10.1）。仍 fail-closed：直接 `eval`/`with`、
+  自引用 classic `for (let …)` header（含初始化期闭包）、非函数体嵌套块函数声明、
+  `delete`/未知 LVal、ESM target 导出。
+- **冷性能**：`cloneAstWithMap` 只克隆 dirty 子树并共享未变只读子树（仅复制需改容器数组）；
+  父映射按 selected occurrence 路径裁剪；无 pattern 头跳过 for-left pattern 扫描；预扫减少
+  分配；cell runtime 用字面量槽 shape / 直接内部槽 / 惰性 normalize。
+  `bench-cell.mts` 同夹具对照：cold transpose off 17.4→14.6ms、on 25.0→19.2ms（on/off
+  1.44→1.31）、warm on 10.1→8.2ms、cold analyze 221.9→175.6ms、`$cellSet/$cellGet`
+  55→40ns、cell join 1025→851ns；fresh distinct-file paired cold lowering 3.64→3.15ms
+  （1.155×）。绝对数受宿主负载影响；残余为首次建索引/预扫、LRU≤8、cell 每次分配。
+
+### 9.2 残余快照 / COW 精修
+
+- `prunePendingGroups` 增加无分配快路径（仅在发现死组/需裁剪时构造新数组）；pending
+  materialize/reachability 直接迭代 record，去掉每 record 包装对象；路径复制 parent link
+  改为单父/数组紧凑形式；`mapViewChildrenOf` 写回前比较避免无变化赋值；snapshot view 叶槽
+  记录共享（排除 `open` / `lastIndex` 槽）；注入可达性遍历改 BFS。
+- 微基（`bench-snapshot.mts`）：17/33/65 节点 `$snap` 约 5.7/8.4/10.3→3.0/4.3/7.1–11.9µs；
+  500 snapshots 3.53→2.53–3.06ms；2000 snapshots 19.7→10.2–16.9ms；注入结果 path copy
+  261→134–156µs。仍保留循环 unpack、generator restore、逃逸臂值、注入模块深基线、
+  D1 宿主实参、`structuredClone` 等有意 `$copy` 边界；>32 节点调用实参惰性 COW 的
+  batch/observer 成本保留（2026-12-27 §10.2 已合并 per-store batch 并缓存 reach）。
+
+### 9.3 EvalRuntimeBudget 覆盖与近似堆预算
+
+- 新增 `maxHeapBytes`（`EvalRuntimeBudget` / `RunTranspiledOptions.runtimeBudget` /
+  `NUDO_EVAL_MAX_HEAP_BYTES`），统计字段 `EvalRuntimeBudgetStats.heapBytes`，
+  超限 `tripped: "heap"`；在 Abs 分配（`noteHeapBorn`）、容器/集合扩展/复制边界按估算字节
+  累计，默认无 budget 时保持零开销快路径。复制路径计费覆盖 `$copy`/`copyAbsGraphTracked`
+  出生后的 obj 槽表、tuple/sum 元素表与 index 域填充（不重复计已由 `noteHeapBorn` 计过的
+  Abs 与已填 shape）；post-birth 增长覆盖 obj/brand/fn 槽新增、array-like 索引/length、
+  `Object.assign`/`defineProperty` 目标、tuple 下标/length 扩展；Map/Set 新条目与 fork
+  overlay 表克隆按条目估算；cell 经 `$cellNew` 的 `abs` 出生计费；快照
+  restore/merge 的 `cloneImmediateShape` 物化与合并 shape 计入。
+- 协作 tick 扩展到 `$new`/`$super`/super method/computed invoke、数组 HOF/`Array.from`
+  回调、iterator helper 终止循环及容器扩展循环；保留 per-scope 配置继承/收紧、latched
+  abort、cancel 与 `nudo:eval-aborted`（2026-12-27 §10.3 补跨 scope 传播/诊断字段与 tick）。
+  **诚实边界**：`maxHeapBytes` 是确定性累计估算，不是 live RSS，也不读 GC/宿主内存探针或计
+  宿主内建内部/旁表元数据对象的精确字节；host/native 内建内部不可抢占；常量估算不逐分配器精确。
+
+### 9.4 生成器 catch replay 与 delegate `.throw`
+
+- 直接 terminal generator `try/catch`（catch 无 `yield`/`return`/`break`/`continue`/
+  `await`/`var`、无外层活动 catch）发射 replay thunk；fallback `.throw()` 恢复挂起点后执行
+  catch，使写入/软 may-throw 在 `.throw()` 步落盘并区分确定抛出；finalizer 按 pre-/post-catch
+  拆分，完成后的 `.throw()` 不重复重放。
+- 新增 `throwAt` rewind registry：`yield*` 委托 `.throw(e)` 在消费步重放真实内层 `.throw`
+  路径，内层 catch 写入/抛出可精确传播；terminal 匹配折 `done:true`，非 terminal/不安全
+  continuation 宽化捕获绑定。
+- 剩余：安全 replay 子集之外仍保守宽化（2026-12-27 §10.4 已扩外层 catch 链与 inner
+  pre-catch finalizer；剩余 catch 含 yield/return/await 与不安全活动 catch）；delegate
+  `.throw` 非 terminal 续体现扩到纯/常量外层（写绑定/捕获名重叠/unsafe finalizer 仍保守）；
+  全量 CPS 与 `finally` 含 `yield`/`return` 仍不做。详见 `generator-laziness.md`。
+
+### 9.5 A10 局部精度
+
+- 已闭合：`format.ts` construct-only fn 渲染 `new (...) => …`；标准 ES 全局函数值
+  （`parseInt`/`parseFloat`/`isNaN`/`isFinite`/URI/`atob`/`btoa`/`escape`/`unescape`）
+  `typeof` 映射为函数域；抽象 RegExp `exec` 返回 `null | match-array`（`m[0]` string、
+  未知 capture 槽 `string | undefined`）；TypedArray `.BYTES_PER_ELEMENT` 按家族返回精确常量。
+- 复核：`globalThis` capabilities 与 `new Set(xs)[0]` 已闭合。仍保留：`forEach` shadow /
+  maybeAbsent collection 回落快照、未建模 DOM/Node 宿主函数值注解落 `any`、未知模式
+  capture 读保守 `string | undefined`。
+
+### 9.6 验证与门禁
+
+- `vitest run --changed HEAD~6 --maxWorkers=4`：**1019 files / 13,946 passed / 1 expected
+  fail / 4 todo**（覆盖六个切片）。
+- `pnpm run lint` / `lint:tests` / `lint:hygiene`：通过（修复了 cell 冷路径缓存中
+  `parentMap` narrowing 的 lint 错误）。
+- 各切片定向回归：cell 69、snapshot/budget 44+249、generator 33（更广 25 文件/565）、
+  A10 10 文件/248；详见各提交与测试文件。
+
+## 10. 2026-12-27 当前架构残余硬化第二轮（四个独立切片）
+
+> 全部在现有“转译 JS + Node/V8 + EvalStore + cell”架构内完成，不引入经典不可变
+> store-passing 模型 A 或全量 CPS。A10 仍未排期（无采用证据）。
+
+### 10.1 cell 混合模式补齐
+
+- 混合 cell/non-cell 的 `for-of/in` 赋值模式（对象/数组/嵌套模式）：合格捕获可变目标逐项
+  `$cellSet`，非 cell 标识符保持普通赋值，成员表达式走既有写回；保持解构顺序/default/rest/
+  计算键、闭包、`for-in`/`for-of` 语义；循环体包内层 block 防止体内词法声明遮蔽头部非 cell
+  目标/默认表达式。非 cell 目标/成员根通过 `__nudoCellForLeftRoots` 传入 pack/unpack 集合。
+- 混合 cell/non-cell 的 `for-of/in` `var` 解构头：合格目标函数级/模块级共享 cell，其余目标合成
+  hoist `var` 避免自由变量；默认/rest/计算键/嵌套/body shadowing 保持。
+- **函数/类声明绑定与模块顶层 `for (var …)`（2026-12-27）**：捕获可变且被重赋值的
+  函数声明在所属语句列表顶部提升 cell，初始化自宿主提升后的函数值（保留函数提升、
+  递归/重赋值可见性与 `.name`）；类声明在声明语句后创建 cell，保留原 class 声明以
+  维持 TDZ 与类体内不可变内部类名绑定（类体内部引用不改写，外部读写走 cell）；
+  模块顶层函数/类 host 导出 getter 与 `run.ts` analysis/hidden 函数槽读 cell，
+  ESM target 导出仍 fail-closed。模块顶层 `for (var …)`（classic、`for-of/in`、
+  含混合解构）cell 提升到模块体顶部并按源名登记绑定表（host 导出 live getter 读
+  cell；ESM target 导出保持 fail-closed），未选中兄弟 var 保留 legacy 提升。
+- 仍 fail-closed：直接 `eval`/`with`、ESM target 导出绑定、自引用 classic
+  `for (let …)` header（`for (let i = i; …)` / 解构默认回指及初始化期闭包：现有
+  store-cell 别名无法保留初始循环环境 CreatePerIterationEnvironment 语义）、
+  非函数体嵌套块函数声明（sloppy Annex B var 提升歧义）、`export default`
+  函数/类声明、简单非模式成员头 `for (o.x of …)`、`delete`/未知 LVal 形状。
+
+### 10.2 快照 / COW overflow 与实参摊还
+
+- pending 溢出组迁入有界 store overflow list（硬上限 9216，创建期摊还批量淘汰而非首写整图
+  物化）；overflow 快照仍 lazy/path-copy。
+- 新增单调 pending change log + per-target negative write cache、同源视图 children reach
+  共享（带子列表校验，patched group 回落精确遍历）。
+- 大图调用实参惰性快照合并 per collector scope/store batch，按组跟踪而非每 view WeakRef
+  batch；跨 store write observer 使用 per-group/shared reach cache 和 checked-target cache；
+  同 store 写使缓存失效，无 collector 地区仍零开销。
+- 微基（`bench-snapshot.mts`）：500×41 快照创建 3.7→2.89ms、首写 3.84→1.25ms、后续写
+  54.4→0.52µs；2000×41 首写 42.2→4.75ms；调用 50 calls 4.13→1.43ms、200 calls 11.7→4.8ms。
+  残余见 limitations 行：必要 `$copy` 路径保留，硬上限 9216 外仍 amortized 全量物化。
+
+### 10.3 EvalRuntimeBudget 传播与诊断
+
+- 新 collector scope 继承父已 trip/latched 的 abort（fresh Error，同 kind/limit/observed/reason）、
+  已 abort signal 或过期 wall deadline；子 scope trip 不回传父/兄弟；共享同一 EvalStore 的嵌套
+  scope 仍共享 tripped/latched。outer/inner signal 组合保持 live；already-aborted signal
+  seed `tripped:"cancel"` with reason。
+- `EvalRuntimeBudgetStats` 新增 `trippedLimit`/`trippedObserved`/`trippedReason`/`latched`
+  （additive；不改变 `EvalRuntimeBudget` shape）。
+- 清理覆盖 sync throw/async rejection/export+module options restore；async scope 优先继承
+  outer frame store budget。
+- tick 补齐 `copyWithin`、array-like push/unshift/splice/delete/sealed 扫描、
+  `validateJoinElements`、`Array.from` array-like slot、iterator ensure/drop、collection
+  ctor/validation expansion（均以 active count 守卫保持默认零开销）。
+- 诚实边界同 §9.3：协作式、native/host 内建不可抢占、heap 是累计估算非 live RSS。
+
+### 10.4 生成器局部 replay / delegate 续体
+
+- 安全 replay 扩到外层 catch 链：inner→outer 顺序、写入/替换错误精确、内层 catch 吸收跳过
+  外层 catch；inner pre-catch finalizer 在 catch body 前按 native 顺序执行（finalizer throw
+  替换注入错误），outer finalizer 在 catch 后执行。
+- 新增 `YIELD_FINALLY_UNSAFE` guard：活动 finalizer 含 yield/return/break/continue/await/var
+  时禁止部分 replay。
+- delegate `.throw` 非 terminal 外层续体：内层 replay-safe catch 吸收 `.throw()` 后，纯/常量
+  外层续体（常量 yield、纯读、常量 return）可精确 resume；active outer terminal finalizer
+  按 native 顺序 replay；捕获名重叠保守拒绝。
+- async generator 路径同口径覆盖。
+- 仍保守：catch 含 yield/return/await 或不安全活动 catch；post-try 写；delegate 外层写绑定
+  （即使常量赋值）/捕获名重叠/unsafe finalizer；`finally` 含 yield/return；任意宿主副作用
+  时间轴/全量 CPS；host generator `liveState`。
+
+### 10.5 验证
+
+- 集成后 `npx vitest run --changed HEAD~4 --maxWorkers=4`：**1019 files / 13,995 passed /
+  1 expected fail / 4 todo**。
+- 定向：cell `cell-for-left` + `cell-prototype` 83；budget core/service 34 + array/iterator/
+  collection 234；snapshot/COW 5 files 59；generator 17 files 311 + 5 files 240。

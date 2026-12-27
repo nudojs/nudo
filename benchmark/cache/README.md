@@ -42,9 +42,9 @@ Workloads:
 | `test` | `nudo test src --json` |
 | `coverage` | `nudo contract --coverage src --min-coverage 100 --json` |
 | `emit` | `nudo contract --emit emitme.js --all --dry-run --json` |
-| `dts` | `nudo export --format dts node_modules/bench-dep/index.nudo.js --dts-gate off --json` |
+| `dts` | `nudo export --format dts node_modules/bench-dep/index.nudo.js --json` |
 | `projection` | `nudo export --format guard src/mod00.js --json` |
-| `dts-src` | `nudo export --format dts src/mod00.js --dts-gate off --json` |
+| `dts-src` | `nudo export --format dts src/mod00.js --json` |
 
 Reported columns:
 
@@ -54,12 +54,11 @@ Reported columns:
   `benchmark/cache/rss-hook.mjs`, reported in MiB);
 - `.nudo-cache` entries, bytes and namespaces left after the warm phase.
 
-`--dts-gate off` isolates the package-contract graph / export caches from the
-TypeScript declaration validity gate (which loads `typescript`). The `dts-src`
-workload uses the nudo-authority JavaScript `.d.ts` path (`export` cache);
-`projection` exercises the runtime-validator projection cache (`guard`).
-Package-contract source export (`dts`) still combines the `package-contract`
-graph cache with its projection.
+The `dts-src` workload exercises the Abs/contract dts projection for a JS
+source (`export` cache); `projection` exercises the runtime-validator
+projection cache (`guard`). Package-contract source export (`dts`) combines the
+`package-contract` graph cache with its projection. Neither loads `typescript`
+or a tsconfig.
 
 ## Reading the numbers honestly
 

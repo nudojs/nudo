@@ -28,7 +28,7 @@ import type {
 } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
 import { nullishGuardsOf, typeGuardOf, typeGuardsOf, discriminantGuardsOf, discriminantComplementOf, relGuardOf, relGuardOfNegation, relGuardComplementFactsOf, nanGuardOf } from "../stmt/predicates.ts";
-import { isExpression, privateNameKeySrc, isConstAssignTarget, internalTmpName, internalTmpNameSet } from "../helpers.ts";
+import { isExpression, privateNameKeySrc, isConstAssignTarget, internalTmpName, internalTmpNameSet, nodeSourceKey } from "../helpers.ts";
 import { BIN_OPS } from "../ops.ts";
 import { NudoUnsupportedError } from "../../unsupported.ts";
 import { memberPathOf, memberDeleteIfe, memberReadModifyWriteIfe } from "../member-path.ts";
@@ -406,10 +406,50 @@ export function transpileOperatorExpr(
       // ABS-13 A：活动 finalizer thunk（外→内）——`$yield`/`$yieldStar` 第三实参；
       // 第二实参缺省用 0 占位（abrupt completion 时按内→外重放）。
       const finals = opts.yieldFinalizers;
+      const catchWrites = opts.yieldCatchWrites;
+      const catchReplay = opts.yieldCatchReplay;
+      const tailSafe =
+        expr.delegate && opts.genTailSafeYieldStarKeys?.has(nodeSourceKey(expr)) === true;
+      const resumeSafe =
+        expr.delegate && opts.genResumeSafeYieldStarKeys?.has(nodeSourceKey(expr)) === true;
+      const hasFinals = finals !== undefined && finals.length > 0;
+      const hasCatchWrites = catchWrites !== undefined && catchWrites.length > 0;
+      const hasCatchReplay = catchReplay !== undefined && catchReplay.length > 0;
+      const needExtra =
+        yctx !== 0 ||
+        hasFinals ||
+        hasCatchWrites ||
+        hasCatchReplay ||
+        tailSafe ||
+        resumeSafe;
       let extra = "";
-      if (yctx !== 0 || (finals !== undefined && finals.length > 0)) extra = `, ${yctx}`;
-      if (finals !== undefined && finals.length > 0) {
-        extra += `, [${finals.join(", ")}]`;
+      if (needExtra) {
+        const parts: string[] = [String(yctx)];
+        if (hasFinals || hasCatchWrites || hasCatchReplay || tailSafe || resumeSafe) {
+          parts.push(hasFinals ? `[${finals.join(", ")}]` : "[]");
+        }
+        if (hasCatchWrites || hasCatchReplay || tailSafe || resumeSafe) {
+          parts.push(
+            hasCatchWrites
+              ? `[${catchWrites.map((n) => JSON.stringify(n)).join(", ")}]`
+              : "[]",
+          );
+        }
+        if (hasCatchReplay || tailSafe || resumeSafe) {
+          const entries = hasCatchReplay
+            ? catchReplay.map((r) => `[${r.fn ?? "undefined"}, ${r.finalCount}]`)
+            : [];
+          const encoded =
+            entries.length === 0
+              ? "undefined"
+              : entries.length === 1
+                ? entries[0]!
+                : `[${entries.join(", ")}]`;
+          parts.push(encoded);
+        }
+        if (tailSafe || resumeSafe) parts.push(tailSafe ? "true" : "false");
+        if (resumeSafe) parts.push("true");
+        extra = `, ${parts.join(", ")}`;
       }
       if (expr.delegate) {
         return `$yieldStar(${transpileExpression(expr.argument as Expression, opts)}${extra})`;

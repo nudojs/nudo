@@ -30,6 +30,13 @@ export function withExecPhi<T>(p: Phi, body: () => T): T {
   }
 }
 
+/** 无回调切换执行 Φ，返回旧值（调用方 try/finally 还原；热路径免闭包分配）。 */
+export function swapExecPhi(p: Phi): Phi {
+  const prev = phi;
+  phi = p;
+  return prev;
+}
+
 /**
  * 用户引理前提（issue #152 `@nudo:assume d <= max`）：checkSource 在目标
  * 函数入口求值时种子，**不随调用链继承**——callee 帧一律见空（callee 同名

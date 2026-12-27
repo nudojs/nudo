@@ -164,6 +164,13 @@ export const DIAG = {
    */
   moduleEvalAborted: "nudo:module-eval-aborted",
   /**
+   * 运行时预算 / 协作取消（`EvalRuntimeBudget` / `EvalCancelSignalLike`）在求值
+   * 边界中止了本次分析：结果保守回落 unknown（绝不谎称 exact）。分析器通道以
+   * warning 呈现（解释 unknown 成因）；闸门通道 fail-closed（error），因为该
+   * 文件/入口未完成判定。不是用户代码抛，也不是引擎缺陷。
+   */
+  evalAborted: "nudo:eval-aborted",
+  /**
    * 模块初始化期**直调注入模块表的函数**抛出（环境相关）：被调方可能只是
    * 需要引擎没建模的运行时环境（`import { suite } from "vitest"; suite("x")`
    * → 引擎里 `runner` 尚未由 runner 生命周期赋值 ⇒ 确定 TypeError）。
@@ -221,6 +228,8 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   // 顶层求值被抛出中止的成因（warning）：全文件签名降 unknown 的「为什么」——
   // check / agent 面不得吞掉
   DIAG.moduleEvalAborted,
+  // Runtime budget / cooperative cancellation aborted evaluation (fail-closed)
+  DIAG.evalAborted,
   // 模块初始化期直调依赖函数抛出的调用点（warning）：吸收后仍要让读者看到
   // 「哪一行、什么载荷」（vitest 类测试文件的 `describe()`/`suite()`）
   DIAG.topLevelCallThrows,

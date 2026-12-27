@@ -362,6 +362,10 @@ function formatShapeInner(a: Abs, budget: ProjectionBudget, ind: string): string
     case "fn": {
       // Bug 349：fn 的内层槽位（paramTypes / returnType）不回显 term——
       // 契约 fn 的槽位 term 是内部占位名（`x${i}` / `ret`），不是用户面信息。
+      // A10：只有 `new (...)` 构造面（无调用面）的 fn 渲染 `new (...) => …`；
+      // 可调用面存在时照旧按调用签名渲染（`callable` 缺失/undefined）。
+      const ctorPrefix =
+        s.ctor === true && a.facets?.callable === false ? "new " : "";
       const ret =
         s.returnType !== undefined ? formatShapeSlotB(s.returnType, budget, ind, true) : "?";
       const labels = s.params ?? [];
@@ -394,13 +398,13 @@ function formatShapeInner(a: Abs, budget: ProjectionBudget, ind: string): string
       };
 
       if (hasMarkers) {
-        return `(${renderLabeled().join(", ")}) => ${ret}`;
+        return `${ctorPrefix}(${renderLabeled().join(", ")}) => ${ret}`;
       }
       if (paramTypes && paramTypes.length > 0) {
         const ps = paramTypes.map((p) => formatShapeSlotB(p, budget, ind, true));
-        return `(${ps.join(", ")}) => ${ret}`;
+        return `${ctorPrefix}(${ps.join(", ")}) => ${ret}`;
       }
-      return `(${labels.join(", ")}) => ${ret}`;
+      return `${ctorPrefix}(${labels.join(", ")}) => ${ret}`;
     }
     case "brand": {
       // Map/Set/WeakMap 泛型参数（harvest 的 __key/__value/__elem 槽）

@@ -115,13 +115,13 @@ function tightenHi(acc: NumBounds, n: number, strict: boolean): void {
  *   t < n / n > t → hi strict；t ≤ n / n ≥ t → hi
  * （旧实现只认「变量在左」，`0 < x` / `5 > x` 的界被整段丢掉。）
  */
-function noteBoundFromRel(p: Pred, isTarget: (t: Term) => boolean, acc: NumBounds): void {
+function noteBoundFromRel(p: Pred, target: TargetMatch, acc: NumBounds): void {
   if (p.op !== "gt" && p.op !== "ge" && p.op !== "lt" && p.op !== "le") return;
   let op = p.op;
   let litSide: Term;
-  if (isTarget(p.a) && p.b.op === "lit" && typeof p.b.value === "number") {
+  if (isTargetTerm(p.a, target) && p.b.op === "lit" && typeof p.b.value === "number") {
     litSide = p.b;
-  } else if (isTarget(p.b) && p.a.op === "lit" && typeof p.a.value === "number") {
+  } else if (isTargetTerm(p.b, target) && p.a.op === "lit" && typeof p.a.value === "number") {
     // 翻转：`n < t` ≡ `t > n`
     op = op === "gt" ? "lt" : op === "lt" ? "gt" : op === "ge" ? "le" : "ge";
     litSide = p.a;
@@ -140,23 +140,34 @@ function noteBoundFromRel(p: Pred, isTarget: (t: Term) => boolean, acc: NumBound
   else tightenHi(acc, n, false);
 }
 
+type TargetMatch =
+  | { kind: "term"; key: string }
+  | { kind: "var"; id: string };
+
+function isTargetTerm(t: Term, target: TargetMatch): boolean {
+  return target.kind === "term"
+    ? termToString(t) === target.key
+    : t.op === "var" && t.id === target.id;
+}
+
 function collectBoundsFromPred(pred: Pred, term: Term, acc: NumBounds): void {
-  const isTarget = (t: Term): boolean => termToString(t) === termToString(term);
-  const apply = (p: Pred): void => {
+  const target: TargetMatch = { kind: "term", key: termToString(term) };
+  const stack: Pred[] = [pred];
+  while (stack.length > 0) {
+    const p = stack.pop()!;
     if (p.op === "and") {
-      p.args.forEach(apply);
-      return;
+      for (let j = p.args.length - 1; j >= 0; j--) stack.push(p.args[j]!);
+      continue;
     }
-    noteBoundFromRel(p, isTarget, acc);
-  };
-  apply(pred);
+    noteBoundFromRel(p, target, acc);
+  }
 }
 
 function collectBoundsFromPhi(phi: Phi, id: string, acc: NumBounds): void {
-  const isTarget = (t: Term): boolean => t.op === "var" && t.id === id;
+  const target: TargetMatch = { kind: "var", id };
   const conjs = conjAtoms(phi);
   for (const p of conjs) {
-    noteBoundFromRel(p, isTarget, acc);
+    noteBoundFromRel(p, target, acc);
   }
 }
 
@@ -167,9 +178,9 @@ function collectBoundsFromPhi(phi: Phi, id: string, acc: NumBounds): void {
  * ne(var, lit)）。端点不同值时区间减点不可表示 → 不动。ne(t, NaN) 是
  * 非 NaN 事实而非端点排除（NaN 无序），跳过。
  */
-function noteStrictExclusion(p: Pred, isTarget: (t: Term) => boolean, acc: NumBounds): void {
+function noteStrictExclusion(p: Pred, target: TargetMatch, acc: NumBounds): void {
   if (p.op !== "ne") return;
-  const num = exclusionLitOf(p, isTarget);
+  const num = exclusionLitOf(p, target);
   if (num === undefined) return;
   if (acc.lo !== undefined && acc.lo.value === num && !acc.lo.strict) {
     acc.lo = { value: num, strict: true };
@@ -180,33 +191,34 @@ function noteStrictExclusion(p: Pred, isTarget: (t: Term) => boolean, acc: NumBo
 }
 
 /** ne 原子中面向 target 的数值字面量（两侧对称；NaN 排除） */
-function exclusionLitOf(p: Pred & { op: "ne" }, isTarget: (t: Term) => boolean): number | undefined {
-  if (isTarget(p.a) && p.b.op === "lit" && typeof p.b.value === "number" && !Number.isNaN(p.b.value)) {
+function exclusionLitOf(p: Pred & { op: "ne" }, target: TargetMatch): number | undefined {
+  if (isTargetTerm(p.a, target) && p.b.op === "lit" && typeof p.b.value === "number" && !Number.isNaN(p.b.value)) {
     return p.b.value;
   }
-  if (isTarget(p.b) && p.a.op === "lit" && typeof p.a.value === "number" && !Number.isNaN(p.a.value)) {
+  if (isTargetTerm(p.b, target) && p.a.op === "lit" && typeof p.a.value === "number" && !Number.isNaN(p.a.value)) {
     return p.a.value;
   }
   return undefined;
 }
 
 function collectExclusionsFromPred(pred: Pred, term: Term, acc: NumBounds): void {
-  const isTarget = (t: Term): boolean => termToString(t) === termToString(term);
-  const apply = (p: Pred): void => {
+  const target: TargetMatch = { kind: "term", key: termToString(term) };
+  const stack: Pred[] = [pred];
+  while (stack.length > 0) {
+    const p = stack.pop()!;
     if (p.op === "and") {
-      p.args.forEach(apply);
-      return;
+      for (let j = p.args.length - 1; j >= 0; j--) stack.push(p.args[j]!);
+      continue;
     }
-    noteStrictExclusion(p, isTarget, acc);
-  };
-  apply(pred);
+    noteStrictExclusion(p, target, acc);
+  }
 }
 
 function collectExclusionsFromPhi(phi: Phi, id: string, acc: NumBounds): void {
-  const isTarget = (t: Term): boolean => t.op === "var" && t.id === id;
+  const target: TargetMatch = { kind: "var", id };
   const conjs = conjAtoms(phi);
   for (const p of conjs) {
-    noteStrictExclusion(p, isTarget, acc);
+    noteStrictExclusion(p, target, acc);
   }
 }
 

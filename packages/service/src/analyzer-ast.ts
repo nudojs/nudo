@@ -204,8 +204,6 @@ export function fnNameLoc(node: Node, fallback: SourceLocation): SourceLocation 
 export {
   isFnExprValue,
   namedFnExprId,
-  isModuleExportsTarget,
-  deepestAssignValue,
   collectTopLevelFunctions,
   collectUnnamedExportMembers,
   isClassNameEntry,

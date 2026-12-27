@@ -11,7 +11,7 @@ description: Nudo 与 TypeScript 对照 — Nudo 在 JS/契约拥有路径上如
 
 Nudo 以 JavaScript 为目标语言，构建**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代，也不是复刻 TypeScript 编译器。替代范围是 JS/契约拥有的一侧：普通 `.js`（以及剥离注解的 TS 源码）、以显式契约为真源、`.d.ts` 作为单向互操作投影。Nudo 不**对现有 TypeScript 注解做语义类型检查**，也不复刻 TS 类型级编程、declaration merging、project references 或完整可赋值性。
 
-今天门禁切分是明确的：`nudo check` 可以作为 JS/契约拥有路径的唯一门禁，而以 TS 类型语言为产品的包在显式契约覆盖其 API 前仍由 `tsc` 负责。双门禁是迁移期受支持的**过渡性共存**布局——不是宣称每个 TS 包都能丢掉 `tsc`。Nudo 仍直接接受 `.ts` 输入：注解在解析期剥离并忽略（按 JS 语义；注解只在 `contract --from-dts`、tsc 声明发射、编辑器展示等显式路径读取），因此注解派生的域、断言与可选 `?` 参数都不进入检查。下文比较各维度并说明当前范围。
+今天门禁切分是明确的：`nudo check` 可以作为 JS/契约拥有路径的唯一门禁，而以 TS 类型语言为产品的包在显式契约覆盖其 API 前仍由 `tsc` 负责。双门禁是迁移期受支持的**过渡性共存**布局——不是宣称每个 TS 包都能丢掉 `tsc`。Nudo 仍直接接受 `.ts` 输入：注解在解析期剥离并忽略（按 JS 语义；注解只在 `contract --from-dts` 等显式路径作为类型证据读取；`export --format dts` 不读 TS 类型注解；LSP 导航/重构基于 Babel AST 与 Abs/SemanticIndex，不调用 TypeScript 编译器、不把注解作为类型语义），因此注解派生的域、断言与可选 `?` 参数都不进入检查。下文比较各维度并说明当前范围。
 
 ## 定位
 
@@ -97,7 +97,7 @@ Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[�
 
 ## 能力边界（当前缺口） {#capability-bounds-engine-non-goals}
 
-这些是当前边界，不是完整覆盖 TypeScript 类型的宣称。方向是 JS + 显式契约，以契约为真源、`.d.ts` 为单向互操作投影——不是复刻 TypeScript 类型语言。真源细节：`docs/design/limitations.md` §1.4 / §1.4.1（路线图：`docs/design/plans/2026-12-21-js-contract-ecosystem.md`）。
+这些是当前边界，不是完整覆盖 TypeScript 类型的宣称。方向是 JS + 显式契约，以契约为真源、`.d.ts` 为单向互操作投影——不是复刻 TypeScript 类型语言。真源细节：`docs/design/limitations.md` §1.4 / §1.4.1（未闭环项：`docs/design/plans/2026-12-24-open-tasks-reapproval.md`）。
 
 **契约构建器已实现**（不要把以下能力当成完全不支持）：
 
@@ -113,7 +113,7 @@ Nudo 一侧的性能实务——预算、截断诊断与分析缓存——见[�
 2. **契约宏是有界静态子集。** `template` 只展开有限字面量笛卡尔积，上限 256；`when` 把部分重叠/`any`/`unknown` 视为不可静态判定并拒绝；非 primitive 的 `indexed`/`record` key 与不支持的宏用法 fail-closed。不建模完整正则与无界模板字面量模式。
 3. **类支持为单继承。** 不建模 mixins 与多重继承；不支持的类语法（装饰器、`accessor` 等）局部降级为 `unknown` 并报 `nudo:unsupported-syntax`，不猜测。
 4. **局部降级显式。** 不支持的语法把所在声明降级为 `unknown` + warning；同级声明继续分析，被降级的导出入口在显式逃生前仍 fail-closed L2。
-5. **`.d.ts` 投影有损且单向。** 没有任何东西把投影回读进分析；TS 输入的声明权威仍是 `tsc`，JS 输入是观测投影。
+5. **`.d.ts` 投影有损且单向。** 没有任何东西把投影回读进分析；TS 与 JS 输入共享同一 Abs/contract 投影（不读 TS 类型注解；TS 专有导出在 `unpublishedExports` 点名）。
 6. **包契约信任是显式的。** 依赖包契约默认运行受限声明式子集；完整可信 JS 侧车执行要求消费方 `nudo.packageContractTrust`（可固定签名），且包不能自授信。加载/信任/签名失败 fail-closed。
 7. **不承诺 soundness 或完备性。** Nudo 不是形式化验证器，不承诺完整 `@types`/Node 覆盖，也不做「更严类型系统」的正面比较。
 

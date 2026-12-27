@@ -47,15 +47,16 @@ import {
   setGenJoinOverride,
   bumpGenPathSensitive,
 } from "./control.ts";
-import { YIELD_TRY_FINALLY, YIELD_TRY_CATCH, YIELD_FINALLY_YIELDS, YIELD_FINALLY_RETURNS, YIELD_FINALLY_THROWS, YIELD_CATCH_YIELDS, YIELD_CATCH_RETHROWS, YIELD_CATCH_THROWS, YIELD_DELEGATED_GEN } from "../yield-bits.ts";
+import { YIELD_TRY_FINALLY, YIELD_TRY_CATCH, YIELD_FINALLY_YIELDS, YIELD_FINALLY_RETURNS, YIELD_FINALLY_THROWS, YIELD_FINALLY_UNSAFE, YIELD_CATCH_YIELDS, YIELD_CATCH_RETHROWS, YIELD_CATCH_THROWS, YIELD_DELEGATED_GEN } from "../yield-bits.ts";
 import { $arr } from "./containers/arr-make.ts";
 import { $yieldStarElems } from "./containers/elems.ts";
 import { $get } from "./containers/guarded-entry.ts";
 export { generatorProtoProtocolMember } from "./generator-proto.ts";
 import { $call } from "../call.ts";
 import { loopExitsAls } from "../../state/runtime-state.ts";
+import { currentEvalStore } from "../../state/eval-store.ts";
 import { softFrameActiveAls } from "../../state/exit-stacks.ts";
-import { genReturnAtOf, registerGenReturnAt } from "./gen-return-at.ts";
+import { genReturnAtOf, registerGenReturnAt, genThrowAtOf, registerGenThrowAt } from "./gen-return-at.ts";
 import {
   genSuspendFrameOf,
   installGenSuspendFrame,
@@ -767,7 +768,9 @@ interface GenDelegation {
   /** 委托并出的元素（下标漂移校验用——fork 合并后下标失配 → 不转发） */
   els: Abs[];
 }
-const genDelegationStack: GenDelegation[][] = [];
+function genDelegationStack(): GenDelegation[][] {
+  return currentEvalStore().genDelegationStack as GenDelegation[][];
+}
 
 /**
  * A1 步骤 4（2026-11-07）：**挂起点绑定回放**。
@@ -800,7 +803,9 @@ const genDelegationStack: GenDelegation[][] = [];
  * 内层生成器，其 `$yield` 会读到栈顶的外层帧并把快照错记进外层时间轴
  * （`exec-generator-consumption` 的 inner `.return(77)` 钉住过该污染）。
  */
-const genSuspendStack: Array<GenSuspendFrame | undefined> = [];
+function genSuspendStack(): Array<GenSuspendFrame | undefined> {
+  return currentEvalStore().genSuspendStack as Array<GenSuspendFrame | undefined>;
+}
 
 /**
  * A1 步骤 4 真挂起：宿主生成器 live 驱动的共享状态。
@@ -834,9 +839,12 @@ interface GenEffectFrame {
   buckets: MayThrowEffect[][];
   forceFirst: boolean;
 }
-const genEffectStack: Array<GenEffectFrame | undefined> = [];
+function genEffectStack(): Array<GenEffectFrame | undefined> {
+  return currentEvalStore().genEffectStack as Array<GenEffectFrame | undefined>;
+}
 function noteGenEffectBoundary(): void {
-  const f = genEffectStack[genEffectStack.length - 1];
+  const effectStack = genEffectStack();
+  const f = effectStack[effectStack.length - 1];
   if (!f) return;
   const active = softFrameActiveAls.getStore();
   if (f.baselineSoft === undefined || active === undefined || active.length !== f.baselineSoft) {
@@ -861,7 +869,8 @@ function noteGenEffectBoundary(): void {
 
 /** `$yield` / `$yieldStar` 的挂起点标记：记录此刻外层绑定状态。 */
 function noteGenSuspendPoint(count = 1): void {
-  const f = genSuspendStack[genSuspendStack.length - 1];
+  const stack = genSuspendStack();
+  const f = stack[stack.length - 1];
   if (!f) return;
   noteGenSuspendFrameWrite(f);
   const snap = f.hooks.capture();
@@ -917,6 +926,26 @@ function applyGenSuspend(g: Abs | undefined, k: number): void {
  * false；g[0] 恒 undefined）。协议方法装 **internal 槽**（$get/$in 直读
  * 直查照常，枚举面 / 自有面不可见）；yield 元素不再落数字下标槽。
  */
+type GenCatchReplayEntry = readonly [((err: Abs) => void) | undefined, number];
+type GenCatchReplaySpec = GenCatchReplayEntry | readonly GenCatchReplayEntry[];
+
+function normalizeCatchReplay(
+  spec: GenCatchReplaySpec | undefined,
+): readonly GenCatchReplayEntry[] | undefined {
+  if (spec === undefined) return undefined;
+  const first = spec[0];
+  if (Array.isArray(first)) {
+    const chain = (spec as readonly GenCatchReplayEntry[]).filter(
+      (e): e is GenCatchReplayEntry => Array.isArray(e),
+    );
+    return chain.length > 0 ? chain : undefined;
+  }
+  if (spec.length === 2 && typeof spec[1] === "number") {
+    return [spec as GenCatchReplayEntry];
+  }
+  return undefined;
+}
+
 function makeGenObject(
   els: Abs[],
   conf: Confidence,
@@ -933,6 +962,16 @@ function makeGenObject(
   finals: ReadonlyArray<readonly (() => void)[]> = [],
   /** A1 步骤 4：宿主生成器真挂起 live 驱动（可选） */
   liveState?: GenLiveState,
+  /** Per-yield active catch write sets (outer→inner; used by fallback .throw). */
+  catchWrites: ReadonlyArray<readonly string[]> = [],
+  /** Per-yield active catch replay chain (outermost→innermost). */
+  catchReplays: ReadonlyArray<
+    readonly (readonly [((err: Abs) => void) | undefined, number])[] | undefined
+  > = [],
+  /** Per-yield flag: delegate `yield*` is in a provably terminal tail. */
+  starTailSafe: readonly boolean[] = [],
+  /** Per-yield flag: delegate `yield*` has a pure/constant continuation. */
+  starResumeSafe: readonly boolean[] = [],
 ): Abs {
   // A1 步骤 2 旁路补齐（2026-11-06）：协议三方法读的是闭包 `full`，
   // 不经过 `match-iter.ts` 的 7 个读出面。给它们也接上「该跑了」触发点
@@ -1002,13 +1041,13 @@ function makeGenObject(
       // 每次段执行都必须压帧（无钩子时压 undefined 哨兵）——否则嵌在外层
       // 静态收集帧里的内层 live 生成器，其 `$genYield` 会把内层挂起点快照
       // 错记进外层时间轴（与外层 collectGenBody 的哨兵隔离开关同款）。
-      genSuspendStack.push(liveFrame);
+      genSuspendStack().push(liveFrame);
       try {
         const r = loopExitsAls.run(liveExits, () => hostGen!.next());
         done = r.done === true;
         val = r.value;
       } finally {
-        genSuspendStack.pop();
+        genSuspendStack().pop();
       }
     } catch (e) {
       if (isNudoReturn(e)) {
@@ -1223,6 +1262,37 @@ function makeGenObject(
       return { kind: [...new Set(names)].sort().join("|") || "Error", cause: "generator deferred throw" };
     }
     return { kind: "Error", cause: "generator deferred throw" };
+  };
+  /** Live delegate effect/throw snapshot for `yield*` segment mapping. */
+  const liveDelegateInfo = (): GenDeferred | undefined => {
+    let any = false;
+    const timeline: MayThrowEffect[][] = [];
+    for (let k = 0; k < liveSoft.length; k++) {
+      const list = liveSoft[k] ?? [];
+      if (list.length > 0) any = true;
+      timeline.push([...list]);
+    }
+    let throwAbs: Abs | undefined;
+    let throwAt: number | undefined;
+    if (liveThrow.size === 1) {
+      const [k, t] = [...liveThrow.entries()][0]!;
+      throwAbs = t;
+      throwAt = k;
+      any = true;
+    } else if (liveThrow.size > 1) {
+      for (const [k, t] of [...liveThrow.entries()].sort((a, b) => a[0] - b[0])) {
+        while (timeline.length <= k) timeline.push([]);
+        timeline[k]!.push(throwAbsEffect(t));
+        any = true;
+      }
+    }
+    if (!any) return undefined;
+    return {
+      throw: throwAbs,
+      soft: [],
+      ...(timeline.length > 0 ? { effectTimeline: timeline } : {}),
+      ...(throwAt !== undefined ? { throwAt } : {}),
+    };
   };
 
   const cloneEagerCursor = (c: EagerCursor): EagerCursor => ({
@@ -1507,7 +1577,7 @@ function makeGenObject(
     if (throws.length > 0) {
       const joinedThrow = throws.reduce((a, b) => joinAbs(a, b));
       if (results.length === 0) {
-        if (asyncMode) return deliver(rejectedPromiseAbs(joinedThrow));
+        if (asyncMode) return rejectedPromiseAbs(joinedThrow);
         throw new NudoThrow(joinedThrow);
       }
       recordMayThrow({ ...throwAbsEffect(joinedThrow), cause: "forked generator deferred throw" });
@@ -1632,13 +1702,13 @@ function makeGenObject(
       let threw: Abs | undefined;
       let ctrl: unknown;
       try {
-        genSuspendStack.push(liveFrame);
+        genSuspendStack().push(liveFrame);
         try {
           const r = loopExitsAls.run([...c.exits], () => gen!.next());
           done = r.done === true;
           val = r.value;
         } finally {
-          genSuspendStack.pop();
+          genSuspendStack().pop();
         }
       } catch (e) {
         if (isNudoReturn(e)) {
@@ -1811,7 +1881,7 @@ function makeGenObject(
     if (throws.length > 0) {
       const joinedThrow = throws.reduce((a, b) => joinAbs(a, b));
       if (results.length === 0) {
-        if (asyncMode) return deliver(rejectedPromiseAbs(joinedThrow));
+        if (asyncMode) return rejectedPromiseAbs(joinedThrow);
         throw new NudoThrow(joinedThrow);
       }
       recordMayThrow({ ...throwAbsEffect(joinedThrow), cause: "forked live generator throw" });
@@ -2103,7 +2173,7 @@ function makeGenObject(
         if (t !== undefined) {
           state.done = true;
           liveClosed = true;
-          if (asyncMode) return deliver(rejectedPromiseAbs(t));
+          if (asyncMode) return rejectedPromiseAbs(t);
           throw new NudoThrow(t);
         }
         const v = full[state.i]!;
@@ -2116,7 +2186,7 @@ function makeGenObject(
       const t = liveSurface(state.i);
       if (t !== undefined) {
         liveClosed = true;
-        if (asyncMode) return deliver(rejectedPromiseAbs(t));
+        if (asyncMode) return rejectedPromiseAbs(t);
         throw new NudoThrow(t);
       }
       return deliver(genIterResult(retVal, true));
@@ -2158,7 +2228,7 @@ function makeGenObject(
     ) {
       state.done = true;
       if (!asyncMode) throw new NudoThrow(deferred.throw);
-      return deliver(rejectedPromiseAbs(deferred.throw));
+      return rejectedPromiseAbs(deferred.throw);
     }
     if (state.done || state.i >= full.length) {
       if (!state.done) {
@@ -2170,7 +2240,7 @@ function makeGenObject(
         applyGenSuspend(genSelf, full.length + 1);
         if (deferred?.throw !== undefined) {
           if (!asyncMode) throw new NudoThrow(deferred.throw);
-          return deliver(rejectedPromiseAbs(deferred.throw));
+          return rejectedPromiseAbs(deferred.throw);
         }
         // Bug 2：终末 return 值在首个 done:true 交付（此后 native 回 undefined）
         return deliver(genIterResult(retVal, true));
@@ -2190,7 +2260,7 @@ function makeGenObject(
     state.i > 0 && !state.done && !state.poisoned ? (ctxs[state.i - 1] ?? 0) : 0;
   // Bug 229：挂起点 → 委托对象映射（yield* 委托的元素区间；fork 合并致下标
   // 漂移 → 校验失败 → 不转发，保守不猜）
-  type DelegationTarget = { delegate: Abs; start: number };
+  type DelegationTarget = { delegate: Abs; start: number; count: number };
   const delegationAt = ((): ((i: number) => DelegationTarget | undefined) | undefined => {
     if (delegations.length === 0) return undefined;
     const map = new Map<number, DelegationTarget>();
@@ -2200,7 +2270,7 @@ function makeGenObject(
         if (idx < 0 || idx >= full.length) return undefined;
         if (full[idx] !== d.els[i]) return undefined;
         if (map.has(idx)) return undefined;
-        map.set(idx, { delegate: d.delegate, start: d.start });
+        map.set(idx, { delegate: d.delegate, start: d.start, count: d.count });
       }
     }
     return (i: number): DelegationTarget | undefined => map.get(i);
@@ -2211,12 +2281,35 @@ function makeGenObject(
    * 丢失。委托迭代器：生成器对象本身 / 用户 iterable 的迭代器对象（侧表
    * 登记）。返回 undefined = 不可转发（原生无 return 方法 / 迭代器不可知）。
    */
+  const readIterResult = (
+    r: Abs,
+  ): { done: boolean | undefined; value?: Abs; rejected?: Abs; promise?: Abs } => {
+    const shape = r.shape;
+    if (shape.k === "eff") {
+      const sh = shape as { eff?: string; inner?: Abs; rejected?: Abs; unsettled?: boolean };
+      if (sh.eff !== "promise" || sh.inner === undefined) return { done: undefined };
+      if (sh.inner.shape.k === "never" && sh.rejected !== undefined) {
+        return { done: undefined, rejected: sh.rejected };
+      }
+      if (sh.rejected !== undefined) {
+        return { done: undefined, rejected: sh.rejected, promise: r };
+      }
+      return readIterResult(sh.inner);
+    }
+    if (shape.k === "obj") {
+      const valueSlot = getSlot((shape as ObjShape).slots, "value")?.value;
+      const doneSlot = getSlot((shape as ObjShape).slots, "done")?.value;
+      const done = doneSlot === undefined ? undefined : litTruth(doneSlot);
+      return { done, value: valueSlot };
+    }
+    return { done: undefined };
+  };
   const forwardReturnToDelegate = (
     delegate: Abs,
     v: Abs,
     /** 委托内已消费的 yield 数（eager 排空后按挂起点回放用；<=0 = 未知） */
     innerConsumed: number,
-  ): { done: boolean | undefined; value?: Abs } | undefined => {
+  ): { done: boolean | undefined; value?: Abs; rejected?: Abs; promise?: Abs } | undefined => {
     const iter = genDrainViewOf(delegate) !== undefined ? delegate : userIterOf(delegate);
     if (iter === undefined) return undefined;
     const retFn = $get(iter, "return", { silent: true });
@@ -2248,11 +2341,7 @@ function makeGenObject(
       if (isNudoThrow(e)) throw e;
       throw new NudoThrow(errorTypeAbs("Error"));
     }
-    const shape = r.shape;
-    const valueSlot = shape.k === "obj" ? getSlot((shape as ObjShape).slots, "value")?.value : undefined;
-    const doneSlot = shape.k === "obj" ? getSlot((shape as ObjShape).slots, "done")?.value : undefined;
-    const done = doneSlot === undefined ? undefined : litTruth(doneSlot);
-    return { done, value: valueSlot };
+    return readIterResult(r);
   };
   /** .return(v) 的收尾分级（try/finally 事实——同既有口径） */
   const finishReturn = (v: Abs, ctx: number): Abs => {
@@ -2301,6 +2390,44 @@ function makeGenObject(
   /** 内→外执行（列表按进入顺序外层在前）。finalizer 抛错按 native 覆盖完成。 */
   const replayFinals = (list: readonly (() => void)[]): void => {
     for (let i = list.length - 1; i >= 0; i--) list[i]!();
+  };
+  /** Fallback unstarted `.return()`/`.throw()`: native never runs the body, so
+   * restore the pre-body snapshot captured before eager collection. */
+  const restoreUnstartedPre = (): void => {
+    if (state.i !== 0 || state.done || state.poisoned) return;
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+    if (!genSelf || !frame || frame.pre === undefined) return;
+    noteHeapWrite(genSelf);
+    noteGenSuspendFrameWrite(frame);
+    frame.lastApplied = 0;
+    frame.hooks.restore(frame.pre);
+  };
+  /** Catch bodies are not replayed: widen bindings they may have written. */
+  const applyCatchWrites = (): void => {
+    if (state.i <= 0) return;
+    const names = catchWrites[state.i - 1];
+    if (!names || names.length === 0) return;
+    const hooks = genEnvHooks();
+    if (!hooks?.widen) return;
+    if (genSelf) noteHeapWrite(genSelf);
+    hooks.widen(names);
+  };
+  /** Widen every captured outer binding (unsafe continuation fallback). */
+  const widenAllCaptured = (): void => {
+    const hooks = genEnvHooks();
+    if (!hooks?.widenAll) return;
+    if (genSelf) noteHeapWrite(genSelf);
+    hooks.widenAll();
+  };
+  /** Conservative fallback for a delegate whose catch could not be replayed. */
+  const widenDelegateCaptured = (delegate: Abs): void => {
+    const frame = genSuspendFrameOf(delegate);
+    if (frame?.hooks.widenAll) frame.hooks.widenAll();
+  };
+  /** Suspend timeline frame usable for replay (no frame = no outer writes). */
+  const frameReplayUsable = (): boolean => {
+    const frame = genSelf ? genSuspendFrameOf(genSelf) : undefined;
+    return frame === undefined || frame.enabled;
   };
 
   const ret = $fnVal([], (...args: Abs[]): Abs => {
@@ -2359,8 +2486,9 @@ function makeGenObject(
       }
     }
     // A1 步骤 4：**不**推进时间轴。原生 `.return()` 落在未启动的生成器上
-    // 时体根本不跑（外层绑定恒为事前值）；引擎已在 fireOnce 跑完体，只能
-    // 保留步骤 1 的 join(事前, 事后) 过近似——推进到末尾会产 wrong-exact。
+    // 时体根本不跑（外层绑定恒为事前值）；fallback 已在 fireOnce 跑完体，
+    // 但 frame.pre 存有事前快照 ⇒ 未启动时精确恢复事前值。
+    restoreUnstartedPre();
     const ctx = suspendedCtx();
     // Bug 229：挂起点在 yield* 委托内 → .return(v) 先转发给委托迭代器
     // （委托的 return 结果决定外层结局：done:true → 外层完成并取委托值；
@@ -2376,8 +2504,26 @@ function makeGenObject(
           state.done = false;
           return deliver(genIterResult(v, false));
         }
-        const replayDelegate = state.done ? undefined : suspensionFinals(state.i);
+        const replayDelegate = state.done || (ctx & YIELD_FINALLY_UNSAFE) !== 0 ? undefined : suspensionFinals(state.i);
         state.done = true;
+        if (fwd.rejected !== undefined && fwd.promise === undefined) {
+          let reason = fwd.rejected;
+          if (replayDelegate !== undefined) {
+            applyGenSuspend(genSelf, state.i);
+            try {
+              replayFinals(replayDelegate);
+            } catch (err) {
+              reason = throwPayloadOf(err) ?? reason;
+            }
+          }
+          if (asyncMode) return rejectedPromiseAbs(reason);
+          throw new NudoThrow(reason);
+        }
+        if (fwd.promise !== undefined) {
+          // Mixed fulfilled/rejected delegate return promise: pass through
+          // the promise so the rejection channel is not lost.
+          return fwd.promise;
+        }
         if (fwd.done === true) {
           if (replayDelegate !== undefined) {
             // ABS-13 A：先内层（delegate 的 .return 已跑）后外层 finally
@@ -2399,7 +2545,7 @@ function makeGenObject(
     }
     // ABS-13 A：未委托挂起点 → 回到快照、重放 finalizer（内→外），精确完成
     // （已完成 / 已重放过 ⇒ 不再执行，native 第二次 .return 不重跑 finalizer）
-    const replay = state.done ? undefined : suspensionFinals(state.i);
+    const replay = state.done || (ctx & YIELD_FINALLY_UNSAFE) !== 0 ? undefined : suspensionFinals(state.i);
     state.done = true;
     if (replay !== undefined) {
       applyGenSuspend(genSelf, state.i);
@@ -2429,7 +2575,7 @@ function makeGenObject(
             c.liveClosed = true;
           }
         }
-        if (asyncMode) return deliver(rejectedPromiseAbs(e));
+        if (asyncMode) return rejectedPromiseAbs(e);
         throw new NudoThrow(e);
       }
       noteIterTouch(genSelf);
@@ -2441,7 +2587,7 @@ function makeGenObject(
             c.liveFinished = true;
             c.liveClosed = true;
           }
-          if (asyncMode) return deliver(rejectedPromiseAbs(e));
+          if (asyncMode) return rejectedPromiseAbs(e);
           throw new NudoThrow(e);
         }
       }
@@ -2454,7 +2600,7 @@ function makeGenObject(
       liveClosed = true;
       liveFinished = true;
       state.done = true;
-      if (asyncMode) return deliver(rejectedPromiseAbs(e));
+      if (asyncMode) return rejectedPromiseAbs(e);
       throw new NudoThrow(e);
     }
     fireOnce();
@@ -2463,7 +2609,7 @@ function makeGenObject(
       : undefined;
     if (upgraded !== undefined && upgraded !== thr) return $call(upgraded, args);
     noteIterTouch(genSelf);
-    const e = args.length > 0 ? args[0]! : undef();
+    let e = args.length > 0 ? args[0]! : undef();
     {
       const op = peekGenOpaque();
       if (op?.kind === "eager") {
@@ -2474,24 +2620,310 @@ function makeGenObject(
         });
         for (const c of op.possible) c.done = true;
         if (!anyAbsorb) {
-          if (asyncMode) return deliver(rejectedPromiseAbs(e));
+          if (asyncMode) return rejectedPromiseAbs(e);
           throw new NudoThrow(e);
         }
         recordMayThrow(throwAbsEffect(e));
         return deliver(iterResultUnknown());
       }
     }
-    // A1 步骤 4：同 .return()——不推进时间轴，保留 join 过近似（见上方注释）
-    const ctx = suspendedCtx();
+    // A1 步骤 4：同 .return()——不推进时间轴；未启动时恢复事前快照。
+    restoreUnstartedPre();
+    let ctx = suspendedCtx();
+    // yield* 委托挂起点：.throw(e) 原生转发进委托的 `.throw(e)`。委托为
+    // 生成器对象且挂起在内层 catch/delegate 时，按已消费下标回到委托挂起点
+    // 重放内层 catch；确定抛错则交给外层 abrupt 处理，确定完成则按外层
+    // 终端尾位精确收口，否则 widening 后保守返回未知。
+    const deleg =
+      delegationAt !== undefined && state.i > 0 && !state.done && !state.poisoned
+        ? delegationAt(state.i - 1)
+        : undefined;
+    if (deleg !== undefined) {
+      const dv = genDrainViewOf(deleg.delegate);
+      const innerIdx = state.i - 1 - deleg.start;
+      const innerCtx = dv?.yieldCtxs?.[innerIdx] ?? 0;
+      if (innerCtx & (YIELD_TRY_CATCH | YIELD_DELEGATED_GEN)) {
+        let deferredToOuter = false;
+        const innerThrowAt = genThrowAtOf(deleg.delegate);
+        if (innerThrowAt !== undefined) {
+          let innerResult: Abs | undefined;
+          let innerThrew: Abs | undefined;
+          try {
+            innerResult = innerThrowAt(state.i - deleg.start, e);
+          } catch (err) {
+            if (isNudoThrow(err)) innerThrew = throwPayloadOf(err);
+            else throw err;
+          }
+          if (innerThrew !== undefined) {
+            recordMayThrow(throwAbsEffect(innerThrew));
+            e = innerThrew;
+            ctx &= ~YIELD_DELEGATED_GEN;
+            deferredToOuter = true;
+          } else if (innerResult !== undefined) {
+            const ir = readIterResult(innerResult);
+            if (ir.rejected !== undefined && ir.promise === undefined) {
+              e = ir.rejected;
+              ctx &= ~YIELD_DELEGATED_GEN;
+              deferredToOuter = true;
+            } else if (ir.rejected !== undefined && ir.promise !== undefined) {
+              if (asyncMode) return ir.promise;
+              throw new NudoThrow(ir.rejected);
+            } else if (ir.done === true) {
+              const tailSafe = starTailSafe[state.i - 1] === true;
+              const resumeSafe = starResumeSafe[state.i - 1] === true;
+              const delegEnd = deleg.start + deleg.count;
+              const tailTrimmed = full.length - delegEnd;
+              const outerCtx = ctx;
+              const frameOk = frameReplayUsable();
+              const finalsBlocked =
+                (outerCtx & (YIELD_FINALLY_UNSAFE | YIELD_FINALLY_YIELDS | YIELD_FINALLY_RETURNS)) !== 0;
+              const outerFinalsList =
+                (outerCtx & YIELD_TRY_FINALLY) !== 0
+                  ? finalsBlocked
+                    ? undefined
+                    : suspensionFinals(state.i)
+                  : [];
+              const outerFinalsSafe =
+                (outerCtx & YIELD_TRY_FINALLY) === 0 ||
+                (outerFinalsList !== undefined);
+              const baseExact =
+                frameOk &&
+                outerFinalsSafe &&
+                deferred === undefined &&
+                !state.poisoned;
+              // Non-terminal resume: outer continuation has only constant
+              // yields / pure reads and no active finalizers. Require outer
+              // and delegate capture-name sets disjoint so replaying the inner
+              // catch cannot be clobbered by later outer timeline snapshots.
+              if (baseExact && tailTrimmed > 0 && resumeSafe) {
+                const innerFrame = genSuspendFrameOf(deleg.delegate);
+                const innerNames = innerFrame ? innerFrame.hooks.names : undefined;
+                const outerHooks = genEnvHooks();
+                const outerNames = outerHooks?.names;
+                const hooksNamed =
+                  (!innerFrame || innerNames !== undefined) &&
+                  (!outerHooks || outerNames !== undefined);
+                let disjoint = true;
+                if (innerNames && innerNames.length > 0 && outerNames && outerNames.length > 0) {
+                  const outerSet = new Set(outerNames);
+                  for (const name of innerNames) {
+                    if (outerSet.has(name)) {
+                      disjoint = false;
+                      break;
+                    }
+                  }
+                }
+                if (
+                  (outerCtx & YIELD_TRY_FINALLY) === 0 &&
+                  hooksNamed &&
+                  disjoint
+                ) {
+                  const oldI = state.i;
+                  const nextYield = full[delegEnd]!;
+                  state.done = false;
+                  state.i = delegEnd + 1;
+                  applyGenSuspend(genSelf, state.i);
+                  if (live.length > 0) {
+                    live.splice(0, Math.min(live.length, delegEnd + 1 - oldI));
+                  }
+                  if (genSelf) noteHeapWrite(genSelf);
+                  return deliver(genIterResult(nextYield, false));
+                }
+              }
+              if (baseExact && tailTrimmed <= 0 && (tailSafe || resumeSafe)) {
+                state.done = true;
+                state.i = full.length;
+                live.length = 0;
+                if (outerFinalsList !== undefined && outerFinalsList.length > 0) {
+                  try {
+                    replayFinals(outerFinalsList);
+                  } catch (err) {
+                    const payload = throwPayloadOf(err) ?? errorTypeAbs("Error");
+                    if (asyncMode) return rejectedPromiseAbs(payload);
+                    throw new NudoThrow(payload);
+                  }
+                }
+                if (genSelf) noteHeapWrite(genSelf);
+                return deliver(genIterResult(unknown, true));
+              }
+              widenAllCaptured();
+              state.poisoned = true;
+              return deliver(iterResultUnknown());
+            } else if (ir.done === false) {
+              widenDelegateCaptured(deleg.delegate);
+              widenAllCaptured();
+              state.poisoned = true;
+              return deliver(genIterResult(ir.value ?? unknown, false));
+            } else {
+              widenDelegateCaptured(deleg.delegate);
+              widenAllCaptured();
+              state.poisoned = true;
+              if (
+                innerCtx & (YIELD_CATCH_THROWS | YIELD_CATCH_RETHROWS) ||
+                (ctx & (YIELD_CATCH_THROWS | YIELD_CATCH_RETHROWS)) !== 0
+              ) {
+                recordMayThrow(throwAbsEffect(e));
+              }
+              return deliver(iterResultUnknown());
+            }
+          }
+        }
+        if (!deferredToOuter) {
+          widenDelegateCaptured(deleg.delegate);
+          widenAllCaptured();
+          state.poisoned = true;
+          if (
+            innerCtx & (YIELD_CATCH_THROWS | YIELD_CATCH_RETHROWS) ||
+            (ctx & (YIELD_CATCH_THROWS | YIELD_CATCH_RETHROWS)) !== 0
+          ) {
+            recordMayThrow(throwAbsEffect(e));
+          }
+          return deliver(iterResultUnknown());
+        }
+      }
+    }
     // ABS-13 A：无 catch 吸收时 finalizer 会执行——在把 state 标 done 前取列表
     const replayThrow =
-      (ctx & YIELD_TRY_CATCH) !== 0 ? undefined : suspensionFinals(state.i);
+      state.done ||
+      (ctx & YIELD_TRY_CATCH) !== 0 ||
+      (ctx & YIELD_FINALLY_UNSAFE) !== 0
+        ? undefined
+        : suspensionFinals(state.i);
     state.done = true;
     if (ctx & YIELD_TRY_CATCH) {
-      // ABS-13：catch 吸收后 finally 仍执行；catch 体未建模（无注入源）⇒
-      // 绑定退回 C 的 join 过近似（不能只留挂起点快照：finalizer 副作用会
-      // 形成 native 不可能的定值，见 f10）。
-      if (ctx & YIELD_TRY_FINALLY) joinGenSuspendTerminal(genSelf);
+      // 注入异常被 catch 吸收。catch 体在 eager 收集期未执行，但若转译期已
+      // 提供可重放 thunk，则按活动 catch 链（内→外）与包围 finalizer 的
+      // native 顺序重放；任一活动 catch 不可重放则整体 fail-closed 宽化。
+      const catchYields = (ctx & YIELD_CATCH_YIELDS) !== 0;
+      const rethrowsIntoCatch = (ctx & YIELD_CATCH_RETHROWS) !== 0;
+      const delegatedGen = (ctx & YIELD_DELEGATED_GEN) !== 0;
+      const remaining = full.length - state.i;
+      const catchFinals =
+        !catchYields && (ctx & YIELD_FINALLY_UNSAFE) === 0
+          ? suspensionFinals(state.i)
+          : undefined;
+      const chain = state.i > 0 ? catchReplays[state.i - 1] : undefined;
+      const nearestEntry =
+        chain !== undefined && chain.length > 0 ? chain[chain.length - 1] : undefined;
+      const catchSplit =
+        nearestEntry !== undefined && catchFinals !== undefined
+          ? Math.max(0, Math.min(nearestEntry[1], catchFinals.length))
+          : undefined;
+      // Inner try/finally finalizers execute before the nearest catch body;
+      // finalizers at/above the catch entry (same try + outer) execute after it.
+      const catchPreFinals =
+        catchFinals !== undefined && catchSplit !== undefined
+          ? catchFinals.slice(catchSplit)
+          : [];
+      const catchPostFinals =
+        catchFinals !== undefined && catchSplit !== undefined
+          ? catchFinals.slice(0, catchSplit)
+          : catchFinals;
+      const finalsSafe =
+        (ctx & YIELD_FINALLY_UNSAFE) === 0 &&
+        ((ctx & YIELD_TRY_FINALLY) === 0 || catchFinals !== undefined);
+      const chainReplayable =
+        frameReplayUsable() &&
+        finalsSafe &&
+        chain !== undefined &&
+        chain.length > 0 &&
+        chain.every((entry) => typeof entry[0] === "function");
+      if (chainReplayable && chain !== undefined) {
+        const replayChain = chain as readonly (readonly [((err: Abs) => void) | undefined, number])[];
+        const finalsList = catchFinals ?? [];
+        applyGenSuspend(genSelf, state.i);
+        if (genSelf) noteHeapWrite(genSelf);
+        let cursor = finalsList.length;
+        let err = e;
+        let handled = false;
+        for (let ci = replayChain.length - 1; ci >= 0; ci--) {
+          const entry = replayChain[ci]!;
+          const fn = entry[0]!;
+          const finalCount = Math.max(0, Math.min(entry[1], cursor));
+          // Finalizers nested inside this catch's try run before the catch body.
+          for (let j = cursor - 1; j >= finalCount; j--) {
+            try {
+              finalsList[j]!();
+            } catch (errObj) {
+              err = throwPayloadOf(errObj) ?? errorTypeAbs("Error");
+            }
+          }
+          cursor = finalCount;
+          try {
+            fn(err);
+            handled = true;
+            break;
+          } catch (errObj) {
+            err = isNudoThrow(errObj)
+              ? (errObj.absValue ?? errorTypeAbs("Error"))
+              : (throwPayloadOf(errObj) ?? errorTypeAbs("Error"));
+          }
+        }
+        if (handled) {
+          if (remaining > 0) {
+            // Continuation has more collected yields: catch timing/effects are
+            // replayed but later writes are unmodeled; widen catch bindings and
+            // keep the conservative poisoned result (do not run finalizers yet).
+            applyCatchWrites();
+            if (ctx & YIELD_CATCH_THROWS) recordMayThrow(throwAbsEffect(e));
+            state.poisoned = true;
+            return deliver(iterResultUnknown());
+          }
+          let finalErr: Abs | undefined;
+          // Remaining enclosing finalizers run inner→outer after the catch.
+          for (let j = cursor - 1; j >= 0; j--) {
+            try {
+              finalsList[j]!();
+            } catch (errObj) {
+              finalErr = throwPayloadOf(errObj) ?? errorTypeAbs("Error");
+            }
+          }
+          if (finalErr !== undefined) {
+            if (asyncMode) return rejectedPromiseAbs(finalErr);
+            throw new NudoThrow(finalErr);
+          }
+          if (ctx & YIELD_CATCH_THROWS) recordMayThrow(throwAbsEffect(e));
+          return deliver(genIterResult(unknown, true));
+        }
+        // No catch absorbed the error: run remaining outer finalizers and
+        // propagate the (possibly finalizer-overridden) throw.
+        let finalErr: Abs | undefined;
+        for (let j = cursor - 1; j >= 0; j--) {
+          try {
+            finalsList[j]!();
+          } catch (errObj) {
+            finalErr = throwPayloadOf(errObj) ?? errorTypeAbs("Error");
+          }
+        }
+        const thrown = finalErr ?? err;
+        recordMayThrow(throwAbsEffect(thrown));
+        if (asyncMode) return rejectedPromiseAbs(thrown);
+        throw new NudoThrow(thrown);
+      }
+      // Legacy conservative path: catch bodies are not replayed; replay any
+      // inner pre-catch finalizers, widen bindings the catch may write, then
+      // replay post-catch finalizers on the widened state.
+      if (catchFinals !== undefined) {
+        try {
+          if (catchPreFinals.length > 0) replayFinals(catchPreFinals);
+          applyCatchWrites();
+          if (catchPostFinals !== undefined && catchPostFinals.length > 0) {
+            replayFinals(catchPostFinals);
+          }
+        } catch (err) {
+          if (asyncMode) return rejectedPromiseAbs(throwPayloadOf(err) ?? errorTypeAbs("Error"));
+          throw err;
+        }
+      } else {
+        if (ctx & YIELD_TRY_FINALLY) {
+          // ABS-13：catch 吸收后 finally 仍执行；无安全重放时退回 C 的 join
+          // 过近似（不能只留挂起点快照：finalizer 副作用会形成 never-exact）。
+          joinGenSuspendTerminal(genSelf);
+        }
+        // Widen after join/restore so catch-written bindings are not reverted
+        // to a stale snapshot by joinGenSuspendTerminal.
+        applyCatchWrites();
+      }
       // 注入异常被 catch 吸收——catch 体在 eager 收集期未执行，但**转译期**
       // 已算出它是否含 throw 语句（YIELD_CATCH_THROWS）。只有会抛的 catch
       // 体才记 may-throw：不含 throw 的 catch 体原生必吸收注入异常（如
@@ -2507,15 +2939,11 @@ function makeGenObject(
       // R1a：catch 静态事实（transpile 标注位）+ 收集序列分类吸收结局——
       // catch 体不含 yield 且可能重抛只进无 catch 外层（64 未置）、挂起点
       // 后无剩余已收集 yield（线性序列尾）、非 yield* 委托进生成器对象
-      //（128：.throw 转发进内层，内层 catch 吸收后续体不可分类）⇒ 吸收必
+      // （128：.throw 转发进内层，内层 catch 吸收后续体不可分类）⇒ 吸收必
       // 完成生成器（catch return / fallthrough 跑到体末 / 重抛→may-throw
       // 已记）：done 折 true；值域保持 unknown（catch 体未执行，return
       // 表达式不可判）。其余（catch 含 yield 可再交付 / 重抛可被外层 catch
       // 二次吸收 / 挂起点后还有 yield 会续体 / 生成器委托）→ 布尔域 + poisoned。
-      const catchYields = (ctx & YIELD_CATCH_YIELDS) !== 0;
-      const rethrowsIntoCatch = (ctx & YIELD_CATCH_RETHROWS) !== 0;
-      const delegatedGen = (ctx & YIELD_DELEGATED_GEN) !== 0;
-      const remaining = full.length - state.i;
       if (!catchYields && !rethrowsIntoCatch && !delegatedGen && remaining <= 0) {
         return deliver(genIterResult(unknown, true));
       }
@@ -2543,7 +2971,7 @@ function makeGenObject(
       joinGenSuspendTerminal(genSelf);
     }
     // Bug 141：async generator 的 .throw() 返回**拒绝 promise**（原生不同步抛）
-    if (asyncMode) return deliver(rejectedPromiseAbs(e));
+    if (asyncMode) return rejectedPromiseAbs(e);
     throw new NudoThrow(e);
   });
   // Bug 240：协议方法与 yield 元素装 **internal 槽**——原生生成器对象**没有
@@ -2645,6 +3073,29 @@ function makeGenObject(
     }
     return $call(ret, [v], g);
   });
+  /** Delegated `.throw(e)` forwarded to this generator at consumed yield `k`:
+   * rewind to the suspension snapshot and run the real `.throw` path (catch
+   * replay / finalizer / rethrow), returning its iterResult or throwing. */
+  registerGenThrowAt(g, (k: number, err: Abs): Abs | undefined => {
+    if (liveState) return undefined;
+    fireOnce();
+    const frame = genSuspendFrameOf(g);
+    if (frame !== undefined && !frame.enabled) return undefined;
+    noteIterTouch(g);
+    if (peekGenOpaque()?.kind === "eager") return undefined;
+    if (state.poisoned) return undefined;
+    if (!Number.isFinite(k) || k <= 0 || k > full.length) return undefined;
+    const kk = Math.floor(k);
+    state.done = false;
+    state.i = kk;
+    if (frame) {
+      noteHeapWrite(g);
+      noteGenSuspendFrameWrite(frame);
+      frame.lastApplied = 0;
+      applyGenSuspend(genSelf, kk);
+    }
+    return $call(thr, [err], g);
+  });
   // A11 · 槽位启用：生成器对象身份从「按 next / @@iterator 槽启发式」升级为
   // 随 Abs 值携带的 brand。形状仍是闭 obj（**不动** Shape 判别联合），
   // subst / snapshot / join / absKey 整包搬运；dts 的 `Generator<T>` 泛型
@@ -2694,6 +3145,9 @@ function makeGenObject(
   }
   registerGenElements(g, live);
   registerGenDrain(g, {
+    consumed: () => state.i,
+    yieldCtxs: ctxs,
+    delegateInfo: () => (liveState ? liveDelegateInfo() : deferred),
     drain: (): Abs[] => {
       if (peekGenOpaque()) return [];
       noteIterTouch(genSelf);
@@ -2819,7 +3273,7 @@ function collectGenBody(
   asyncMode: boolean,
   hooks?: GenSuspendHooks,
 ): { gen: Abs; frame: GenSuspendFrame | undefined } {
-  const ys: GenYieldCollector = { els: [], ctxs: [], finals: [] };
+  const ys: GenYieldCollector = { els: [], ctxs: [], finals: [], catchWrites: [], catchReplays: [], starTailSafe: [], starResumeSafe: [], asyncMode };
   const marker = getGenPathSensitive();
   const prevOverride = getGenJoinOverride();
   setGenJoinOverride(null);
@@ -2828,11 +3282,12 @@ function collectGenBody(
   const frame: GenSuspendFrame | undefined = hooks
     ? { hooks, timeline: [], enabled: true, lastApplied: 0 }
     : undefined;
-  genSuspendStack.push(frame);
+  if (frame && hooks) frame.pre = hooks.capture();
+  genSuspendStack().push(frame);
   // Bug 229：本帧的 yield* 委托表（.return(v) 转发用）——与 yieldStack 平行
   // 压栈，$yieldStar 记入（起始下标 + 元素数 + 委托对象 + 并出元素）。
   const delegations: GenDelegation[] = [];
-  genDelegationStack.push(delegations);
+  genDelegationStack().push(delegations);
   pushMayThrowFrame();
   // A1 fallback 效果时间轴帧（与 genSuspendStack 同款哨兵隔离：无效果帧时
   // 也压一格，避免嵌套生成器的 yield 把效果记进外层桶）。
@@ -2842,7 +3297,7 @@ function collectGenBody(
     buckets: [],
     forceFirst: false,
   };
-  genEffectStack.push(effectFrame);
+  genEffectStack().push(effectFrame);
   let retVal: Abs | undefined;
   let thrown: Abs | undefined;
   let thrownAt: number | undefined;
@@ -2875,10 +3330,10 @@ function collectGenBody(
     // token 再抛路径保持丢弃式（旧行为）；正常/延迟异常路径保留帧内
     // soft 效果挂生成器对象（gate 面：消费点重记，见 registerGenDeferred）
     soft = popMayThrowFrame(controlToken !== undefined);
-    genEffectStack.pop();
+    genEffectStack().pop();
     popYieldCollector();
-    genDelegationStack.pop();
-    genSuspendStack.pop();
+    genDelegationStack().pop();
+    genSuspendStack().pop();
     if (controlToken !== undefined) throw controlToken;
   }
   // A1 步骤 4：时间轴的**终态格** = 体跑完之后、步骤 1 的 finally join
@@ -2982,6 +3437,11 @@ function collectGenBody(
       asyncMode,
       delegations,
       ys.finals,
+      undefined,
+      ys.catchWrites,
+      ys.catchReplays,
+      ys.starTailSafe,
+      ys.starResumeSafe,
     ));
   }
   setGenJoinOverride(prevOverride);
@@ -3000,11 +3460,16 @@ function collectGenBody(
       asyncMode,
       delegations,
       ys.finals,
+      undefined,
+      ys.catchWrites,
+      ys.catchReplays,
+      ys.starTailSafe,
+      ys.starResumeSafe,
     ));
   }
   // R1b：线性收集（非路径敏感）→ drain 视图 exact：消费端重组数组可越过
   // TUPLE_LITERAL_CAP 出 exact 元组（路径敏感拼接序列不可，退 widened arr）
-  return emit(makeGenObject(els, arr.conf, ret, deferred, ys.els, ctxs, true, asyncMode, delegations, ys.finals));
+  return emit(makeGenObject(els, arr.conf, ret, deferred, ys.els, ctxs, true, asyncMode, delegations, ys.finals, undefined, ys.catchWrites, ys.catchReplays, ys.starTailSafe, ys.starResumeSafe));
 }
 
 /**
@@ -3108,6 +3573,8 @@ function mergeDeferredBody(shell: Abs, fresh: Abs): void {
   // 恢复快照后又被 fresh 的「已 done」结局覆盖（f5b 曾退化为 false）。
   const freshReturnAt = genReturnAtOf(fresh);
   if (freshReturnAt) registerGenReturnAt(shell, freshReturnAt);
+  const freshThrowAt = genThrowAtOf(fresh);
+  if (freshThrowAt) registerGenThrowAt(shell, freshThrowAt);
   copyMatchIterTables(fresh, shell);
 }
 
@@ -3119,6 +3586,8 @@ export function $yield(
   v: Abs,
   tryCtx = 0,
   finals: readonly (() => void)[] = [],
+  catchWrites: readonly string[] = [],
+  catchReplay?: GenCatchReplaySpec,
 ): Abs {
   const yieldStack = currentYieldStack();
   const top = yieldStack[yieldStack.length - 1];
@@ -3128,6 +3597,10 @@ export function $yield(
     top.els.push(v);
     top.ctxs.push(tryCtx);
     top.finals.push(finals);
+    top.catchWrites.push(catchWrites);
+    top.catchReplays.push(normalizeCatchReplay(catchReplay));
+    top.starTailSafe.push(false);
+    top.starResumeSafe.push(false);
     // A1 步骤 4：记录该挂起点处的外层自由写绑定状态（时间轴）
     noteGenSuspendPoint();
   }
@@ -3143,38 +3616,130 @@ export function $yield(
  *  提前 `.return(v)` 的转发值走 genDelegationStack / genReturnAtOf 通道，
  *  不经本返回值。长度不可判的接收者（arr/any/…）单代表元素过近似并入 +
  *  bumpGenPathSensitive 压 conf（mergeArmYields 同口径，禁 exact 元组出货）。 */
+/**
+ * Map a delegated generator's deferred effect timeline into the outer collector
+ * at absolute segment offset (relative to `consumed` already-delivered yields).
+ * Buckets beyond `maxSeg` are skipped (a definite delegate throw cuts them off).
+ */
+function ingestYieldStarEffects(
+  offset: number,
+  consumed: number,
+  info: GenDeferred,
+  maxSeg: number,
+): void {
+  const stack = genEffectStack();
+  const f = stack[stack.length - 1];
+  if (!f) return;
+  const push = (seg: number, e: MayThrowEffect): void => {
+    if (seg > maxSeg) return;
+    const target = offset + Math.max(0, seg - consumed);
+    let b = f.buckets[target];
+    if (!b) f.buckets[target] = b = [];
+    b.push(e);
+  };
+  if (info.effectTimeline) {
+    for (let seg = consumed; seg < info.effectTimeline.length; seg++) {
+      const list = info.effectTimeline[seg];
+      if (!list) continue;
+      for (const e of list) push(seg, e);
+    }
+  } else {
+    for (const e of info.soft) push(consumed, e);
+  }
+}
+
 export function $yieldStar(
   v: unknown,
   tryCtx = 0,
   finals: readonly (() => void)[] = [],
+  catchWrites: readonly string[] = [],
+  catchReplay?: GenCatchReplaySpec,
+  tailSafe = false,
+  resumeSafe = false,
 ): Abs {
   const a = asAbsVal(v);
-  const { els, lengthKnown } = $yieldStarElems(a);
   const yieldStack = currentYieldStack();
   const top = yieldStack[yieldStack.length - 1];
+  let els: Abs[] = [];
+  let lengthKnown = true;
+  let consumed = 0;
+  let delegateInfo: GenDeferred | undefined;
+  const asyncHint = top?.asyncMode === true;
+  if (top) {
+    // Defer delegate replay: its elements are collected now, but its
+    // effects/definite throw must be mapped onto outer yield segments instead
+    // of surfacing (or throwing) at delegation start. Guard runs first (so
+    // invalid operands throw before the delegate body is triggered).
+    const projected = $yieldStarElems(a, true, asyncHint, () => {
+      const view = genDrainViewOf(a);
+      if (view === undefined) return false;
+      consumed = view.consumed?.() ?? 0;
+      delegateInfo = view.delegateInfo?.();
+      return true;
+    });
+    els = projected.els;
+    lengthKnown = projected.lengthKnown;
+  } else {
+    const projected = $yieldStarElems(a, false, asyncHint);
+    els = projected.els;
+    lengthKnown = projected.lengthKnown;
+  }
   if (top) {
     // A1 fallback 效果时间轴：委托操作数 / GetIterator 的 soft may-throw
     // 发生在本次委托的首个挂起段（消费下一 yield 时 surface）。
     noteGenEffectBoundary();
-    // Bug 229：记入本帧委托表（.return(v) 转发用）——起始下标 = 委托元素在
-    // 收集序列里的起点；并出元素一并记下（fork 合并致下标漂移时校验失败
-    // → 不转发，保守不猜）。
-    const frame = genDelegationStack[genDelegationStack.length - 1];
-    if (frame) frame.push({ start: top.els.length, count: els.length, delegate: a, els });
-    top.els.push(...els);
-    // R1a：委托进生成器对象的 yield 点标 YIELD_DELEGATED_GEN——.throw()
-    // 原生转发进内层迭代器，内层 catch 吸收后续体（可再交付）外层不可
-    // 分类 → makeGenObject 吸收结局不折 done（数组等无 throw() 内层回注
-    // 外层帧，可折，不标）
-    const ctx = tryCtx | (genDrainViewOf(a) !== undefined ? YIELD_DELEGATED_GEN : 0);
-    for (let i = 0; i < els.length; i++) {
-      top.ctxs.push(ctx);
-      top.finals.push(finals);
+    // Delegate definite throw at absolute yield count (undefined throwAt
+    // means the throw surfaces after the collected sequence).
+    let throwRel: number | undefined;
+    const throwAbs = delegateInfo?.throw;
+    if (throwAbs !== undefined && delegateInfo !== undefined) {
+      const at = delegateInfo.throwAt;
+      if (at === undefined) {
+        throwRel = els.length;
+      } else {
+        const rel = at - consumed;
+        if (rel >= 0) throwRel = Math.min(rel, els.length);
+      }
     }
-    // A1 步骤 4：委托并出的每个元素占一个挂起点（同态快照；委托帧最终
-    // 由 collectGenBody 的 delegations 守卫整帧禁用，此处只保时间轴对齐）
-    noteGenSuspendPoint(els.length);
-    if (!lengthKnown) bumpGenPathSensitive();
+    const maxSeg = throwRel !== undefined ? consumed + throwRel : Number.POSITIVE_INFINITY;
+    if (delegateInfo !== undefined) {
+      ingestYieldStarEffects(top.els.length, consumed, delegateInfo, maxSeg);
+    }
+    const start = top.els.length;
+    const pushCount = throwRel !== undefined ? Math.max(0, Math.min(els.length, throwRel)) : els.length;
+    if (pushCount > 0) {
+      const pushed = pushCount === els.length ? els : els.slice(0, pushCount);
+      // Bug 229：记入本帧委托表（.return(v) 转发用）——起始下标 = 委托元素在
+      // 收集序列里的起点；并出元素一并记下（fork 合并致下标漂移时校验失败
+      // → 不转发，保守不猜）。
+      const delegationStack = genDelegationStack();
+      const frame = delegationStack[delegationStack.length - 1];
+      if (frame) frame.push({ start, count: pushed.length, delegate: a, els: pushed });
+      top.els.push(...pushed);
+      // R1a：委托进生成器对象的 yield 点标 YIELD_DELEGATED_GEN——.throw()
+      // 原生转发进内层迭代器，内层 catch 吸收后续体（可再交付）外层不可
+      // 分类 → makeGenObject 吸收结局不折 done（数组等无 throw() 内层回注
+      // 外层帧，可折，不标）
+      const ctx = tryCtx | (genDrainViewOf(a) !== undefined ? YIELD_DELEGATED_GEN : 0);
+      const normalizedCatchReplay = normalizeCatchReplay(catchReplay);
+      for (let i = 0; i < pushed.length; i++) {
+        top.ctxs.push(ctx);
+        top.finals.push(finals);
+        top.catchWrites.push(catchWrites);
+        top.catchReplays.push(normalizedCatchReplay);
+        top.starTailSafe.push(tailSafe);
+        top.starResumeSafe.push(resumeSafe);
+      }
+      // A1 步骤 4：委托并出的每个元素占一个挂起点（同态快照；委托帧最终
+      // 由 collectGenBody 的 delegations 守卫整帧禁用，此处只保时间轴对齐）
+      noteGenSuspendPoint(pushed.length);
+      if (!lengthKnown) bumpGenPathSensitive();
+    }
+    if (throwRel !== undefined && throwAbs !== undefined) {
+      // Throw after pushing the prefix that precedes the throw segment; outer
+      // collection captures thrownAt = ys.els.length (same as a direct throw).
+      throw new NudoThrow(throwAbs);
+    }
   }
   const facets = a.facets;
   if (

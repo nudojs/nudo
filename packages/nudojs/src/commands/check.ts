@@ -34,6 +34,7 @@ import {
   analyzeFileAsync,
   analyzeFileCheckDiagnosticsAsync,
   buildEvalInjection,
+  bundlerConfigEnvNames,
   checkCacheKey,
   checkConfig,
   clearAbsModuleCache,
@@ -540,7 +541,9 @@ async function assembleEnvs(
   await preloadPathEnvs(projectEnvSpec, projectEnvBaseDir);
   await preloadPathEnvs(fileEnvNames, fileEnvBaseDir);
   return {
-    allEnvNames: [...new Set([...projectEnvSpec, ...fileEnvNames])],
+    allEnvNames: [
+      ...new Set([...projectEnvSpec, ...fileEnvNames, ...bundlerConfigEnvNames(filePath)]),
+    ],
     projectEnvNames: projectEnvSpec,
     fileEnvNames,
     projectEnvBaseDir,

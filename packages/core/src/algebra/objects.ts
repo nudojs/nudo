@@ -5,7 +5,7 @@
 
 import type { Abs, Shape, Confidence } from "./abs.ts";
 import { absKey, facetKey, predKey, termKey } from "./key/abs-key.ts";
-import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit } from "./abs.ts";
+import { abs, cloneAbsFacets, confJoin, litValue, unknown, never, strLit, str } from "./abs.ts";
 import { noteDerivationJoin } from "./derivation.ts";
 import { enumOwnKeys, setPropFlags, getPropFlags } from "./builtins/invariants.ts";
 import { lookupObjAccessor, migrateAccessors, registerObjAccessor } from "./state/accessor-table.ts";
@@ -49,6 +49,10 @@ export type Slot = {
    * 序列化——不得用 "@@" 前缀语法过滤（会误滤）。$get/$set/$in 直连
    * 键访问不受影响。 */
   symbolKey?: boolean;
+  /** Phase 4 词法绑定 cell 的内部值槽：值直接存 Abs；槽级结构 leq 不做
+   * 「同 prim 字面量可赋」拓宽（保持 1 ⊭ 2，循环不动点检测不提前收敛），
+   * join 走 `joinAbs` 而非普通槽的 `joinValues`。仅 runtime/cell.ts 创建。 */
+  cell?: boolean;
 };
 
 /** ES 规范数组下标（无前导零、< 2^32-1）；非规范键返回 undefined */
@@ -343,6 +347,34 @@ function defaultObjectTagOf(a: Abs): string | undefined {
     return lr.ok && typeof lr.value === "string" ? lr.value : undefined;
   }
   return "Object";
+}
+
+/**
+ * 计算键写（`o[k]=v` / `{[k]:v}`）的 `index.key` 域：先按 ToPropertyKey
+ * 语义投影键 Abs——非字面量抽象 string/number/boolean/bigint 及其这些
+ * 原语/非 symbol 字面量的联合，运行时 ToPropertyKey 必落字符串 ⇒ 收成
+ * `str()`；any/unknown/object/symbol/混合域不可判 ⇒ `unknown`（fail-closed）。
+ * 已有 `index.key`（声明索引签名或前次写累积）存在时用 joinAbs 保守并域，
+ * 不得丢弃。字面量键（propertyKeyOf 命中）与 symbol 槽路径由调用方分流。
+ */
+export function computedPropertyKeyDomain(key: Abs, prev?: Abs): Abs {
+  const stringKey = (a: Abs): boolean => {
+    if (a.shape.k === "never") return true;
+    if (a.term?.op === "lit") return typeof a.term.value !== "symbol";
+    if (a.shape.k === "prim") {
+      const type = (a.shape as { type?: string }).type;
+      return (
+        type === "string" ||
+        type === "number" ||
+        type === "boolean" ||
+        type === "bigint"
+      );
+    }
+    if (a.shape.k === "sum") return a.shape.members.every(stringKey);
+    return false;
+  };
+  const derived = stringKey(key) ? str() : unknown;
+  return prev === undefined ? derived : joinAbs(prev, derived);
 }
 
 /**
@@ -696,7 +728,21 @@ export function spread(base: Abs, over: Abs): Abs {
   const shape: ObjShape = { k: "obj", slots };
   if (open) shape.open = true;
   if (base.shape.index || over.shape.index) {
-    shape.index = over.shape.index ?? base.shape.index;
+    const bi = base.shape.index;
+    const oi = over.shape.index;
+    if (bi && oi) {
+      // 两侧都有索引签名：base 的键在 over 缺席时仍保留、over 的键覆盖但
+      // 键集无界 ⇒ 键域/值域保守并，不得只选 over。任一侧来自写累积
+      // （fromWrite）⇒ 合并域仍不保证任意键存在，保留 fromWrite（任意键
+      // 读继续并 undefined），不得清掉。
+      shape.index = {
+        key: joinAbs(bi.key, oi.key),
+        value: joinAbs(bi.value, oi.value),
+        ...(bi.fromWrite === true || oi.fromWrite === true ? { fromWrite: true } : {}),
+      };
+    } else {
+      shape.index = oi ?? bi;
+    }
   }
   const out: Abs = { shape, conf: confJoin(base.conf, over.conf) };
   noteHeapBorn(out);
@@ -730,6 +776,23 @@ function spreadIndexSlots(over: Abs): Record<string, Slot> | undefined {
 }
 
 /**
+ * 槽位级 join 的元数据合并：optional / internal / inherited / symbolKey
+ * 取并（任一侧带标记即保留）；readonly 要求两侧都只读（一侧可写 ⇒ 结果
+ * 可写，避免把可写路径误判成 readonlyWrite）。cell 内部槽（internal）
+ * 与私有字段槽不得在 join 后失去隐藏标记。
+ */
+function joinSlotMetadata(sa: Slot, sb: Slot, value: Abs): Slot {
+  const slot: Slot = { value };
+  if (sa.optional === true || sb.optional === true) slot.optional = true;
+  if (sa.readonly === true && sb.readonly === true) slot.readonly = true;
+  if (sa.internal === true || sb.internal === true) slot.internal = true;
+  if (sa.inherited === true || sb.inherited === true) slot.inherited = true;
+  if (sa.symbolKey === true || sb.symbolKey === true) slot.symbolKey = true;
+  if (sa.cell === true || sb.cell === true) slot.cell = true;
+  return slot;
+}
+
+/**
  * 对象 join：默认积之和（sum），不自动折 optional。
  * 同 key 集：槽位级 join（字面量并）；异 key 集：保持 sum。
  */
@@ -760,13 +823,13 @@ export function joinObjects(a: Abs, b: Abs): Abs {
   for (const k of ka) {
     const sa = a.shape.slots[k]!;
     const sb = b.shape.slots[k]!;
-    const optional = sa.optional || sb.optional;
     const accA = lookupObjAccessor(a, k);
     const accB = lookupObjAccessor(b, k);
     let jv: Abs;
+    const cellSlot = sa.cell === true || sb.cell === true;
     if (accA && accB && accA.get === accB.get && accA.set === accB.set) {
       // 槽位保持占位口径（in/keys 只看键存在性；读域由侧表派发）
-      jv = joinValues(sa.value, sb.value);
+      jv = cellSlot ? joinAbs(sa.value, sb.value) : joinValues(sa.value, sb.value);
       (sameDefs ??= []).push([k, accA]);
     } else {
       // 混合臂（一侧访问器、另一侧数据槽；或两臂不同访问器）：单一访问器
@@ -775,10 +838,10 @@ export function joinObjects(a: Abs, b: Abs): Abs {
       // 占位槽即其读域。侧表不迁移：读写折数据槽 = 保守超近似。
       const va = accA?.get ? evalGetterDomain(accA.get, a) : sa.value;
       const vb = accB?.get ? evalGetterDomain(accB.get, b) : sb.value;
-      jv = joinValues(va, vb);
+      jv = cellSlot ? joinAbs(va, vb) : joinValues(va, vb);
     }
     conf = confJoin(conf, jv.conf);
-    setSlot(slots, k, { value: jv, optional });
+    setSlot(slots, k, joinSlotMetadata(sa, sb, jv));
   }
   // BUG-258：数组视图 facet（`view: "array"`）在 join 里**两侧都带**才传递。
   // 一侧是普通对象 ⇒ join 结果不是「数组视图」⇒ 丢弃 facet（保守方向：
@@ -786,8 +849,38 @@ export function joinObjects(a: Abs, b: Abs): Abs {
   // zod 四面按「运行时是数组」的判据校验一个可能是普通对象的值 ⇒ 假红）。
   const view =
     a.shape.view === "array" && b.shape.view === "array" ? ("array" as const) : undefined;
+  const open = a.shape.open === true || b.shape.open === true;
+  const ia = a.shape.index;
+  const ib = b.shape.index;
+  let index: ObjShape["index"];
+  if (ia || ib) {
+    if (ia && ib) {
+      index = {
+        key: joinAbs(ia.key, ib.key),
+        value: joinAbs(ia.value, ib.value),
+        ...(ia.fromWrite === true || ib.fromWrite === true ? { fromWrite: true } : {}),
+      };
+    } else {
+      const present = (ia ?? ib)!;
+      const missing = ia ? b : a;
+      const missingValue = missing.shape.open === true ? unknown : joinMissingIndexAbs();
+      index = {
+        key: present.key,
+        value: joinAbs(present.value, missingValue),
+        fromWrite: true,
+      };
+    }
+    conf = confJoin(conf, index.key.conf);
+    conf = confJoin(conf, index.value.conf);
+  }
   const joined: Abs = {
-    shape: { k: "obj", slots, ...(view !== undefined ? { view } : {}) },
+    shape: {
+      k: "obj",
+      slots,
+      ...(index !== undefined ? { index } : {}),
+      ...(open ? { open: true } : {}),
+      ...(view !== undefined ? { view } : {}),
+    },
     conf,
   };
   noteHeapBorn(joined);
@@ -795,6 +888,17 @@ export function joinObjects(a: Abs, b: Abs): Abs {
     for (const [k, def] of sameDefs) registerObjAccessor(joined, k, def.get ?? null, def.set ?? null);
   }
   return joined;
+}
+
+let joinMissingIndexAbsCache: Abs | undefined;
+/** join 两侧对象只有一侧带索引签名时，缺席侧的任意键读为 undefined。 */
+function joinMissingIndexAbs(): Abs {
+  return (joinMissingIndexAbsCache ??= abs(
+    { k: "unknown" },
+    { op: "lit", value: undefined },
+    undefined,
+    "exact",
+  ));
 }
 
 /** join 时求 getter 读域：与 $get 同口径、以原臂为接收者调用闭包。
@@ -806,6 +910,29 @@ function evalGetterDomain(get: (t: Abs) => Abs, recv: Abs): Abs {
   } catch {
     return unknown;
   }
+}
+
+function isSumLeafKind(k: string): boolean {
+  return k === "prim" || k === "never" || k === "any" || k === "unknown";
+}
+
+function hasNonTrivialPred(x: Abs): boolean {
+  return !!x.pred && x.pred.op !== "true";
+}
+
+function allSumMembersPrimOfType(
+  members: Abs[] | undefined,
+  single: Abs,
+  type: string,
+): boolean {
+  if (members === undefined) {
+    return single.shape.k === "prim" && (single.shape as { type: string }).type === type;
+  }
+  for (let i = 0; i < members.length; i++) {
+    const m = members[i]!;
+    if (m.shape.k !== "prim" || (m.shape as { type: string }).type !== type) return false;
+  }
+  return true;
 }
 
 /** 值级 join：同型双字面量保留为枚举 sum；其余 prim 同型收成 path。
@@ -844,8 +971,7 @@ export function joinValues(
     }
     // 同 prim 但带 pred 证据（min/max 界等）：收成 bare path 会丢界，
     // 条件返回 `return 0; return clamp(n)` 证不出后置。保留 sum 逐臂对账。
-    const hasPred = (x: Abs): boolean => !!x.pred && x.pred.op !== "true";
-    if (hasPred(a) || hasPred(b)) {
+    if (hasNonTrivialPred(a) || hasNonTrivialPred(b)) {
       return makeSum(a, b, keyCache);
     }
     return abs(a.shape, undefined, undefined, confJoin(confJoin(a.conf, b.conf), "path"));
@@ -872,18 +998,21 @@ export function makeSum(
   // 228 成员 × ~550 字符），且收起后成员不再回流到 `cursor++` 之类的一元算术
   // （分发对 228 个成员各算一次）。成员非 sum 是 flattenSum 不变量 ⇒ 一跳判定。
   if (a.shape.k === "sum" || b.shape.k === "sum") {
-    const m1 = a.shape.k === "sum" ? a.shape.members : [a];
-    const m2 = b.shape.k === "sum" ? b.shape.members : [b];
-    if (m1.length + m2.length > SUM_MEMBER_COLLAPSE_WIDTH) {
-      const first = m1[0]!;
+    const aMembers = a.shape.k === "sum" ? a.shape.members : undefined;
+    const bMembers = b.shape.k === "sum" ? b.shape.members : undefined;
+    const aLen = aMembers?.length ?? 1;
+    const bLen = bMembers?.length ?? 1;
+    if (aLen + bLen > SUM_MEMBER_COLLAPSE_WIDTH) {
+      const first = aMembers ? aMembers[0]! : a;
       let samePrim = first.shape.k === "prim";
       if (samePrim) {
         const type = (first.shape as { type: string }).type;
-        const allOfType = (ms: Abs[]): boolean =>
-          ms.every(
-            (m) => m.shape.k === "prim" && (m.shape as { type: string }).type === type,
-          );
-        if (!allOfType(m1) || !allOfType(m2)) samePrim = false;
+        if (
+          !allSumMembersPrimOfType(aMembers, a, type) ||
+          !allSumMembersPrimOfType(bMembers, b, type)
+        ) {
+          samePrim = false;
+        }
       }
       if (samePrim) return abs(first.shape, undefined, undefined, "path");
     }
@@ -1001,35 +1130,75 @@ const MAX_SUM_KEY_PATHS = 256;
 /** 结构路径数（按对象身份断环，不记忆共享访问——与键生成同口径）。 */
 function sumKeyPathCost(a: Abs, cap: number, stack: Set<object>): number {
   if (cap <= 0) return 1;
+  const s = a.shape;
+  const k = s.k;
+  if (k === "prim" || k === "never" || k === "any" || k === "unknown") return 1;
   if (stack.has(a)) return 1;
   stack.add(a);
   try {
-    const s = a.shape;
-    const kids: Abs[] = [];
-    if (s.k === "arr") kids.push(s.element);
-    else if (s.k === "tuple") {
-      kids.push(...s.elements);
-      if (s.rest) kids.push(s.rest);
-    } else if (s.k === "sum") kids.push(...s.members);
-    else if (s.k === "obj") {
-      for (const sl of Object.values(s.slots)) kids.push(sl.value);
-      if (s.index) kids.push(s.index.key, s.index.value);
-    } else if (s.k === "fn") {
-      kids.push(...(s.paramTypes ?? []));
-      if (s.returnType) kids.push(s.returnType);
-      if (s.slots) for (const sl of Object.values(s.slots)) kids.push(sl.value);
-    } else if (s.k === "brand") {
-      // 带 qid 的收割身份 brand：键只看 qid + args，不展开 shape。
-      if (s.qid !== undefined) kids.push(...(s.args ?? []));
-      else kids.push(s.shape);
-    } else if (s.k === "eff") {
-      kids.push(s.inner);
-      if (s.rejected) kids.push(s.rejected);
-    }
     let total = 1;
-    for (const k of kids) {
-      total += sumKeyPathCost(k, cap - total, stack);
+    if (k === "arr") {
+      total += sumKeyPathCost(s.element, cap - total, stack);
+    } else if (k === "tuple") {
+      const els = s.elements;
+      for (let i = 0; i < els.length; i++) {
+        total += sumKeyPathCost(els[i]!, cap - total, stack);
+        if (total > cap) return total;
+      }
+      if (s.rest) total += sumKeyPathCost(s.rest, cap - total, stack);
+    } else if (k === "sum") {
+      const members = s.members;
+      for (let i = 0; i < members.length; i++) {
+        total += sumKeyPathCost(members[i]!, cap - total, stack);
+        if (total > cap) return total;
+      }
+    } else if (k === "obj") {
+      for (const key in s.slots) {
+        if (!Object.prototype.hasOwnProperty.call(s.slots, key)) continue;
+        total += sumKeyPathCost(s.slots[key]!.value, cap - total, stack);
+        if (total > cap) return total;
+      }
+      if (s.index) {
+        total += sumKeyPathCost(s.index.key, cap - total, stack);
+        if (total > cap) return total;
+        total += sumKeyPathCost(s.index.value, cap - total, stack);
+      }
+    } else if (k === "fn") {
+      const pts = s.paramTypes;
+      if (pts) {
+        for (let i = 0; i < pts.length; i++) {
+          total += sumKeyPathCost(pts[i]!, cap - total, stack);
+          if (total > cap) return total;
+        }
+      }
+      if (s.returnType) {
+        total += sumKeyPathCost(s.returnType, cap - total, stack);
+        if (total > cap) return total;
+      }
+      if (s.slots) {
+        for (const key in s.slots) {
+          if (!Object.prototype.hasOwnProperty.call(s.slots, key)) continue;
+          total += sumKeyPathCost(s.slots[key]!.value, cap - total, stack);
+          if (total > cap) return total;
+        }
+      }
+    } else if (k === "brand") {
+      // 带 qid 的收割身份 brand：键只看 qid + args，不展开 shape。
+      if (s.qid !== undefined) {
+        const args = s.args;
+        if (args) {
+          for (let i = 0; i < args.length; i++) {
+            total += sumKeyPathCost(args[i]!, cap - total, stack);
+            if (total > cap) return total;
+          }
+        }
+      } else {
+        total += sumKeyPathCost(s.shape, cap - total, stack);
+      }
+    } else if (k === "eff") {
+      total += sumKeyPathCost(s.inner, cap - total, stack);
       if (total > cap) return total;
+      if (s.rejected) total += sumKeyPathCost(s.rejected, cap - total, stack);
     }
     return total;
   } finally {
@@ -1082,9 +1251,9 @@ function sameLeafForSumDedupe(a: Abs, b: Abs): boolean | undefined {
   const sb = b.shape;
   const ak = sa.k;
   const bk = sb.k;
-  const isLeaf = (k: string): boolean =>
-    k === "prim" || k === "never" || k === "any" || k === "unknown";
-  if (!isLeaf(ak) || !isLeaf(bk)) return undefined;
+  // 不同形态的 sumDedupeKey 必然不同（键含 shape 判别），无需构造完整键。
+  if (ak !== bk) return false;
+  if (!isSumLeafKind(ak) || !isSumLeafKind(bk)) return undefined;
   if (a.facets !== undefined || b.facets !== undefined) {
     if (a.facets !== b.facets) return undefined;
   }

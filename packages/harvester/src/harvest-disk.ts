@@ -7,13 +7,17 @@
 
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname, relative } from "node:path";
@@ -27,10 +31,11 @@ import {
 } from "./harvest-package.ts";
 import {
   harvestCacheKey,
-  harvestEnvWithinDiskBudget,
-  materializeHarvestJson,
-  serializeHarvestJson,
+  materializeHarvestDag,
+  writeHarvestDag,
   HARVEST_DISK_ABI,
+  MAX_HARVEST_DISK_DAG_BYTES,
+  type HarvestDagLimits,
   type HarvestJson,
 } from "./harvest-json.ts";
 
@@ -109,8 +114,13 @@ export function readHarvestDisk(root: string, key: string): HarvestJson | undefi
   try {
     const p = diskPath(root, key);
     if (!existsSync(p)) return undefined;
-    const parsed = JSON.parse(readFileSync(p, "utf8")) as { abi?: string; value?: HarvestJson };
+    const parsed = JSON.parse(readFileSync(p, "utf8")) as {
+      abi?: string;
+      format?: string;
+      value?: HarvestJson;
+    };
     if (parsed?.abi !== HARVEST_DISK_ABI) return undefined;
+    if (parsed.format === "dag") return undefined; // DAG env 条目走 readHarvestEnvDisk
     return parsed.value;
   } catch {
     return undefined;
@@ -187,6 +197,79 @@ export function writeHarvestDisk(root: string, key: string, value: HarvestJson):
   }
 }
 
+/**
+ * L2 env 磁盘读：**有界 DAG 表**格式（每不同 Abs 只存一次、引用按 id）。
+ * 读回直接物化 mock Abs 导出表；旧 ABI / 按值旧格式 / 损坏 / 超大条目 ⇒ undefined。
+ */
+export function readHarvestEnvDisk(
+  root: string,
+  key: string,
+): HarvestedEnv | undefined {
+  try {
+    const p = diskPath(root, key);
+    if (!existsSync(p)) return undefined;
+    // 防损坏/投毒巨型文件先撑爆 JSON.parse：正式写入上限 + 头部余量
+    if (statSync(p).size > MAX_HARVEST_DISK_DAG_BYTES + 8 * 1024 * 1024) return undefined;
+    const parsed = JSON.parse(readFileSync(p, "utf8")) as unknown;
+    const env = materializeHarvestDag(parsed);
+    return env ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * L2 env 磁盘写：流式写临时文件 + 预算门（不同节点数 / 输出字节）；成功才
+ * 原子 rename 到正式路径。超预算 / 写失败 ⇒ 删临时文件、留旧状态、返回 false
+ * （fail-open，绝不写半截缓存）。
+ */
+export function writeHarvestEnvDisk(
+  root: string,
+  key: string,
+  pkg: string,
+  env: HarvestedEnv,
+  meta: { dtsHash: string; maxFiles: number; pkgVersion?: string },
+  limits?: HarvestDagLimits,
+): boolean {
+  const p = diskPath(root, key);
+  const tmp = `${p}.${process.pid}.${Date.now()}.tmp`;
+  let fd: number | undefined;
+  try {
+    mkdirSync(dirname(p), { recursive: true });
+    fd = openSync(tmp, "w");
+    const res = writeHarvestDag(pkg, env, meta, (chunk) => {
+      writeSync(fd!, chunk);
+    }, limits);
+    closeSync(fd);
+    fd = undefined;
+    if (!res.ok) {
+      try {
+        unlinkSync(tmp);
+      } catch {
+        /* ignore */
+      }
+      return false;
+    }
+    renameSync(tmp, p);
+    enforceDepsCacheBudget(root, p, res.bytes);
+    return true;
+  } catch {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* ignore */
+    }
+    return false;
+  }
+}
+
 /** 列包 dts 闭包（不解析）；供磁盘键与 miss 路径复用 */
 export function listPackageDts(
   pkg: string,
@@ -242,12 +325,9 @@ export function harvestPackageWithDisk(
   // （宁冷勿陈旧——读不了时按 miss 键命中的缓存可能是错配的陈旧产物），
   // 只走下面的进程内 fresh harvest。
   if (cacheRoot && !readError) {
-    const hit = readHarvestDisk(cacheRoot, key);
-    if (hit) {
-      const env = materializeHarvestJson(hit);
-      if (env) {
-        return { pkg, root: listed.root, dtsFiles: listed.dtsFiles, env };
-      }
+    const env = readHarvestEnvDisk(cacheRoot, key);
+    if (env) {
+      return { pkg, root: listed.root, dtsFiles: listed.dtsFiles, env };
     }
   }
 
@@ -258,21 +338,16 @@ export function harvestPackageWithDisk(
   const h: PackageHarvest | null = "error" in raw ? null : raw;
   if (!h) return null;
 
-  // 落盘预算：按值序列化的体积 ∝ 路径数，递归簇（`typescript.d.ts`）指数级 ⇒ 写盘
-  // 65 s 后 OOM。磁盘层只是冷启动优化 ⇒ 超限整包不落盘（冷 / 热同口径，都走 fresh
-  // harvest），不截断、不降级。
-  if (cacheRoot && !readError && harvestEnvWithinDiskBudget(h.env)) {
+  // 落盘预算：DAG 表按不同节点 / 输出字节双门；流式写临时文件成功才原子 rename。
+  // 超限整包不落盘（冷 / 热同口径，都走 fresh harvest），不截断、不写半截缓存。
+  if (cacheRoot && !readError) {
     const stored = dtsClosureHashDetailed(h.dtsFiles, h.root);
     if (!stored.readError) {
-      writeHarvestDisk(
-        cacheRoot,
-        key,
-        serializeHarvestJson(pkg, h.env, {
-          dtsHash: stored.hash,
-          maxFiles,
-          pkgVersion: listed.pkgVersion,
-        }),
-      );
+      writeHarvestEnvDisk(cacheRoot, key, pkg, h.env, {
+        dtsHash: stored.hash,
+        maxFiles,
+        pkgVersion: listed.pkgVersion,
+      });
     }
   }
   return h;

@@ -7,7 +7,7 @@ description: 在 TypeScript 源码上使用 Nudo —— 注解被剥离并按 Ja
 
 **读完你能带走：** Nudo 如何处理 `.ts` 输入、何时保留或去掉 `tsc`，以及如何为消费方发布 `.d.ts` 声明。
 
-**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，**不进入分析**（不作为形参/返回域、局部变量/类字段声明域、断言、type predicate、可选 `?` 或重载域），行为与剥除注解后的等价 `.js` 相同。类型注解只在显式场景读取：`nudo contract --from-dts` 草稿（不执法）、`nudo export --format dts` 对 TS 输入的 TypeScript 编译器声明权威通道、编辑器导航/重构展示原文。TS 可选形参（`x?: T`）在默认 `check` 中仍被忽略（未覆盖前报 `nudo:arg-count`）；只能用 `contract --from-dts` 生成显式草稿（保留 `.optional()`），审阅后接受进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）来表达。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
+**Nudo 按 JavaScript 语义分析。** `.ts` 输入被直接接受：注解在解析期剥离，**不进入分析**（不作为形参/返回域、局部变量/类字段声明域、断言、type predicate、可选 `?` 或重载域），行为与剥除注解后的等价 `.js` 相同。类型注解只在显式场景作为类型证据读取：`nudo contract --from-dts` 草稿（不执法）；`nudo export --format dts` 不读 TS 类型注解。LSP 导航/重构基于 Babel AST 与 Abs/SemanticIndex，不调用 TypeScript 编译器、不把注解作为类型语义。TS 可选形参（`x?: T`）在默认 `check` 中仍被忽略（未覆盖前报 `nudo:arg-count`）；只能用 `contract --from-dts` 生成显式草稿（保留 `.optional()`），审阅后接受进运行时侧车（TS 模块旁 `*.nudo.ts`、JS 模块旁 `*.nudo.js`）来表达。采用不需要迁移步骤 —— 就是普通的 `nudo check` / `nudo contract` 用法。没有 `nudo migrate` 命令；可选的独立 `nudo-migrate` 工具可以机械地退役 `.ts` 源码（见[下文](#optional-nudo-migrate)）。
 
 Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契约生态**——不是 TypeScript 类型生态的即插即用替代。现有注解会被剥离且不由 Nudo 做语义类型检查，TS 类型级编程（条件/映射/`infer` API、declaration merging、project references、完整可赋值性）也不复刻。JS/契约拥有的表面被契约覆盖后，把包的门禁迁移到 `nudo check`；TS 类型语言密集的包在显式契约覆盖前仍由 `tsc` 负责。双门禁是过渡性共存，不是终态宣称。
 
@@ -21,7 +21,7 @@ Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契
 | 运行时是 JS 的 `.ts` / 混合包 | 对源码跑 **`nudo check`**（注解被剥离，不做类型检查）；仍需要 TypeScript 类型检查时保留 `tsc` 作为门禁 |
 | 混合 monorepo，逐包推进 | 按**包**采用；用 `nudo.analysis` include/exclude 划定范围，让 tsserver 管 `.ts`，同时保留两道门禁作为**过渡性共存** |
 | 注解优先、**类型语言本身就是产品** 的 `.ts` monorepo | 仍由 `tsc` 负责（Nudo 不是 `tsc` 克隆）；只在显式契约覆盖 API 处再评估 |
-| npm 消费方需要 `.d.ts` | `nudo export --format dts` —— `.ts` 输入走 TypeScript 编译器自己的发射，JS 输入走观测（有损、单向）投影；永远不是第二真理源 |
+| npm 消费方需要 `.d.ts` | `nudo export --format dts` —— JS 与 TS 输入同一 Abs/contract 单向投影（不读 TS 类型注解；TS 专有导出列入 `unpublishedExports`）；永远不是第二真理源 |
 
 ## 什么变了（什么没变）
 
@@ -31,7 +31,7 @@ Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契
 | CI 里跑 `tsc --noEmit` | 对 JS/契约拥有的路径在 CI 里跑 `nudo check`（成功也打印签名）；如果包仍需要 TypeScript 类型检查则保留 `tsc` |
 | 用 `interface` / 映射类型作义务 | 侧车 `*.nudo.js` 构建器（`fn`、`shape`、`number().gt(0)`）+ 可选 `@nudo:contract` |
 | Hover 显示声明类型 | Hover / inlay 显示 Abs 事实（term / pred / conf） |
-| `.d.ts` 就是模型 | `.d.ts` 是生态输出 —— `.ts` 输入走 tsc 自己的发射，其余走观测导出；模型是 Abs |
+| `.d.ts` 就是模型 | `.d.ts` 是生态输出 —— JS 与 TS 输入同一 Abs/contract 单向投影；模型是 Abs |
 | 重构改注解 | 重构改**证据**（调用点）和/或**契约** |
 
 **工作方式**（同一检查器）：
@@ -45,7 +45,7 @@ Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契
 
 退役 `.ts` 文件是可选的。独立二进制 `nudo-migrate` 使用与 `nudo check` 相同的公开剥离通道，把 `.ts`/`.mts`/`.cts` 改写成同目录的 `.js`/`.mjs`/`.cjs` 目标（或用 `--out` 镜像到目录）。当项目存在受支持的工具链（Babel 配置，或 Vite/esbuild / tsup / SWC 项目信号）时，`.tsx` 源码会剥离 TypeScript 语法并保留 JSX 改写成同目录 `.jsx` 目标；相对说明符按 `.tsx` → `.jsx` 改写，解析到 `.tsx` 的无扩展名导入追加 `.jsx`。既有 `.jsx` 输入本身已是 JavaScript/JSX，会原样跳过，便于 `.tsx` + `.jsx` 混合项目一起迁移。无受支持工具链时，`.tsx`/`.jsx` 以 `migrate:unsupported-jsx` 拒绝且零写入。它不是 `nudo migrate` 动词，不是采用前提，也不做类型推断或类型检查。它不做 JSX lowering、从不删除 `.ts`/`.d.ts` 文件、从不修改 `package.json`，也从不自动接受契约。无法机械翻译的构造（装饰器、class `accessor`、运行时 namespace、`import = require`、`export =`，以及默认拒绝的 `const enum`）会被直接拒绝，而不是猜测处理。
 
-1. **预检声明**（发布类型的包）：趁 `.ts` 还在时先捕获 `.d.ts`；剥离之后 tsc 的声明权威就丢失了。
+1. **预检声明**（发布类型的包）：趁包表面仍被覆盖时导出 Abs/contract `.d.ts` 投影；投影器对 `.ts` 与 `.js` 输入一视同仁（不读 TS 类型注解，因此 tsc 声明发射不是权威）。
 
    ```bash
    npx nudojs export packages/tool/src/index.ts --format dts --out packages/tool/dist/types
@@ -64,7 +64,7 @@ Nudo 是**在 JS/契约拥有路径上渐进替代 TypeScript 的 JS + 显式契
    nudo-migrate verify packages/tool/src --json
    ```
 
-5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts --dts-gate on`（`--dts <dir>`）。项目存在受支持工具链（Babel / Vite / esbuild / tsup / SWC）时接纳 `.tsx`/`.jsx` 目标。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。迁移 CI/agent 运行中，`nudo check <paths> --summary`（或 `--json --summary`）只保留受影响文件的 issues/actions 而省略 signatures 表；需要 signatures 时用完整 `--json`。
+5. **独立验证**：`nudo-migrate verify <paths...>` 调用公开的 `nudo check`、可选的逐目标 `nudo test`（`--tests`）和可选的逐目标 `nudo export --format dts`（`--dts <dir>`）。项目存在受支持工具链（Babel / Vite / esbuild / tsup / SWC）时接纳 `.tsx`/`.jsx` 目标。项目配置会被遵守；严格配置下的 L2 注解差异会连同 `nudo check --profile adoption` / `nudo init` 指引一起报告，绝不静默覆盖配置。`nudo` 不在 `PATH` 或项目 `node_modules/.bin` 时，可设置 `NUDO_BIN`。迁移 CI/agent 运行中，`nudo check <paths> --summary`（或 `--json --summary`）只保留受影响文件的 issues/actions 而省略 signatures 表；需要 signatures 时用完整 `--json`。
 
 6. **手动退役**：验证全绿后，自行删除 `.ts` 源码并更新脚本/依赖。
 

@@ -159,6 +159,11 @@ export {
   transpileBodyNode, transpileExpression, transpileFile, transpileSource,
   trueConstraint, tryMakeRegexAbs,
   tryRunTranspiled, tuple, typeofAbs, undefAbs, union, unknown, ushrAbs, v,
-  provenanceOf, withExecPhi, withProvenance, withVar
+  provenanceOf, withExecPhi, withProvenance, withVar,
+  EvalRuntimeAbortError, getEvalRuntimeBudgetStats, isEvalRuntimeAbort,
+  withEvalCancelSignal, withEvalRuntimeBudget,
+  type EvalCancelSignalLike, type EvalRuntimeAbortDetails,
+  type EvalRuntimeAbortKind, type EvalRuntimeAbortRecord,
+  type EvalRuntimeBudget, type EvalRuntimeBudgetStats
 } from "./algebra/index.ts";
 
