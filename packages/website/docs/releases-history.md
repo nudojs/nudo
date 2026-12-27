@@ -12,14 +12,14 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 | Package | Current version |
 |----------|-----------------|
 | `@nudojs/core` | 1.24.0 |
-| `@nudojs/service` | 1.16.0 |
-| `nudojs (CLI)` | 1.11.0 |
+| `@nudojs/service` | 1.17.0 |
+| `nudojs (CLI)` | 1.12.0 |
 | `@nudojs/parser` | 1.6.1 |
-| `@nudojs/lsp` | 1.12.0 |
+| `@nudojs/lsp` | 1.12.1 |
 | `@nudojs/env` | 0.6.0 |
 | `@nudojs/harvester` | 0.6.12 |
-| `vite-plugin-nudo` | 0.7.13 |
-| `nudo-vscode` | 0.3.68 |
+| `vite-plugin-nudo` | 0.7.14 |
+| `nudo-vscode` | 0.3.69 |
 
 **Jump to package:** [`@nudojs/core`](#pkg-core) · [`@nudojs/service`](#pkg-service) · [`nudojs (CLI)`](#pkg-nudojs) · [`@nudojs/parser`](#pkg-parser) · [`@nudojs/lsp`](#pkg-lsp) · [`@nudojs/env`](#pkg-env) · [`@nudojs/harvester`](#pkg-harvester) · [`vite-plugin-nudo`](#pkg-vite-plugin) · [`nudo-vscode`](#pkg-vscode)
 
@@ -7800,7 +7800,20 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## @nudojs/service 1.16.0 {#pkg-service}
+## @nudojs/service 1.17.0 {#pkg-service}
+
+## 1.17.0
+
+### Minor Changes
+
+- 726b0d6: Merge the validator projections and TypeScript migration tool into the existing packages so no new npm package names are published:
+  
+  - `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` renderers are now part of `@nudojs/service/emit/projection` (`projectGuard`, `projectSchema`, `projectStandard`); `nudo export --format guard|schema|standard` behavior and generated artifact headers are unchanged.
+  - `@nudojs/service/migrate` exposes `planMigration`, `applyMigration`, `verifyMigration` and `runMigrateCli`; the `nudojs` package ships the optional `nudo-migrate` binary (not a `nudo` verb). Migration output, diagnostic codes and CLI flags are unchanged.
+  - `nudojs` no longer depends on the four unpublished projection/migrate packages; no external users exist yet, but any local imports of those package names should use the `@nudojs/service` subpaths above.
+
+<details>
+<summary>Version history (74)</summary>
 
 ## 1.16.0
 
@@ -8055,9 +8068,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/parser@1.6.1
   - @nudojs/harvester@0.6.12
   - @nudojs/env@0.6.0
-
-<details>
-<summary>Version history (73)</summary>
 
 ## 1.15.1
 
@@ -13499,7 +13509,25 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## nudojs (CLI) 1.11.0 {#pkg-nudojs}
+## nudojs (CLI) 1.12.0 {#pkg-nudojs}
+
+## 1.12.0
+
+### Minor Changes
+
+- 726b0d6: Merge the validator projections and TypeScript migration tool into the existing packages so no new npm package names are published:
+  
+  - `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` renderers are now part of `@nudojs/service/emit/projection` (`projectGuard`, `projectSchema`, `projectStandard`); `nudo export --format guard|schema|standard` behavior and generated artifact headers are unchanged.
+  - `@nudojs/service/migrate` exposes `planMigration`, `applyMigration`, `verifyMigration` and `runMigrateCli`; the `nudojs` package ships the optional `nudo-migrate` binary (not a `nudo` verb). Migration output, diagnostic codes and CLI flags are unchanged.
+  - `nudojs` no longer depends on the four unpublished projection/migrate packages; no external users exist yet, but any local imports of those package names should use the `@nudojs/service` subpaths above.
+
+### Patch Changes
+
+- Updated dependencies [726b0d6]
+  - @nudojs/service@1.17.0
+
+<details>
+<summary>Version history (71)</summary>
 
 ## 1.11.0
 
@@ -13760,9 +13788,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/standard@0.3.0
   - @nudojs/harvester@0.6.12
   - @nudojs/env@0.6.0
-
-<details>
-<summary>Version history (70)</summary>
 
 ## 1.10.1
 
@@ -20161,7 +20186,17 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## @nudojs/lsp 1.12.0 {#pkg-lsp}
+## @nudojs/lsp 1.12.1 {#pkg-lsp}
+
+## 1.12.1
+
+### Patch Changes
+
+- Updated dependencies [726b0d6]
+  - @nudojs/service@1.17.0
+
+<details>
+<summary>Version history (75)</summary>
 
 ## 1.12.0
 
@@ -20261,9 +20296,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
   - @nudojs/core@1.24.0
   - @nudojs/service@1.16.0
   - @nudojs/parser@1.6.1
-
-<details>
-<summary>Version history (74)</summary>
 
 ## 1.11.3
 
@@ -27020,7 +27052,17 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 
 </details>
 
-## vite-plugin-nudo 0.7.13 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.14 {#pkg-vite-plugin}
+
+## 0.7.14
+
+### Patch Changes
+
+- Updated dependencies [726b0d6]
+  - @nudojs/service@1.17.0
+
+<details>
+<summary>Version history (74)</summary>
 
 ## 0.7.13
 
@@ -27094,9 +27136,6 @@ Full history (including archived older versions). Current snapshot: [Releases](.
 - Updated dependencies [c2fe92a]
   - @nudojs/core@1.24.0
   - @nudojs/service@1.16.0
-
-<details>
-<summary>Version history (73)</summary>
 
 ## 0.7.12
 

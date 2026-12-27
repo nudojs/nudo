@@ -1,5 +1,12 @@
 # @nudojs/lsp
 
+## 1.12.1
+
+### Patch Changes
+
+- Updated dependencies [726b0d6]
+  - @nudojs/service@1.17.0
+
 ## 1.12.0
 
 ### Minor Changes
