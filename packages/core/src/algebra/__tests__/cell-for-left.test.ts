@@ -381,37 +381,32 @@ describe("cell prototype: target and unsupported header boundaries", () => {
     expect(patCode).toContain("__nudoCellLoopVal");
   });
 
-  it("class/function bindings stay unsupported", () => {
-    const unsupported = [
-      `export function f(c) {
-        class C { m() { return 1; } }
-        function set() { C = 2; }
-        if (c) set();
-        return typeof C;
-      }`,
-      `export function f(c) {
+  it("nested-block function declaration bindings stay fail-closed", () => {
+    const src = `export function f(c) {
+      if (c) {
         function g() { return 1; }
         function set() { g = 2; }
-        if (c) set();
+        set();
         return typeof g;
-      }`,
-    ];
-    for (const src of unsupported) {
-      const code = transpileSource(src, { filename: "/t/cell-unsupported.js", cellPrototype: true });
-      expect(code).not.toContain("__nudoCell_");
-      expect(code).not.toContain("$cellNew");
-      expect(code).not.toContain("$cellGet");
-      expect(code).not.toContain("$cellSet");
-    }
+      }
+      return "none";
+    }`;
+    const code = transpileSource(src, { filename: "/t/cell-unupported.js", cellPrototype: true });
+    expect(code).not.toContain("__nudoCell_");
+    expect(code).not.toContain("$cellNew");
+    expect(code).not.toContain("$cellGet");
+    expect(code).not.toContain("$cellSet");
   });
 
   it("unsupported captured bindings still trigger fork-dynamic-callee fail-closed", () => {
     const src = `export function f(c) {
       let n = 0;
-      class M {}
-      function setAll() { n = 1; M = 2; }
-      const fns = [setAll];
-      if (c) fns[0]();
+      if (c) {
+        function g() { return 1; }
+        function setAll() { n = 1; g = 2; }
+        const fns = [setAll];
+        if (c) fns[0]();
+      }
       return n;
     }`;
     expect(() =>
@@ -811,6 +806,14 @@ describe("cell prototype: remaining for-of/in header residuals stay fail-closed"
         for (let { x = x } = {}; x < 2; x++) { get(); }
         return get();
       }`,
+      // Initializer closure captures the initial loop environment (per spec
+      // CreatePerIterationEnvironment copies it before the first test), which
+      // the shared store-cell alias machinery cannot preserve.
+      `export function f() {
+        let first;
+        for (let i = () => i; !first; ) { first = i; break; }
+        return typeof first();
+      }`,
     ];
     for (const src of sources) {
       const code = transpileSource(src, { filename: "/t/cell-residual-self.js", cellPrototype: true });
@@ -820,16 +823,19 @@ describe("cell prototype: remaining for-of/in header residuals stay fail-closed"
     }
   });
 
-  it("module top-level mixed var destructuring keeps legacy module var hoisting", () => {
+  it("module top-level mixed var destructuring cellizes mutable targets and keeps legacy var hoisting for siblings", () => {
     const src = `for (var { a, b } of [{ a: 1, b: 2 }]) {}
     export function f(c) {
       function set() { a = 5; }
       if (c) set();
       return a * 10 + b;
     }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
     const code = transpileSource(src, { filename: "/t/cell-module-mixed-var.js", cellPrototype: true });
-    expect(code).not.toContain("__nudoCell_");
-    expect(code).not.toContain("$cellNew(");
-    expect(code).not.toContain("__nudoCellLoopVal");
+    expect(code).toContain("__nudoCell_a");
+    expect(code).not.toContain("__nudoCell_b");
+    expect(code).toContain("let b = $lit(void 0);");
+    expect(code).toContain("__nudoCellLoopVal");
   });
 });

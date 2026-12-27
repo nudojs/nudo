@@ -413,7 +413,13 @@ export function transpileStatement(stmt: Statement, depth: number, opts: Transpi
       // the class graph and rebinds the captured binding before restoring the
       // shared baseline.
       if (stmt.id) {
-        const accessor = emitBindingAccessorLine(opts, pad, stmt.id.name, false);
+        const cellBinding = (
+          stmt as unknown as { __nudoCellBinding?: string }
+        ).__nudoCellBinding;
+        const accessor =
+          cellBinding !== undefined
+            ? emitBindingAccessorLine(opts, pad, cellBinding, true)
+            : emitBindingAccessorLine(opts, pad, stmt.id.name, false);
         if (accessor !== undefined) classSrc = `${classSrc}\n${accessor}`;
       }
       return classSrc;
@@ -650,8 +656,9 @@ function emitFunctionDeclaration(
   depth: number,
   opts: TranspileOptions,
 ): string {
+  let src: string;
   try {
-    return emitFunctionDeclarationInner(stmt, depth, opts);
+    src = emitFunctionDeclarationInner(stmt, depth, opts);
   } catch (e) {
     if (!noteUnsupported(opts, e, stmt.id?.name, stmt)) throw e;
     if (!stmt.id) return `${indent(depth)}// nudo:unsupported-syntax (degraded)`;
@@ -661,8 +668,18 @@ function emitFunctionDeclaration(
       opts.exportedDeclNames?.has(stmt.id.name) === true
         ? "export "
         : "";
-    return `${indent(depth)}${exportKw}function ${stmt.id.name}(...__nudoDegradedArgs) { return $unknown(); }`;
+    src = `${indent(depth)}${exportKw}function ${stmt.id.name}(...__nudoDegradedArgs) { return $unknown(); }`;
   }
+  if (stmt.id) {
+    const cellBinding = (
+      stmt as unknown as { __nudoCellBinding?: string }
+    ).__nudoCellBinding;
+    if (cellBinding !== undefined) {
+      const accessor = emitBindingAccessorLine(opts, indent(depth), cellBinding, true);
+      if (accessor !== undefined) src = `${src}\n${accessor}`;
+    }
+  }
+  return src;
 }
 
 function emitFunctionDeclarationInner(

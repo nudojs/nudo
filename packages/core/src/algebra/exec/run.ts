@@ -1552,14 +1552,31 @@ function runTranspiledInner(
   // 导出值，但按函数名分析（generalize / 调用点 / LSP）仍须拿本地绑定。
   // computed key 避免 `__proto__` 字面量走原型设置特例。
   const descriptorParts: string[] = [];
+  const cellGetOp = opOf("$cellGet");
+  const fnBindingRead = (n: string): string => {
+    const cell = meta.cellExports?.get(n);
+    return cell !== undefined ? `()=>${cellGetOp}(${cell})` : `()=>${n}`;
+  };
   if (topLevelFnNames.length > 0) {
     descriptorParts.push(
-      `analysis:[${topLevelFnNames.map((n) => stableFnSet === undefined || stableFnSet.has(n) ? `[${JSON.stringify(n)},${n},true]` : `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `analysis:[${topLevelFnNames
+        .map((n) => {
+          const cell = meta.cellExports?.get(n);
+          if (cell !== undefined) {
+            return `[${JSON.stringify(n)},${fnBindingRead(n)}]`;
+          }
+          return stableFnSet === undefined || stableFnSet.has(n)
+            ? `[${JSON.stringify(n)},${n},true]`
+            : `[${JSON.stringify(n)},()=>${n}]`;
+        })
+        .join(",")}]`,
     );
   }
   if (hiddenFnNames.length > 0) {
     descriptorParts.push(
-      `hidden:[${hiddenFnNames.map((n) => `[${JSON.stringify(n)},()=>${n}]`).join(",")}]`,
+      `hidden:[${hiddenFnNames
+        .map((n) => `[${JSON.stringify(n)},${fnBindingRead(n)}]`)
+        .join(",")}]`,
     );
   }
   if (staticExportSlots.length > 0) {
@@ -1567,7 +1584,6 @@ function runTranspiledInner(
     // 里不再有同名局部变量，静态描述符 getter 必须经 `$cellGet(cell)` 读当前
     // 值；算子名用 opOf 做卫生避让（描述符在转译产物卫生收尾之后拼接，不会
     // 被改名表重写）。finalizeModule 的静态槽优先级保持不变。
-    const cellGetOp = opOf("$cellGet");
     descriptorParts.push(
       `static:[${staticExportSlots
         .map((n) => {

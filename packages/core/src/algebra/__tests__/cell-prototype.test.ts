@@ -234,16 +234,17 @@ describe("cell prototype: captured mutable let", () => {
   });
 
   it("eligible siblings still cellize while an unsupported binding keeps fail-closed", () => {
-    // Function declaration bindings remain unsupported (mutable binding kind
-    // outside the cell prototype's let/var/param/loop/catch coverage): the
-    // dynamic callee write to `m` keeps the existing fork-dynamic-callee
-    // fail-closed path while sibling `n` is still eligible for cellization.
+    // Nested-block function declarations remain fail-closed (Annex B hoisting
+    // ambiguity): the dynamic callee write to `g` keeps the existing
+    // fork-dynamic-callee fail-closed path while sibling `n` is still eligible.
     const src = `export function f(c) {
       let n = 0;
-      function m() { return 0; }
-      function setAll() { n = 1; m = 2; }
-      const fns = [setAll];
-      if (c) fns[0]();
+      if (c) {
+        function g() { return 0; }
+        function setAll() { n = 1; g = 2; }
+        const fns = [setAll];
+        if (c) fns[0]();
+      }
       return n;
     }`;
     const { run, call } = runCell(src);
@@ -425,21 +426,20 @@ describe("cell prototype: captured mutable let", () => {
   });
 
   it("an unsupported captured binding does not block eligible siblings", () => {
-    const src = `export function f(c) {
+    const src = `export function f(c, a, b = a) {
       let n = 0;
-      function m() { return 0; }
       function set() { n = 5; }
-      function setM() { m = 2; }
+      function setA() { a = 2; }
       if (c) set();
       return n;
     }`;
     const { call, reasons } = runCell(src);
     expect(reasons).toEqual([]);
-    expect(stripConf(formatAbs(call("f", [boolAbs(true)]).result))).toBe("5");
-    expect(stripConf(formatAbs(call("f", [boolAbs(false)]).result))).toBe("0");
+    expect(stripConf(formatAbs(call("f", [boolAbs(true), numAbs(1), numAbs(1)]).result))).toBe("5");
+    expect(stripConf(formatAbs(call("f", [boolAbs(false), numAbs(1), numAbs(1)]).result))).toBe("0");
     const code = transpileSource(src, { filename: "/t/cell.js", cellPrototype: true });
     expect(code).toContain("__nudoCell_n");
-    expect(code).not.toContain("__nudoCell_m");
+    expect(code).not.toContain("__nudoCell_a");
   });
 
   it("unsupported captured bindings keep the old non-cell path", () => {
@@ -447,18 +447,6 @@ describe("cell prototype: captured mutable let", () => {
       function set() { a = 2; }
       set();
       return b;
-    }`;
-    const moduleTopForVar = `for (var n = 0; n < 2; n++) {}
-    export function f(c) {
-      function set() { n = 5; }
-      if (c) set();
-      return n;
-    }`;
-    const moduleTopForOfVar = `for (var m of [1, 2]) {}
-    export function f(c) {
-      function set() { m = 5; }
-      if (c) set();
-      return m;
     }`;
     const selfInitHeader = `export function f() {
       const get = () => i;
@@ -472,8 +460,6 @@ describe("cell prototype: captured mutable let", () => {
     }`;
     for (const src of [
       paramDefaultBackRef,
-      moduleTopForVar,
-      moduleTopForOfVar,
       selfInitHeader,
       selfDefaultPattern,
     ]) {
@@ -695,6 +681,206 @@ describe("cell prototype: expanded boundaries", () => {
     expect(varRun.reasons).toEqual([]);
     expect(stripConf(formatAbs(varRun.call("f", [boolAbs(false)]).result))).toBe("12");
     expect(stripConf(formatAbs(varRun.call("f", [boolAbs(true)]).result))).toBe("52");
+  });
+});
+
+describe("cell prototype: function/class declarations and module for-var heads", () => {
+  it("captured mutable function declarations are hoisted cells with live closure writes", () => {
+    const src = `export function f(c) {
+      const first = target();
+      function target() { return 1; }
+      function set() { target = () => 2; }
+      const fns = [set];
+      if (c) fns[0]();
+      return first * 10 + target();
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-fn-decl.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_target");
+    expect(code).toContain("$cellNew(target)");
+    expect(code).toContain("$cellSet(__nudoCell_target,");
+    expect(code).toContain("$cellGet(__nudoCell_target)");
+  });
+
+  it("function declaration recursion observes reassignment through the same cell", () => {
+    const src = `export function f(c) {
+      function g(n) { return n <= 0 ? 1 : g(n - 1) + 1; }
+      function set() { g = () => 0; }
+      if (c) set();
+      return g(2);
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+  });
+
+  it("class declaration keeps TDZ and inner class-name binding while outer writes use a cell", () => {
+    const src = `export function f(c) {
+      let before = "none";
+      try { typeof C; } catch (e) { before = "tdz"; }
+      class C { m() { return C; } }
+      const orig = C;
+      function set() { C = 7; }
+      if (c) set();
+      return before + ":" + typeof C + ":" + ((new orig()).m() === orig);
+    }`;
+    expectNativeExact(src, "f", [true], [boolAbs(true)]);
+    expectNativeExact(src, "f", [false], [boolAbs(false)]);
+    const code = transpileSource(src, { filename: "/t/cell-class-decl.js", cellPrototype: true });
+    expect(code).toContain("__nudoCell_C");
+    expect(code).toContain("$cellNew(C)");
+  });
+
+  it("module top-level class declarations are cells with live host exports and ESM fail-closed", () => {
+    const src = `export class C { m() { return C; } }
+    export function set() { C = 5; }
+    export function read() { return typeof C; }`;
+    const host = transpileModule(src, { target: "host", cellPrototype: true });
+    expect(host.code).toContain("__nudoCell_C");
+    expect(host.code).toContain('__nudoExportLazy("C", () => $cellGet(__nudoCell_C));');
+    expect(host.meta.cellExports?.get("C")).toBe("__nudoCell_C");
+    const { reasons, call } = runCell(src);
+    expect(reasons).toEqual([]);
+    expect(litValue(call("read", []).result)).toEqual({ ok: true, value: "function" });
+    call("set", []);
+    expect(litValue(call("read", []).result)).toEqual({ ok: true, value: "number" });
+    const esm = transpileSource(src, {
+      filename: "/t/cell-esm-export-class.js",
+      target: "esm",
+      cellPrototype: true,
+    });
+    expect(esm).not.toContain("__nudoCell_C");
+  });
+
+  it("module top-level classic and for-of var headers use module hoisted cells with shared closures", () => {
+    const expectExecNativeExact = (
+      src: string,
+      args: unknown[],
+      absArgs: Abs[],
+    ): void => {
+      const nativeVal = nativeCall(src, "f", args);
+      const attempt = tryRunTranspiledDetailed(src, {
+        mode: "exec",
+        cellPrototype: true,
+      });
+      expect(attempt.fallback).toBeUndefined();
+      const run = attempt.run!;
+      expect(unsupportedRecordsOf(run).map((r) => r.reason)).toEqual([]);
+      const lv = litValue(callTranspiledExportFull(run, "f", absArgs).result);
+      expect(lv).toEqual({ ok: true, value: nativeVal });
+    };
+    const classicSrc = `export function shared() { return i; }
+    for (var i = 0; i < 3; i++) {}
+    export function f(c) {
+      function set(v) { i = v; }
+      if (c) set(9);
+      return shared() * 100 + shared() * 10 + i;
+    }`;
+    expectExecNativeExact(classicSrc, [true], [boolAbs(true)]);
+    expectExecNativeExact(classicSrc, [false], [boolAbs(false)]);
+    const classicCode = transpileSource(classicSrc, {
+      filename: "/t/cell-module-classic-forvar.js",
+      cellPrototype: true,
+    });
+    expect(classicCode).toContain("__nudoCell_i");
+    expect(classicCode).not.toContain("for (var i =");
+
+    const forOfSrc = `export function shared() { return x; }
+    for (var x of [1, 2, 3]) {}
+    export function f(c) {
+      function set(v) { x = v; }
+      if (c) set(7);
+      return shared() * 100 + shared() * 10 + x;
+    }`;
+    expectExecNativeExact(forOfSrc, [true], [boolAbs(true)]);
+    expectExecNativeExact(forOfSrc, [false], [boolAbs(false)]);
+    const forOfCode = transpileSource(forOfSrc, {
+      filename: "/t/cell-module-forof-var.js",
+      cellPrototype: true,
+    });
+    expect(forOfCode).toContain("__nudoCell_x");
+    expect(forOfCode).toContain("__nudoCellLoopVal");
+  });
+
+  it("module top-level for-var exports stay live on host and fail closed on ESM target", () => {
+    const forOfExport = `for (var x of [1, 2]) {}
+    export { x };
+    export function set(v) { x = v; }`;
+    const host = transpileModule(forOfExport, { target: "host", cellPrototype: true });
+    expect(host.code).toContain("__nudoCell_x");
+    expect(host.code).toContain('__nudoExportLazy("x", () => $cellGet(__nudoCell_x));');
+    expect(host.meta.cellExports?.get("x")).toBe("__nudoCell_x");
+    const { run, reasons, call } = runCell(forOfExport);
+    expect(reasons).toEqual([]);
+    expect(litValue(run.x as never)).toEqual({ ok: true, value: 2 });
+    call("set", [numAbs(5)]);
+    expect(litValue(run.x as never)).toEqual({ ok: true, value: 5 });
+
+    const classicExport = `for (var y = 0; y < 2; y++) {}
+    export { y };
+    export function setY(v) { y = v; }`;
+    for (const src of [forOfExport, classicExport]) {
+      const esm = transpileSource(src, {
+        filename: "/t/cell-esm-module-forvar.js",
+        target: "esm",
+        cellPrototype: true,
+      });
+      expect(esm).not.toContain("__nudoCell_");
+    }
+  });
+
+  it("module top-level function declarations are cells with live host exports and ESM fail-closed", () => {
+    const privateSrc = `function g() { return 1; }
+    export function set() { g = () => 2; }
+    export function read() { return g(); }`;
+    const privateHost = transpileModule(privateSrc, { target: "host", cellPrototype: true });
+    expect(privateHost.code).toContain("__nudoCell_g");
+    expect(privateHost.meta.cellExports?.get("g")).toBe("__nudoCell_g");
+    const privateRun = runCell(privateSrc);
+    expect(privateRun.reasons).toEqual([]);
+    expect(stripConf(formatAbs(privateRun.call("read", []).result))).toBe("1");
+    privateRun.call("set", []);
+    expect(stripConf(formatAbs(privateRun.call("read", []).result))).toBe("2");
+
+    const exportedSrc = `export function g() { return 1; }
+    export function set() { g = () => 2; }
+    export function read() { return g(); }`;
+    const exportedHost = transpileModule(exportedSrc, { target: "host", cellPrototype: true });
+    expect(exportedHost.code).toContain("__nudoCell_g");
+    expect(exportedHost.code).toContain('__nudoExportLazy("g", () => $cellGet(__nudoCell_g));');
+    expect(exportedHost.meta.cellExports?.get("g")).toBe("__nudoCell_g");
+    const exportedRun = runCell(exportedSrc);
+    expect(exportedRun.reasons).toEqual([]);
+    expect(stripConf(formatAbs(exportedRun.call("read", []).result))).toBe("1");
+    exportedRun.call("set", []);
+    expect(stripConf(formatAbs(exportedRun.call("read", []).result))).toBe("2");
+    expect(stripConf(formatAbs(exportedRun.call("g", []).result))).toBe("2");
+
+    const esm = transpileSource(exportedSrc, {
+      filename: "/t/cell-esm-export-fn.js",
+      target: "esm",
+      cellPrototype: true,
+    });
+    expect(esm).not.toContain("__nudoCell_g");
+  });
+
+  it("direct eval keeps the whole file fail-closed", () => {
+    const src = `export function f(c) {
+      let n = 0;
+      function set() { n = 5; }
+      if (c) { eval(""); set(); }
+      return n;
+    }`;
+    expect(() =>
+      transpileSource(src, { filename: "/t/cell-eval.js", cellPrototype: true }),
+    ).toThrow(/fork-dynamic-callee:eval/);
+    const degraded = transpileSource(src, {
+      filename: "/t/cell-eval.js",
+      cellPrototype: true,
+      degradeUnsupported: true,
+    });
+    expect(degraded).not.toContain("__nudoCell_");
+    expect(degraded).not.toContain("$cellNew");
   });
 });
 

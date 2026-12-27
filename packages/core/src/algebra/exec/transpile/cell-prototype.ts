@@ -19,10 +19,18 @@
  *   绑定以块级 store cell 初始化，test/update/body thunk 各自在入口把 store
  *   别名为局部 `const` cell（闭包捕获当轮 cell 身份），update 前按 store 复制
  *   新 cell（无 update 也复制），初始化顺序 / TDZ / 解构默认值沿用发射器；
- * - 函数内 `for (var ...)`（经典简单/多声明符/解构 init 与 `for-of/in` 简单/
- *   解构头）：var 是函数级共享 cell（无逐轮 clone），初始化/迭代值在
- *   声明点/解构绑定位或循环体入口写入；解构与简单声明符混合时保持原求值
- *   顺序；模块顶层 `for (var ...)` 保持 legacy 提升口径（fail-closed）；
+ * - 函数内与模块顶层 `for (var ...)`（经典简单/多声明符/解构 init 与
+ *   `for-of/in` 简单/解构头）：var 是函数/模块级共享 cell（无逐轮 clone），
+ *   初始化/迭代值在声明点/解构绑定位或循环体入口写入；解构与简单声明符
+ *   混合时保持原求值顺序；模块顶层 cell 提升到模块体顶部并按源名登记绑定
+ *   表（host 导出 getter 读 cell；ESM target 导出的 live binding 仍 fail-closed）；
+ * - 函数/类声明绑定：捕获可变且被重赋值的函数声明在所属语句列表顶部提升
+ *   cell（初始化自宿主提升后的函数值，读/写/递归走 cell，保留函数提升与
+ *   `.name`）；类声明在声明语句后创建 cell，原 class 声明保留以维持 TDZ
+ *   与类体内不可变内部类名绑定（类体内部引用不改写），外部读写走 cell；
+ *   模块顶层函数/类 host 导出 getter 与 run.ts analysis/hidden 函数槽读 cell；
+ *   ESM target 导出绑定仍 fail-closed；非函数体嵌套块里的函数声明
+ *   （sloppy Annex B var 提升歧义）保持 fail-closed；
  * - 混合 cell/non-cell `for-of/in` 赋值模式与 `var` 解构头：逐目标判定。
  *   选中的目标走 cell（`$cellSet` / 共享函数级 cell），其余目标保留普通
  *   赋值或函数级 `var` 绑定（头部移入循环体首部时补 `var` 声明，避免留下
@@ -31,10 +39,12 @@
  *   非 cell 目标/成员根经 `__nudoCellForLeftRoots` 保留在 pack/unpack 写回集；
  * - 简单与解构 `catch (e)` 参数在 catch 入口/绑定位建当次 catch 的 cell；
  * - 模块级解构/简单 `let`/`var` 的顶层 `$recordBinding` 按源名读 `$cellGet`；
- * - 文件内任意直接 `eval` / `with` ⇒ 整文件不降级；导出的模块级绑定保持
- *   原样；模式里未知 LVal 形态（不能安全移入循环体）仍整组保守不 cell 化；
- *   自引用头（`for (let i = i; …)` / 解构默认回指）、class/function 绑定、
- *   模块顶层 `for (var ...)`、`delete` 等未覆盖绑定继续走既有
+ * - 文件内任意直接 `eval` / `with` ⇒ 整文件不降级；ESM target 的模块级导出
+ *   绑定保持原样；模式里未知 LVal 形态（不能安全移入循环体）仍整组保守不
+ *   cell 化；自引用 classic `for (let …)` 头（`for (let i = i; …)` /
+ *   解构默认回指，含初始化期闭包：现有 store-cell 别名机制无法保留初始循环
+ *   环境的 CreatePerIterationEnvironment 语义）、非函数体嵌套块函数声明、
+ *   `export default` 函数/类声明、`delete` 等未覆盖绑定继续走既有
  *   fork-callee / legacy fail-closed。
  *
  * 覆盖按**绑定粒度**判定：同一 owner 里某个绑定不可安全改写，只跳过该绑定，
@@ -390,6 +400,13 @@ function prescan(file: Node): PrescanResult {
         }
       }
     }
+    if (
+      (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") &&
+      isAstNode((node as unknown as { id?: unknown }).id)
+    ) {
+      const id = (node as unknown as { id: Identifier }).id;
+      if (id.type === "Identifier") noteDecl(id.name, fnDepth);
+    }
     const keys = VISITOR_KEYS[node.type as keyof typeof VISITOR_KEYS] as
       | readonly string[]
       | undefined;
@@ -573,7 +590,15 @@ function classifyReferenceUse(
   return "read";
 }
 
-type CandidateKind = "let" | "var" | "param" | "loopOf" | "forLet" | "catch";
+type CandidateKind =
+  | "let"
+  | "var"
+  | "param"
+  | "loopOf"
+  | "forLet"
+  | "catch"
+  | "function"
+  | "class";
 
 type FunctionMeta = {
   block: Node;
@@ -594,6 +619,15 @@ type CandidateMeta = {
   loopStatement?: Node;
   loopBody?: Node;
   catchClause?: Node;
+  /** Function/class declaration node (`FunctionDeclaration` / `ClassDeclaration`). */
+  declNode?: Node;
+  /** Statement node directly inside `declContainer` (may be an `export` wrapper). */
+  declStatement?: Node;
+  /** Statement-list container (`Program` / `BlockStatement` / `SwitchCase`). */
+  declContainer?: Node;
+  /** Class declaration subtree: references inside it resolve to the immutable
+   *  inner class-name binding, not the outer mutable declaration binding. */
+  classDefNode?: Node;
   /** `for (var …)` head bindings: function-scoped shared cells (no per-iteration clone). */
   forVarHead?: "forStatement" | "forOfIn";
   /** Multi-declarator / destructured classic `for (let …)` header cells: header
@@ -795,6 +829,61 @@ function isModuleBindingExported(program: Node, name: string): boolean {
   return false;
 }
 
+/** `ClassDeclaration` node for a declaration identifier (class inner-name scope boundary). */
+function classDefNodeOfDeclaration(
+  declaration: Node,
+  parentMap: WeakMap<Node, ParentInfo>,
+): Node | undefined {
+  const info = parentMap.get(declaration);
+  if (!info || info.key !== "id" || info.parent.type !== "ClassDeclaration") return undefined;
+  const id = (info.parent as unknown as { id?: Node }).id;
+  if (id !== declaration) return undefined;
+  return info.parent;
+}
+
+/**
+ * Statement-list container of a function/class declaration. Declarations wrapped
+ * in a top-level `export` use the wrapper statement as the insertion anchor.
+ */
+function declarationStatementContainer(
+  declNode: Node,
+  parentMap: WeakMap<Node, ParentInfo>,
+): {
+  container: Node;
+  statement: Node;
+  containerKey: "body" | "consequent";
+} | undefined {
+  let statement: Node = declNode;
+  let info = parentMap.get(declNode);
+  if (!info) return undefined;
+  if (
+    info.parent.type === "ExportNamedDeclaration" &&
+    info.key === "declaration"
+  ) {
+    const wrap = info.parent;
+    if (wrap.type !== "ExportNamedDeclaration" || (wrap as unknown as { declaration?: Node }).declaration !== declNode) {
+      return undefined;
+    }
+    const wrapInfo = parentMap.get(wrap);
+    if (!wrapInfo || wrapInfo.parent.type !== "Program" || wrapInfo.key !== "body") {
+      return undefined;
+    }
+    statement = wrap;
+    info = wrapInfo;
+  }
+  const container = info.parent;
+  if (container.type === "Program" && info.key === "body") {
+    return { container, statement, containerKey: "body" };
+  }
+  if (container.type === "BlockStatement" && info.key === "body") {
+    return { container, statement, containerKey: "body" };
+  }
+  if (container.type === "SwitchCase" && info.key === "consequent") {
+    return { container, statement, containerKey: "consequent" };
+  }
+  return undefined;
+}
+
 function isEligibleCandidate(
   idx: BindingIndex,
   id: SymbolId,
@@ -810,13 +899,82 @@ function isEligibleCandidate(
     info.kind !== "var" &&
     info.kind !== "param" &&
     info.kind !== "loop" &&
-    info.kind !== "catch"
+    info.kind !== "catch" &&
+    info.kind !== "function" &&
+    info.kind !== "class"
   ) {
     return undefined;
   }
   if (!uniqueBindingInScope(idx, id, info.name, info.scopeUid)) return undefined;
   const declaration = idx.declarations.get(id);
   if (!declaration || declaration.type !== "Identifier") return undefined;
+
+  if (info.kind === "function" || info.kind === "class") {
+    const declInfo = parentMap.get(declaration);
+    const declType =
+      info.kind === "function" ? "FunctionDeclaration" : "ClassDeclaration";
+    if (
+      !declInfo ||
+      declInfo.key !== "id" ||
+      declInfo.parent.type !== declType ||
+      (declInfo.parent as unknown as { id?: Node }).id !== declaration
+    ) {
+      return undefined;
+    }
+    const declNode = declInfo.parent;
+    const placement = declarationStatementContainer(declNode, parentMap);
+    if (placement === undefined) return undefined;
+    const owner = nearestOwnerScope(idx, info.scopeUid);
+    if (owner === undefined) return undefined;
+    const fn = functionMetaOf(idx, owner, fnMetaCache);
+    if (!fn || !fn.body) return undefined;
+    const { container, statement } = placement;
+    if (info.kind === "function") {
+      // Only direct statement-list function declarations (module top / function
+      // body): nested block functions keep Annex B var-hoisting ambiguity in
+      // sloppy sources and stay fail-closed.
+      const allowed =
+        container.type === "Program" ? fn.isModule : container === fn.body;
+      if (!allowed) return undefined;
+    }
+    // Outer class declaration name is mutable; references inside the class
+    // definition bind the immutable inner class-name scope, so they are left
+    // untouched (see transform skip below).
+    const classDefNode = info.kind === "class" ? declNode : undefined;
+    if (
+      fn.isModule &&
+      isModuleBindingExported(fn.block, info.name) &&
+      opts.target !== "host"
+    ) {
+      return undefined;
+    }
+    for (const occ of occurrences) {
+      if (occ.binding !== undefined) continue;
+      if (
+        classDefNode !== undefined &&
+        isNodeInsideSubtree(occ.node, classDefNode, parentMap)
+      ) {
+        continue;
+      }
+      const use = classifyReferenceUse(occ, parentMap);
+      if (use === "unsupported") return undefined;
+    }
+    return {
+      id,
+      kind: info.kind,
+      name: info.name,
+      owner,
+      declarationStart: info.declarationStart,
+      ownerBody: fn.body,
+      declarationNode: declaration,
+      patternDecl: false,
+      moduleTopLevel: fn.isModule && container.type === "Program",
+      declNode,
+      declStatement: statement,
+      declContainer: container,
+      ...(classDefNode !== undefined ? { classDefNode } : {}),
+    };
+  }
 
   if (info.kind === "catch") {
     let catchClause: Node | undefined;
@@ -911,9 +1069,12 @@ function isEligibleCandidate(
     if (loopStmt.type === "ForStatement" && varParent?.key === "init") {
       if (!varDecl.declarations.includes(declarator)) return undefined;
       const initExpr = (declarator as unknown as { init?: unknown }).init;
-      // 经典 `for (let i = init; test; update)`：头绑定不能在自己的声明符
-      // 初始化式里被引用（TDZ / 初始化期闭包）；其余头声明符初始化式与
-      // test/update/body 内出现都在循环作用域内合法。
+      // 经典 `for (let i = init; test; update)`：头绑定在自己的声明符初始化
+      // 式里被引用时保持 fail-closed（TDZ + 初始化期闭包 `let i = () => i`：
+      // 闭包捕获初始循环环境，CreatePerIterationEnvironment 在首次 test 前
+      // 复制绑定；现有单简单头 init 在 `$for` 回调形参外求值、多声明符/解构
+      // store cell 又被每轮 update 复制，均无法保留该初始环境语义）；
+      // 其余头声明符初始化式与 test/update/body 内出现都在循环作用域内合法。
       for (const occ of occurrences) {
         if (occ.binding !== undefined) continue;
         if (isNodeInsideSubtree(occ.node, declarator as unknown as Node, parentMap)) {
@@ -1012,10 +1173,17 @@ function isEligibleCandidate(
     patternDecl = true;
   }
   if (isForOfInVarHead) {
-    // `for (var x of/in …)`：函数级共享绑定（无逐轮新 cell），头声明移除后
-    // 在循环体入口把迭代值写入共享 cell；闭包/循环后读同一 cell。模块顶层的
-    // `for (var …)` 仍走 legacy 模块 var 提升路径（保持模块绑定表记录口径）。
-    if (fn.isModule) return undefined;
+    // `for (var x of/in …)`：函数/模块级共享绑定（无逐轮新 cell），头声明
+    // 移除后在循环体入口把迭代值写入共享 cell；闭包/循环后读同一 cell。
+    // 模块顶层 var 由 ownerBody=Program 的 hoistByBody 提升到模块顶，并在 cell
+    // 声明点登记源名绑定表；ESM target 的导出 live binding 仍 fail-closed。
+    if (
+      fn.isModule &&
+      isModuleBindingExported(fn.block, info.name) &&
+      opts.target !== "host"
+    ) {
+      return undefined;
+    }
     if (
       variableDeclaration.declarations.length !== 1 ||
       variableDeclaration.declarations[0] !== variableDeclarator
@@ -1036,6 +1204,7 @@ function isEligibleCandidate(
       ownerBody: fn.body,
       declarationNode: declaration,
       patternDecl,
+      moduleTopLevel: fn.isModule,
       forVarHead: "forOfIn",
       loopStatement: declContainer as Node,
       loopBody: (declContainer as unknown as { body?: Node }).body,
@@ -1043,9 +1212,15 @@ function isEligibleCandidate(
   }
   if (isClassicForVarHead) {
     // 经典 `for (var i = init; …)` / `for (var { x } = init; …)`：var 是
-    // 函数级共享绑定（无 TDZ/无逐轮 clone）；解构声明符在初值位置逐项写入
-    // 共享 cell（`$cellSet`），与简单声明符混合时保留初始化求值顺序。
-    if (fn.isModule) return undefined;
+    // 函数/模块级共享绑定（无 TDZ/无逐轮 clone）；解构声明符在初值位置逐项
+    // 写入共享 cell（`$cellSet`），与简单声明符混合时保留初始化求值顺序。
+    if (
+      fn.isModule &&
+      isModuleBindingExported(fn.block, info.name) &&
+      opts.target !== "host"
+    ) {
+      return undefined;
+    }
     for (const occ of occurrences) {
       if (occ.binding !== undefined) continue;
       const use = classifyReferenceUse(occ, parentMap);
@@ -1060,6 +1235,7 @@ function isEligibleCandidate(
       ownerBody: fn.body,
       declarationNode: declaration,
       patternDecl,
+      moduleTopLevel: fn.isModule,
       forVarHead: "forStatement",
       loopStatement: declContainer as Node,
       loopBody: (declContainer as unknown as { body?: Node }).body,
@@ -1428,13 +1604,32 @@ function collectCellCandidates(
       info.kind !== "var" &&
       info.kind !== "param" &&
       info.kind !== "loop" &&
-      info.kind !== "catch"
+      info.kind !== "catch" &&
+      info.kind !== "function" &&
+      info.kind !== "class"
     ) {
       continue;
     }
     const occurrences = occurrencesBySymbol.get(id);
     if (occurrences === undefined) continue;
-    const refs = occurrences.filter((occ) => occ.binding === undefined);
+    let relevantOccurrences = occurrences;
+    if (info.kind === "class") {
+      const declaration = idx.declarations.get(id);
+      const classDef =
+        declaration !== undefined
+          ? classDefNodeOfDeclaration(declaration, parentMap)
+          : undefined;
+      if (classDef !== undefined) {
+        // Class-definition references bind the immutable inner class-name
+        // scope, not the outer mutable declaration binding.
+        relevantOccurrences = occurrences.filter(
+          (occ) =>
+            occ.binding !== undefined ||
+            !isNodeInsideSubtree(occ.node, classDef, parentMap),
+        );
+      }
+    }
+    const refs = relevantOccurrences.filter((occ) => occ.binding === undefined);
     if (refs.length === 0) continue;
     const captured = refs.some((occ) =>
       isCapturedReference(idx, occ.scopeUid, info.scopeUid),
@@ -1449,7 +1644,7 @@ function collectCellCandidates(
     const candidate = isEligibleCandidate(
       idx,
       id,
-      occurrences,
+      relevantOccurrences,
       parentMap,
       fnMetaCache,
       opts,
@@ -1662,8 +1857,15 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   let exportedSourceNames: Set<string> | undefined;
   const exportCells = new Map<string, string>();
   for (const c of selected) {
-    if (c.kind !== "let" && c.kind !== "var") continue;
     if (c.moduleTopLevel !== true) continue;
+    // Module-top function/class cells are needed not only for host export
+    // getters but also for run.ts analysis/hidden function slots (which read
+    // the current binding value by source name).
+    if (c.kind === "function" || c.kind === "class") {
+      exportCells.set(c.name, c.cellName);
+      continue;
+    }
+    if (c.kind !== "let" && c.kind !== "var") continue;
     exportedSourceNames ??= collectModuleExportedBindingNames(
       file.program as unknown as Node,
     );
@@ -1688,6 +1890,17 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     }
     markDirtyOrig(body);
   };
+  const markDirtyContainer = (container: unknown): void => {
+    if (!isAstNode(container)) return;
+    if (
+      container.type === "BlockStatement" ||
+      container.type === "Program" ||
+      container.type === "SwitchCase"
+    ) {
+      copyArrayOrigNodes.add(container);
+    }
+    markDirtyOrig(container);
+  };
   function markDirtyOrig(orig: Node): void {
     let cur: Node | undefined = orig;
     while (cur !== undefined) {
@@ -1704,11 +1917,25 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   markDirtyOrig(file.program as unknown as Node);
   for (const occ of idx.occurrences) {
     if (occ.symbolId === undefined) continue;
-    if (!cellBySymbol.has(occ.symbolId)) continue;
+    const occCell = cellBySymbol.get(occ.symbolId);
+    if (occCell === undefined) continue;
+    if (
+      occCell.kind === "class" &&
+      occCell.classDefNode !== undefined &&
+      isNodeInsideSubtree(occ.node, occCell.classDefNode, parentMap)
+    ) {
+      continue;
+    }
     markDirtyOrig(occ.node);
   }
   for (const c of selected) {
     markDirtyOrig(c.declarationNode);
+    if (c.kind === "function" || c.kind === "class") {
+      markDirtyOrig(c.declNode as Node);
+      if (c.declStatement !== undefined) markDirtyOrig(c.declStatement);
+      if (c.declContainer !== undefined) markDirtyContainer(c.declContainer);
+      continue;
+    }
     if (c.kind === "param" || c.kind === "var") markDirtyBody(c.ownerBody);
     else markDirtyOrig(c.ownerBody);
     if (c.loopStatement !== undefined) {
@@ -1742,6 +1969,13 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     if (occ.symbolId === undefined) continue;
     const cell = cellBySymbol.get(occ.symbolId);
     if (cell === undefined) continue;
+    if (
+      cell.kind === "class" &&
+      cell.classDefNode !== undefined &&
+      isNodeInsideSubtree(occ.node, cell.classDefNode, parentMap)
+    ) {
+      continue;
+    }
     const mapped = origToClone.get(occ.node);
     if (mapped === undefined) continue;
     if (occ.binding !== undefined) {
@@ -1790,6 +2024,20 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
         const loopClone = origToClone.get(loop);
         if (loopClone !== undefined) forLoopRewrites.add(loopClone);
       }
+    }
+  }
+
+  // Function/class declaration clones keep their original syntax (preserving
+  // native hoisting / inner class-name scope) and carry the cell binding for
+  // host module binding accessors in the statement emitter.
+  for (const c of selected) {
+    if ((c.kind !== "function" && c.kind !== "class") || c.declNode === undefined) {
+      continue;
+    }
+    const declClone = origToClone.get(c.declNode);
+    if (declClone !== undefined) {
+      (declClone as unknown as { __nudoCellBinding?: string }).__nudoCellBinding =
+        c.cellName;
     }
   }
 
@@ -1860,7 +2108,61 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   // undefined；含解构 var，其声明处走标记绑定写入）。loop-of/in 头绑定提升到
   // 循环体入口（每轮新建 cell）；解构循环头由 emitDestructure 标记在原位建
   // cell，不在此重复插入。简单 catch 参数在 catch 体入口建 cell。
-  const hoistByBody = new Map<Node, Array<{ cellName: string; initName?: string; source: Node }>>();
+  const hoistByBody = new Map<
+    Node,
+    Array<{ cellName: string; initName?: string; sourceName?: string; source: Node }>
+  >();
+  type DeclarationCellInsertion =
+    | {
+        kind: "hoist";
+        cellName: string;
+        sourceName: string;
+        source: Node;
+        start: number;
+      }
+    | {
+        kind: "after";
+        cellName: string;
+        sourceName: string;
+        source: Node;
+        start: number;
+        anchor: Node;
+      };
+  const declarationCellInsertions = new Map<Node, DeclarationCellInsertion[]>();
+  for (const c of selected) {
+    if ((c.kind !== "function" && c.kind !== "class") || c.declContainer === undefined) {
+      continue;
+    }
+    const containerClone = origToClone.get(c.declContainer);
+    const statementClone =
+      c.declStatement !== undefined ? origToClone.get(c.declStatement) : undefined;
+    if (containerClone === undefined) continue;
+    const source = c.declarationNode;
+    const start = (source as unknown as { start?: number }).start ?? 0;
+    let list = declarationCellInsertions.get(containerClone);
+    if (list === undefined) {
+      list = [];
+      declarationCellInsertions.set(containerClone, list);
+    }
+    if (c.kind === "function") {
+      list.push({
+        kind: "hoist",
+        cellName: c.cellName,
+        sourceName: c.name,
+        source,
+        start,
+      });
+    } else if (statementClone !== undefined) {
+      list.push({
+        kind: "after",
+        cellName: c.cellName,
+        sourceName: c.name,
+        source,
+        start,
+        anchor: statementClone,
+      });
+    }
+  }
   const loopCellsByStatement = new Map<
     Node,
     Array<{ cellName: string; headerName: string; source: Node }>
@@ -1907,6 +2209,9 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     list.push({
       cellName: c.cellName,
       ...(c.kind === "param" ? { initName: c.name } : {}),
+      ...(c.kind === "var" && c.moduleTopLevel === true && c.forVarHead !== undefined
+        ? { sourceName: c.name }
+        : {}),
       source: c.declarationNode,
     });
   }
@@ -2604,6 +2909,58 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     block.body.unshift(...initStmts);
   }
 
+  for (const [containerNode, list] of declarationCellInsertions) {
+    const container = containerNode as {
+      type?: string;
+      body?: unknown;
+      consequent?: unknown;
+    };
+    let arr: unknown[] | undefined;
+    if (container.type === "Program" || container.type === "BlockStatement") {
+      if (Array.isArray(container.body)) arr = container.body;
+    } else if (container.type === "SwitchCase") {
+      if (Array.isArray(container.consequent)) arr = container.consequent;
+    }
+    if (arr === undefined) continue;
+    const makeDeclCellStatement = (entry: DeclarationCellInsertion): Node => {
+      const call = makeCellOpCall("$cellNew", [makeIdentifier(entry.sourceName)]);
+      const cellStmt = makeConstCellStatement(entry.cellName, call, entry.source);
+      (cellStmt as unknown as { __nudoCellInternal?: boolean }).__nudoCellInternal = true;
+      return cellStmt;
+    };
+    const afterEntries = list
+      .filter((e): e is Extract<DeclarationCellInsertion, { kind: "after" }> => e.kind === "after")
+      .map((e) => ({ entry: e, index: arr!.indexOf(e.anchor) }))
+      .filter((x) => x.index >= 0)
+      .sort((a, b) => b.index - a.index);
+    for (const { entry, index } of afterEntries) {
+      arr.splice(index + 1, 0, makeDeclCellStatement(entry));
+    }
+    const hoistEntries = list
+      .filter((e): e is Extract<DeclarationCellInsertion, { kind: "hoist" }> => e.kind === "hoist")
+      .sort((a, b) => a.start - b.start);
+    if (hoistEntries.length > 0) {
+      let insertAt = 0;
+      if (container.type === "Program") {
+        while (insertAt < arr.length) {
+          const s = arr[insertAt] as { type?: string } | null;
+          if (s?.type === "ImportDeclaration" || s?.type === "TSImportEqualsDeclaration") {
+            insertAt++;
+          } else {
+            break;
+          }
+        }
+      } else if (container.type === "BlockStatement") {
+        while (insertAt < arr.length) {
+          const s = arr[insertAt] as { type?: string; directive?: unknown } | null;
+          if (s?.type === "ExpressionStatement" && s.directive !== undefined) insertAt++;
+          else break;
+        }
+      }
+      arr.splice(insertAt, 0, ...hoistEntries.map(makeDeclCellStatement));
+    }
+  }
+
   for (const [bodyNode, list] of hoistByBody) {
     const body = bodyNode as unknown as { type?: string; body?: unknown[] };
     if (
@@ -2618,6 +2975,10 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       const call = makeCellOpCall("$cellNew", init ? [init] : []);
       const cellStmt = makeConstCellStatement(entry.cellName, call, entry.source);
       (cellStmt as unknown as { __nudoCellInternal?: boolean }).__nudoCellInternal = true;
+      if (entry.sourceName !== undefined) {
+        (cellStmt as unknown as { __nudoCellSourceName?: string }).__nudoCellSourceName =
+          entry.sourceName;
+      }
       statements.push(cellStmt);
     }
     let insertAt = 0;

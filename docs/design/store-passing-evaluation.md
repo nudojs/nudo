@@ -876,9 +876,10 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 
 - **cell-backed 词法绑定默认开启**（`cellPrototypeEnabled`；opt-out 为
   `cellPrototype:false` 或 `NUDO_CELL_PROTOTYPE=0`）：覆盖捕获可变
-  `let`/`var`/形参/解构、classic `for` 头、`for-of/in` 头、`catch` 形参、host
-  target 导出绑定（含解构/多声明符/local specifier live export）；ESM target 导出
-  保持原形态。
+  `let`/`var`/形参/解构、classic `for` 头（含函数与模块级 `for (var …)`）、
+  `for-of/in` 头（含模块顶层 `var` 头）、`catch` 形参、函数/类声明绑定（函数提升
+  cell、类 TDZ/内部不可变类名保留）、host target 导出绑定（含解构/多声明符/local
+  specifier live export 与模块顶层函数/类）；ESM target 导出保持原形态/fail-closed。
 - cell 运行时：join 保留 `internal/readonly/optional/inherited/symbolKey/cell`
   槽元数据；cell 槽直接存值 Abs 并打 `cell: true`（`leqShape` 对 cell 槽跳过普通
   prim 槽的字面量拓宽、`joinObjects` 走 `joinAbs`），不再用单元素 tuple 包裹；
@@ -896,14 +897,15 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 - **`for-of/in` 赋值左值覆盖**（`cell-for-left.test.ts`）：既有捕获可变绑定
   `for (x of xs)`/`for (x in obj)` 以及**全 cell 解构模式** `for ({a} of xs)`
   改写为 per-iteration 临时量 + 体内 `$cellSet`/解构赋值；保留共享绑定、赋值先于
-  循环体、`break`/`continue`、单语句体和 receiver 单次求值；混合非 cell 目标、
-  class/function、multi-declarator/解构 classic `for (let …)`、解构 classic
-  `for (var …)` 仍保持非 cell / fail-closed。`loop-stmt.ts` 同步补赋值模式头
-  `for ([a, o.x] of …)` 的通用写回（此前非 cell 模式头整条赋值缺失）。
-- **`for (var …)` 函数级共享 cell**：classic `for (var i = init, …; …)` 与
-  `for (var x of/in …)`（含简单与全 cell 解构头）把 var 声明提升为函数体入口
+  循环体、`break`/`continue`、单语句体和 receiver 单次求值；混合非 cell 目标当时
+  保持非 cell / fail-closed（2026-12-27 §10.1 补逐目标 cell）。`loop-stmt.ts`
+  同步补赋值模式头 `for ([a, o.x] of …)` 的通用写回（此前非 cell 模式头整条赋值
+  缺失）。
+- **`for (var …)` 函数/模块级共享 cell**：classic `for (var i = init, …; …)` 与
+  `for (var x of/in …)`（含简单与解构头）把 var 声明提升为函数体/模块体入口
   cell，循环头在体内入口赋值（保留混合声明符初始化顺序与循环后可见性）；var 无
-  逐轮 clone，闭包共享同一 cell。解构 classic `for (var …)` 保持 fail-closed。
+  逐轮 clone，闭包共享同一 cell。模块顶层 cell 按源名登记绑定表、host 导出 getter
+  读 cell；ESM target 导出绑定保持 fail-closed。
 - **残余值语义侧表治理**（`heap-residual-side-table-codecs.test.ts`）：新增 10 个
   `HeapSideCodec`（`symbol-meta`、`domain-shared`、`fn-parent-name`、
   `known-empty-instance-ctor`、`fn-proto`、`fn-proto-obj`、`builtin-ctor-identity`、
@@ -1052,9 +1054,11 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   其余身份/缓存/事务内部/宿主会话表由 `scripts/heap-side-table-classifications.json`
   分类并由 `heap-side-table-audit.test.ts` 机审；`$copy`/static snapshot 仍保留给
   非 cell 化路径、小图实参和逃逸值。
-- 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、class/function 绑定、模块顶层
-  `for (var …)`、自引用 header、ESM target 导出不 cell 化（混合 cell/non-cell
-  `for-of/in` 赋值/`var` 解构已由 §10.1 按目标逐项 cell）；生成器 fallback 全量 CPS 仍未做。
+- 未覆盖绑定继续 fail-closed：直接 `eval`/`with`、ESM target 导出不 cell 化、
+  自引用 classic `for (let …)` header（含初始化期闭包）、非函数体嵌套块函数声明
+  （Annex B 歧义）、`delete`/未知 LVal；函数/类声明绑定、模块顶层 `for (var …)`
+  与混合 cell/non-cell `for-of/in` 赋值/`var` 解构已由 §10.1 补齐；生成器
+  fallback 全量 CPS 仍未做。
 
 ## 9. 2026-12-26 当前架构剩余硬化（六个独立切片）
 
@@ -1065,10 +1069,11 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
 
 - **覆盖**：classic `for (let …)` multi-declarator/解构头走 per-iteration store cell +
   局部别名（含无 `update` 的 CreatePerIterationEnvironment、init/TDZ/顺序/break/continue）；
-  classic `for (var …)` 解构头走函数级共享 cell 并在声明位按序写入；混合 cell/non-cell
-  `for-of/in` `let` 解构按绑定逐项 cell。assignment-pattern / `var` 混合组保持
-  all-or-nothing 非 cell fail-closed（2026-12-27 §10.1 已补逐目标 cell）；模块顶层
-  `for (var …)`、class/function 绑定、直接 `eval`/`with`、自引用 header、ESM target 导出仍 fail-closed。
+  classic `for (var …)` 解构头走函数/模块级共享 cell 并在声明位按序写入；混合
+  cell/non-cell `for-of/in` `let` 解构按绑定逐项 cell；函数/类声明绑定与模块顶层
+  `for (var …)` 于 2026-12-27 补齐（§10.1）。仍 fail-closed：直接 `eval`/`with`、
+  自引用 classic `for (let …)` header（含初始化期闭包）、非函数体嵌套块函数声明、
+  `delete`/未知 LVal、ESM target 导出（2026-12-27 §10.1 已补逐目标混合模式）。
 - **冷性能**：`cloneAstWithMap` 只克隆 dirty 子树并共享未变只读子树（仅复制需改容器数组）；
   父映射按 selected occurrence 路径裁剪；无 pattern 头跳过 for-left pattern 扫描；预扫减少
   分配；cell runtime 用字面量槽 shape / 直接内部槽 / 惰性 normalize。
@@ -1145,11 +1150,21 @@ cell-backed 位置（cell 本身作为 EvalStore 事务中的堆位置），使�
   `$cellSet`，非 cell 标识符保持普通赋值，成员表达式走既有写回；保持解构顺序/default/rest/
   计算键、闭包、`for-in`/`for-of` 语义；循环体包内层 block 防止体内词法声明遮蔽头部非 cell
   目标/默认表达式。非 cell 目标/成员根通过 `__nudoCellForLeftRoots` 传入 pack/unpack 集合。
-- 混合 cell/non-cell 的 `for-of/in` `var` 解构头：合格目标函数级共享 cell，其余目标合成
+- 混合 cell/non-cell 的 `for-of/in` `var` 解构头：合格目标函数级/模块级共享 cell，其余目标合成
   hoist `var` 避免自由变量；默认/rest/计算键/嵌套/body shadowing 保持。
-- 仍 fail-closed：直接 `eval`/`with`、class/function 绑定、自引用 classic `for` header、
-  模块顶层 `for (var …)`（legacy 模块 var hoist）、简单非模式成员头 `for (o.x of …)`、
-  未知 LVal 形状。
+- **函数/类声明绑定与模块顶层 `for (var …)`（2026-12-27）**：捕获可变且被重赋值的
+  函数声明在所属语句列表顶部提升 cell，初始化自宿主提升后的函数值（保留函数提升、
+  递归/重赋值可见性与 `.name`）；类声明在声明语句后创建 cell，保留原 class 声明以
+  维持 TDZ 与类体内不可变内部类名绑定（类体内部引用不改写，外部读写走 cell）；
+  模块顶层函数/类 host 导出 getter 与 `run.ts` analysis/hidden 函数槽读 cell，
+  ESM target 导出仍 fail-closed。模块顶层 `for (var …)`（classic、`for-of/in`、
+  含混合解构）cell 提升到模块体顶部并按源名登记绑定表（host 导出 live getter 读
+  cell；ESM target 导出保持 fail-closed），未选中兄弟 var 保留 legacy 提升。
+- 仍 fail-closed：直接 `eval`/`with`、ESM target 导出绑定、自引用 classic
+  `for (let …)` header（`for (let i = i; …)` / 解构默认回指及初始化期闭包：现有
+  store-cell 别名无法保留初始循环环境 CreatePerIterationEnvironment 语义）、
+  非函数体嵌套块函数声明（sloppy Annex B var 提升歧义）、`export default`
+  函数/类声明、简单非模式成员头 `for (o.x of …)`、`delete`/未知 LVal 形状。
 
 ### 10.2 快照 / COW overflow 与实参摊还
 
