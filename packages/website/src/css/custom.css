@@ -2446,7 +2446,7 @@ main .cs-playground,
 
 /* Editor + fixed-width results */
 .cs-dual-editor-out {
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 410px);
   align-items: stretch;
 }
 
@@ -2475,7 +2475,7 @@ main .cs-playground,
 }
 
 .cs-dual-editor-out .cs-pane:last-child {
-  width: 340px;
+  width: 100%;
   max-width: 100%;
   justify-self: end;
 }
@@ -2548,6 +2548,108 @@ main .cs-playground,
   margin-left: 0.35rem;
 }
 
+.cs-contract-card {
+  border: 1px solid var(--ifm-border-color);
+  border-left: 4px solid var(--ifm-color-emphasis-400);
+  border-radius: 6px;
+  padding: 0.55rem 0.75rem;
+  margin-bottom: 0.55rem;
+  background: var(--ifm-background-color);
+}
+
+.cs-contract-handwritten {
+  border-left-color: var(--nudo-signal);
+}
+
+[data-theme="dark"] .cs-contract-handwritten {
+  border-left-color: var(--nudo-signal-lit);
+}
+
+.cs-contract-generated {
+  border-left-color: var(--ifm-color-primary);
+}
+
+.cs-contract-implicit {
+  border-left-color: var(--ifm-color-emphasis-400);
+}
+
+.cs-contract-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.3rem;
+}
+
+.cs-contract-fn {
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.85rem;
+  font-weight: 650;
+  color: var(--ifm-font-color-base);
+}
+
+.cs-contract-local {
+  color: var(--ifm-color-emphasis-600);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.cs-tier {
+  flex-shrink: 0;
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  border-radius: 4px;
+  padding: 0.1rem 0.45rem;
+}
+
+.cs-tier-handwritten {
+  color: var(--nudo-signal);
+  background: color-mix(in srgb, var(--nudo-signal) 12%, transparent);
+}
+
+[data-theme="dark"] .cs-tier-handwritten {
+  color: var(--nudo-signal-lit);
+}
+
+.cs-tier-generated {
+  color: var(--ifm-color-primary);
+  background: color-mix(in srgb, var(--ifm-color-primary) 12%, transparent);
+}
+
+.cs-tier-implicit {
+  color: var(--ifm-color-emphasis-700);
+  background: var(--ifm-color-emphasis-200);
+}
+
+.cs-contract-sig {
+  display: block;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--ifm-font-color-base);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.cs-contract-note {
+  margin-top: 0.45rem;
+  color: var(--ifm-color-emphasis-600);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.cs-check-command {
+  color: var(--ifm-color-emphasis-700);
+}
+
+.cs-check-meta {
+  color: var(--ifm-color-emphasis-600);
+  font-weight: 500;
+  font-size: 0.78rem;
+}
+
 .cs-case-card {
   display: flex;
   align-items: baseline;
@@ -2618,43 +2720,6 @@ main .cs-playground,
   background: var(--ifm-color-emphasis-200);
 }
 
-.cs-synth {
-  display: flex;
-  gap: 1rem;
-  align-items: stretch;
-  flex-wrap: wrap;
-}
-
-.cs-synth-card {
-  flex: 1 1 300px;
-  border: 1px solid var(--ifm-border-color);
-  border-radius: 8px;
-  padding: 0.75rem;
-  min-width: 0;
-}
-
-.cs-synth-card.cs-unknown {
-  border-left: 4px solid var(--ifm-color-emphasis-400);
-}
-
-.cs-synth-card.cs-precise-frame {
-  border-left: 4px solid var(--nudo-signal);
-}
-
-.cs-synth-label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--ifm-color-emphasis-700);
-  margin-bottom: 0.4rem;
-  font-family: var(--ifm-font-family-base);
-}
-
-.cs-synth-arrow {
-  align-self: center;
-  font-size: 1.4rem;
-  color: var(--ifm-color-primary);
-}
-
 .cs-error {
   color: var(--ifm-color-danger);
   font-family: var(--ifm-font-family-monospace);
@@ -2672,6 +2737,21 @@ main .cs-playground,
   background: var(--ifm-color-emphasis-200);
   border-radius: 4px;
   padding: 0.05rem 0.3rem;
+}
+
+.cs-debug-section {
+  border-top: 1px dashed var(--ifm-border-color);
+  padding-top: 0.75rem;
+}
+
+.cs-debug-select {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  margin-bottom: 0.45rem;
+  font-size: 0.8rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 6px;
 }
 
 /* Sidecar check gate（checkSource 报告：状态行 + 违规卡片） */

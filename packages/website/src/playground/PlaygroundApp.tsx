@@ -7,7 +7,6 @@ import type {
   CheckReport,
 } from '@nudojs/core';
 import type {
-  CallsitePreset,
   DiscoveredCall,
   CallsiteResult,
   CaseInfo,
@@ -115,8 +114,71 @@ function replaceSemanticTokensProvider(
   };
 }
 
-/** First-run example: exact values instead of an unknown entry-only case. */
-const DEFAULT_PRESET = presets.find((p) => p.id === 'observe-scale') ?? presets[0];
+type ContractSurfaceEntry = Awaited<
+  ReturnType<EngineRuntime['engine']['runPlaygroundContractSurface']>
+>[number];
+
+interface ContractEntryView {
+  key: string;
+  name: string;
+  tier: 'handwritten' | 'generated' | 'implicit';
+  params: Array<{ name: string; display: string }>;
+  returns?: string;
+  local?: boolean;
+}
+
+interface ObservedCase {
+  name: string;
+  fnName: string;
+  source: 'directive' | 'callsite';
+  args: Abs[];
+  result: Abs;
+  throws: Abs;
+  expected?: Abs;
+}
+
+function contractViewOf(entry: ContractSurfaceEntry, index: number): ContractEntryView {
+  return {
+    key: `${entry.identity ?? entry.fn}:${index}`,
+    name: entry.identity ?? entry.fn,
+    tier: entry.source,
+    params: entry.params.map((param) => ({ name: param.name, display: param.display })),
+    returns: entry.returns,
+    local: entry.kind === 'local',
+  };
+}
+
+function contractsFromReport(report: CheckReport): ContractEntryView[] {
+  return report.signatures.map((sig, index) => {
+    const ret = sig.display.replace(/\s+throws\s+[\s\S]+$/, '').trim();
+    return {
+      key: `${sig.name}:${index}`,
+      name: sig.name,
+      tier: sig.contract ?? 'implicit',
+      params: sig.params.map((name, i) => ({
+        name,
+        display: sig.paramTypes?.[i] ?? 'any',
+      })),
+      returns: sig.throws ? `${ret}  throws ${sig.throws}` : ret || undefined,
+    };
+  });
+}
+
+function emptyCallsiteResult(error: string): CallsiteResult {
+  return {
+    records: [],
+    implicitContract: null,
+    beforeArgs: [],
+    before: null,
+    afterArgs: null,
+    after: null,
+    afterSource: '',
+    error,
+  };
+}
+
+/** First-run example: the contract surface + failed check gate. */
+const DEFAULT_PRESET = presets.find((p) => p.id === 'refine-positive') ?? presets[0];
 
 // 分享链接从 location.hash 读取（#code=&sidecar=&preset=）；已发布站点的旧
 // ?code= 链接仍可打开：hash 命中优先，search 只做外链兜底（读取后防抖同步
@@ -185,14 +247,13 @@ export default function PlaygroundApp() {
   }, []);
   const fmtShape = (abs: Abs): string =>
     runtimeRef.current ? runtimeRef.current.core.formatShape(abs) : '…';
-  const [singleResults, setSingleResults] = useState<
-    { name: string; fnName: string; args: Abs[]; result: Abs; throws: Abs }[] | null
-  >(null);
-  const [singleError, setSingleError] = useState<string | null>(null);
   const [callsiteResult, setCallsiteResult] = useState<CallsiteResult | null>(null);
   const [sidecarCode, setSidecarCode] = useState('');
   const [checkResult, setCheckResult] = useState<CheckReport | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
+  const [contractEntries, setContractEntries] = useState<ContractEntryView[] | null>(null);
+  const [observedCases, setObservedCases] = useState<ObservedCase[] | null>(null);
+  const runSeqRef = useRef(0);
   // 分享链接：截断提示（保留的源码字符数）/ 复制失败提示
   const [linkNoticeChars, setLinkNoticeChars] = useState<number | null>(null);
   const [linkCopyFailed, setLinkCopyFailed] = useState(false);
@@ -266,7 +327,7 @@ export default function PlaygroundApp() {
   }, [testCode]);
 
   useEffect(() => {
-    if (preset.mode !== 'single') {
+    if (preset.mode === 'callsite') {
       setCases([]);
       return;
     }
@@ -274,107 +335,107 @@ export default function PlaygroundApp() {
     setCases(runtimeRef.current.engine.extractCases(code));
   }, [code, preset.mode, engineReady]);
 
-  const runCallsiteDiscovery = async (
-    testSource: string,
-    p: CallsitePreset,
-  ): Promise<CallsiteResult | null> => {
-    const fail = (error: unknown): null => {
-      setCallsiteResult({
-        records: [],
-        beforeArgs: [],
-        before: null,
-        afterArgs: null,
-        after: null,
-        afterSource: '',
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    };
-    let rt: EngineRuntime;
+  /**
+   * One contract-centric run for single and sidecar workspaces:
+   * - check gate (`nudo check`): status + actual ⊭ expected issues
+   * - contract surface (`nudo contract`): handwritten / generated / implicit rows
+   * - observation cases: call-site evidence and optional @nudo:case witnesses
+   */
+  const executeRun = useCallback(async () => {
+    const seq = ++runSeqRef.current;
+    setIsRunning(true);
     try {
-      rt = await ensureRuntime();
-    } catch (error) {
-      return fail(error);
-    }
-    try {
-      const res = rt.callsites.discoverCallsites(p.libCode, testSource, p.exportName, p.paramCount);
-      usageRecordsRef.current = res.records.filter((r) => !r.internal);
-      setCallsiteResult(res);
-      return res;
-    } catch (error) {
-      return fail(error);
-    }
-  };
-
-  const runSingle = async (rt: EngineRuntime) => {
-    try {
+      const rt = await ensureRuntime();
+      if (seq !== runSeqRef.current) return;
+      if (preset.mode === 'callsite') {
+        const res = rt.callsites.discoverCallsites(
+          preset.libCode,
+          testCode,
+          preset.exportName,
+          preset.paramCount,
+        );
+        if (seq !== runSeqRef.current) return;
+        usageRecordsRef.current = res.records.filter((r) => !r.internal);
+        setCallsiteResult(res);
+        setCheckError(null);
+        return;
+      }
+      const source = code;
+      const report = rt.engine.runPlaygroundCheck(source);
       const analysis = rt.service.analyzeFile(
         PLAYGROUND_FILE,
-        code,
+        source,
         undefined,
         undefined,
         playgroundLoadModule,
       );
-      analysisCacheRef.current = { source: code, result: analysis };
-      const results: { name: string; fnName: string; args: Abs[]; result: Abs; throws: Abs }[] = [];
+      analysisCacheRef.current = { source, result: analysis };
+      let contracts: ContractEntryView[] = [];
+      try {
+        contracts = (await rt.engine.runPlaygroundContractSurface(source)).map(contractViewOf);
+      } catch {
+        // Contract surface is a presentation face over the same analysis; fall
+        // back to the check signatures if the surface cannot be assembled.
+      }
+      if (seq !== runSeqRef.current) return;
+      if (contracts.length === 0) contracts = contractsFromReport(report);
+      const observed: ObservedCase[] = [];
       for (const fn of analysis.functions) {
         for (const c of fn.cases) {
-          results.push({
+          if (c.source !== 'callsite' && c.source !== 'directive') continue;
+          observed.push({
             name: c.name,
             fnName: fn.name,
+            source: c.source,
             args: c.argAbs,
             result: c.abs,
             throws: c.throwsAbs,
+            expected: c.expected,
           });
         }
       }
-      setSingleResults(results);
-      setSingleError(null);
-    } catch (error) {
-      setSingleError(error instanceof Error ? error.message : String(error));
-      setSingleResults(null);
-    }
-  };
-
-  // Sidecar 模式：checkSource 经注册进虚拟模块表的侧车内容执法（ambient
-  // 同名绑定），报告 = 签名表 + actual ⊭ expected 契约违规
-  const runSidecarCheck = (rt: EngineRuntime) => {
-    try {
-      setCheckResult(rt.engine.runPlaygroundCheck(code));
+      setCheckResult(report);
       setCheckError(null);
+      setContractEntries(contracts);
+      setObservedCases(observed);
+      setCallsiteResult(null);
     } catch (error) {
-      setCheckError(error instanceof Error ? error.message : String(error));
-      setCheckResult(null);
+      if (seq !== runSeqRef.current) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (preset.mode === 'callsite') {
+        setCallsiteResult(emptyCallsiteResult(message));
+      } else {
+        setCheckError(message);
+        setCheckResult(null);
+        setContractEntries(null);
+        setObservedCases(null);
+      }
+    } finally {
+      if (seq === runSeqRef.current) setIsRunning(false);
     }
-  };
+  }, [preset, code, testCode, ensureRuntime]);
 
-  // Auto-run the active preset: first paint once the lazily loaded engine is
-  // ready, and again whenever the preset changes (results never stay blank
-  // waiting for Observe, matching the IDE's immediate feedback).
+  // Auto-run on load, preset switch, and edits (debounced). The gate updates
+  // live instead of waiting for the button; the button remains for immediate re-run.
   useEffect(() => {
     if (!engineReady) return;
-    const rt = runtimeRef.current;
-    if (!rt) return;
-    if (preset.mode === 'callsite') {
-      void runCallsiteDiscovery(testCode, preset);
-    } else if (preset.mode === 'sidecar') {
-      runSidecarCheck(rt);
-    } else {
-      void runSingle(rt);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineReady, selectedPreset]);
+    const timer = setTimeout(() => {
+      void executeRun();
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [engineReady, selectedPreset, code, sidecarCode, testCode, executeRun]);
 
   const handlePresetChange = (presetId: string) => {
     const next = presets.find((p) => p.id === presetId);
     if (!next) return;
+    runSeqRef.current += 1;
     setSelectedPreset(presetId);
     setActiveCaseIndex(0);
-    setSingleResults(null);
-    setSingleError(null);
     setCallsiteResult(null);
     setCheckResult(null);
     setCheckError(null);
+    setContractEntries(null);
+    setObservedCases(null);
     usageRecordsRef.current = [];
     if (next.mode === 'single') {
       setPlaygroundSidecar(null, '');
@@ -390,41 +451,8 @@ export default function PlaygroundApp() {
     }
   };
 
-  const runObserve = () => {
-    setIsRunning(true);
-    void (async () => {
-      try {
-        const rt = await ensureRuntime();
-        if (preset.mode === 'callsite') {
-          await runCallsiteDiscovery(testCode, preset);
-        } else if (preset.mode === 'sidecar') {
-          runSidecarCheck(rt);
-        } else {
-          await runSingle(rt);
-        }
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (preset.mode === 'sidecar') {
-          setCheckError(message);
-          setCheckResult(null);
-        } else if (preset.mode === 'callsite') {
-          setCallsiteResult({
-            records: [],
-            beforeArgs: [],
-            before: null,
-            afterArgs: null,
-            after: null,
-            afterSource: '',
-            error: message,
-          });
-        } else {
-          setSingleError(message);
-          setSingleResults(null);
-        }
-      } finally {
-        setIsRunning(false);
-      }
-    })();
+  const runCheckNow = () => {
+    void executeRun();
   };
 
   // 分享链接：源码 + 预设 id 编码进 location.hash。超长按预算截断（share.ts），
@@ -818,13 +846,13 @@ export default function PlaygroundApp() {
     inlayHints: { enabled: 'on' as const },
   });
 
-  const renderCaseCard = (
+  const renderObservationCard = (
     keyId: string,
     label: string,
     argsStr: string,
     resultStr: string,
     precise: boolean,
-    active: boolean,
+    active = false,
   ) => (
     <div key={keyId} className={`cs-case-card${active ? ' cs-case-active' : ''}${precise ? ' cs-precise' : ' cs-unknown'}`}>
       <span className="cs-case-label">{label}</span>
@@ -835,6 +863,22 @@ export default function PlaygroundApp() {
       <span className={`cs-badge ${precise ? 'cs-badge-precise' : 'cs-badge-unknown'}`}>
         {precise ? 'precise' : 'unknown'}
       </span>
+    </div>
+  );
+
+  const renderContractCard = (entry: ContractEntryView) => (
+    <div key={entry.key} className={`cs-contract-card cs-contract-${entry.tier}`}>
+      <div className="cs-contract-head">
+        <span className="cs-contract-fn">
+          {entry.name}
+          {entry.local ? <span className="cs-contract-local"> (local)</span> : null}
+        </span>
+        <span className={`cs-tier cs-tier-${entry.tier}`}>{entry.tier}</span>
+      </div>
+      <code className="cs-contract-sig">
+        {`(${entry.params.map((param) => `${param.name}: ${param.display}`).join(', ')})`}
+        {entry.returns !== undefined ? ` → ${entry.returns}` : ''}
+      </code>
     </div>
   );
 
@@ -902,14 +946,159 @@ export default function PlaygroundApp() {
       </div>
     ) : null;
 
+  const renderContractResults = () => {
+    const evidence = observedCases?.filter((r) => r.source === 'callsite') ?? [];
+    const debugCases = observedCases?.filter((r) => r.source === 'directive') ?? [];
+    const safeCaseIndex = cases.length > 0 ? Math.min(activeCaseIndex, cases.length - 1) : 0;
+    const activeDebug =
+      cases.length > 0
+        ? debugCases.find((r) => r.name === cases[safeCaseIndex]?.name) ??
+          debugCases[safeCaseIndex] ??
+          debugCases[0]
+        : debugCases[0];
+    return (
+      <>
+        {checkError && (
+          <div className="cs-error">
+            <Translate id="playground.error" values={{ message: checkError }}>
+              {`Error: {message}`}
+            </Translate>
+          </div>
+        )}
+        {!checkError && checkResult && (
+          <>
+            <div className={`cs-check-status ${checkResult.ok ? 'cs-check-ok' : 'cs-check-fail'}`}>
+              <span className="cs-check-command">nudo check</span>{' '}
+              {checkResult.ok
+                ? <Translate id="playground.check.ok">OK</Translate>
+                : <Translate id="playground.check.failed">FAILED</Translate>}
+              <span className="cs-check-meta">
+                {'  '}
+                {checkResult.summary.errors} error · {checkResult.summary.warnings} warning ·{' '}
+                {checkResult.summary.infos} info · {checkResult.summary.functions} fn
+              </span>
+            </div>
+
+            <div className="cs-section">
+              <div className="cs-section-title">
+                <Translate id="playground.results.contracts">Contract surface</Translate>{' '}
+                <span className="cs-count">{contractEntries?.length ?? 0}</span>
+              </div>
+              {contractEntries && contractEntries.length > 0 ? (
+                contractEntries.map((entry) => renderContractCard(entry))
+              ) : (
+                <div className="cs-hint">
+                  <Translate id="playground.results.noContracts">
+                    No contract rows to show yet.
+                  </Translate>
+                </div>
+              )}
+              {contractEntries?.some((entry) => entry.tier === 'implicit') && (
+                <div className="cs-contract-note">
+                  <Translate id="playground.results.implicitSurfaceNote">
+                    Implicit rows are observations, not obligations — check gates the entry face
+                    until you add a sidecar or @nudo:contract.
+                  </Translate>
+                </div>
+              )}
+            </div>
+
+            <div className="cs-section">
+              <div className="cs-section-title">
+                <Translate id="playground.results.issues">Check issues</Translate>{' '}
+                <span className="cs-count">{checkResult.issues.length}</span>
+              </div>
+              {checkResult.issues.length > 0 ? (
+                checkResult.issues.map((issue, i) => renderIssueCard(`issue-${i}`, issue))
+              ) : (
+                <div className="cs-hint">
+                  <Translate id="playground.results.noIssues">
+                    no issues — the check gate is clean
+                  </Translate>
+                </div>
+              )}
+            </div>
+
+            {evidence.length > 0 && (
+              <div className="cs-section">
+                <div className="cs-section-title">
+                  <Translate id="playground.results.evidence">Call-site evidence</Translate>{' '}
+                  <span className="cs-count">{evidence.length}</span>
+                </div>
+                {evidence.map((r, i) =>
+                  renderObservationCard(
+                    `evidence-${i}`,
+                    `${r.name} — ${r.fnName}`,
+                    r.args.map((a) => fmtShape(a)).join(', '),
+                    fmtShape(r.result),
+                    isPrecise(fmtShape(r.result)),
+                  ),
+                )}
+              </div>
+            )}
+
+            {debugCases.length > 0 && (
+              <div className="cs-section cs-debug-section">
+                <div className="cs-section-title">
+                  <Translate id="playground.results.debug">
+                    Debug witnesses · optional (@nudo:case)
+                  </Translate>
+                </div>
+                {cases.length > 0 && (
+                  <select
+                    value={safeCaseIndex}
+                    onChange={(e) => setActiveCaseIndex(parseInt(e.target.value))}
+                    className="case-select cs-debug-select"
+                  >
+                    {cases.map((c, i) => (
+                      <option key={i} value={i}>
+                        <Translate
+                          id="playground.caseLabel"
+                          values={{ index: i + 1, name: c.name, args: c.args.map((a) => fmtShape(a)).join(', ') }}
+                        >
+                          {`Case {index}: "{name}" ({args})`}
+                        </Translate>
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <div className="cs-contract-note">
+                  <Translate id="playground.results.debugNote">
+                    Scenario debugging only — @nudo:case is not a contract obligation.
+                  </Translate>
+                </div>
+                {activeDebug &&
+                  renderObservationCard(
+                    'debug-active',
+                    `${activeDebug.name} — ${activeDebug.fnName}`,
+                    activeDebug.args.map((a) => fmtShape(a)).join(', '),
+                    fmtShape(activeDebug.result),
+                    isPrecise(fmtShape(activeDebug.result)),
+                    true,
+                  )}
+              </div>
+            )}
+          </>
+        )}
+        {!checkError && !checkResult && (
+          <div className="cs-hint">
+            <Translate id="playground.hint.observe">Running check…</Translate>
+          </div>
+        )}
+        {renderTscSection()}
+      </>
+    );
+  };
+
   return (
     <div className="cs-playground">
         <h1>Nudo Playground</h1>
         <p className="cs-subtitle">
           <Translate id="playground.subtitle">
-            Welcome back to JavaScript. Observe what your code computes on Abs, and gate contracts
-            sharper than declared types. Hover or tap a line for term / pred / conf and sidecar
-            contracts.
+            Contracts first: write plain JavaScript plus optional @nudo:contract or sidecar
+            contracts. Check shows the contract surface (handwritten · generated · implicit),
+            actual ⊭ expected issues, and the call-site evidence behind implicit contracts.
+            Hover any identifier for term / pred / conf.
           </Translate>
         </p>
 
@@ -929,25 +1118,6 @@ export default function PlaygroundApp() {
               </optgroup>
             ))}
           </select>
-
-          {!isCallsiteMode && cases.length > 0 && (
-            <select
-              value={activeCaseIndex}
-              onChange={(e) => setActiveCaseIndex(parseInt(e.target.value))}
-              className="case-select"
-            >
-              {cases.map((c, i) => (
-                <option key={i} value={i}>
-                  <Translate
-                    id="playground.caseLabel"
-                    values={{ index: i + 1, name: c.name, args: c.args.map(a => fmtShape(a)).join(', ') }}
-                  >
-                    {`Case {index}: "{name}" ({args})`}
-                  </Translate>
-                </option>
-              ))}
-            </select>
-          )}
 
           <button onClick={copyLink} className="share-button">
             {copied
@@ -985,10 +1155,10 @@ export default function PlaygroundApp() {
             </span>
           )}
 
-          <button onClick={runObserve} disabled={isRunning} className="run-button">
+          <button onClick={runCheckNow} disabled={isRunning} className="run-button">
             {isRunning
-              ? <Translate id="playground.observing">Observing…</Translate>
-              : <Translate id="playground.observe">Observe</Translate>}
+              ? <Translate id="playground.observing">Checking…</Translate>
+              : <Translate id="playground.observe">Check</Translate>}
           </button>
         </div>
 
@@ -996,12 +1166,13 @@ export default function PlaygroundApp() {
           <>
             <div className="cs-explainer">
               <strong>
-                <Translate id="playground.explainerLead">Call-Site Discovery.</Translate>
+                <Translate id="playground.explainerLead">Call-site contracts.</Translate>
               </strong>{' '}
               <Translate id="playground.explainer">
-                The library (left) ships without type annotations. Nudo evaluates the usage site
-                (right), records the argument and result types of every real call, and
-                re-synthesizes a precise signature — no inference-time unknowns left.
+                The library (left) stays plain JavaScript. Calls in the usage site (right) are
+                evidence: Nudo folds each real call into parameter and return domains and renders
+                the implicit contract. Add a sidecar or @nudo:contract to turn observation into an
+                obligation.
               </Translate>
             </div>
 
@@ -1035,11 +1206,7 @@ export default function PlaygroundApp() {
                     path={`/playground/${preset.id}/${preset.testFile}`}
                     beforeMount={handleEditorBeforeMount}
                     value={testCode}
-                    onChange={(value) => {
-                      const next = value || '';
-                      setTestCode(next);
-                      void runCallsiteDiscovery(next, preset);
-                    }}
+                    onChange={(value) => setTestCode(value || '')}
                     onMount={handleEditorDidMount}
                     theme={editorTheme}
                     options={editorOptions(false)}
@@ -1053,75 +1220,68 @@ export default function PlaygroundApp() {
                 <div className="cs-error"><Translate id="playground.error" values={{ message: callsiteResult.error }}>{`Error: {message}`}</Translate></div>
               )}
 
-              {callsiteResult && callsiteResult.records.length > 0 && (
-                <div className="cs-section">
-                  <div className="cs-section-title">
-                    <Translate id="playground.results.discovered">Discovered call records</Translate> <span className="cs-count">{callsiteResult.records.length}</span>
-                  </div>
-                  {callsiteResult.records.map((r, i) =>
-                    renderCaseCard(
-                      `rec-${i}`,
-                      r.internal
-                        ? `internal · util.js:${r.line ?? '?'}`
-                        : `call@test.js:${r.line ?? '?'}`,
-                      r.args.map(a => fmtShape(a)).join(', '),
-                      fmtShape(r.result),
-                      isPrecise(fmtShape(r.result)),
-                      false,
-                    ),
-                  )}
-                </div>
-              )}
-
-              {callsiteResult && callsiteResult.before !== null && (
-                <div className="cs-section">
-                  <div className="cs-section-title"><Translate id="playground.results.synth">Synthesized signature</Translate></div>
-                  <div className="cs-synth">
-                    <div className="cs-synth-card cs-unknown">
-                      <div className="cs-synth-label"><Translate id="playground.results.before">Before · entry-only analysis</Translate></div>
-                      {renderCaseCard(
-                        'before',
-                        preset.exportName,
-                        callsiteResult.beforeArgs.map(a => fmtShape(a)).join(', '),
-                        fmtShape(callsiteResult.before),
-                        isPrecise(fmtShape(callsiteResult.before)),
-                        false,
-                      )}
-                    </div>
-                    <div className="cs-synth-arrow">&#10132;</div>
-                    <div className="cs-synth-card cs-precise-frame">
-                      <div className="cs-synth-label">
-                        <Translate
-                          id="playground.results.after"
-                          values={{ source: callsiteResult.afterSource || 'call record' }}
-                        >
-                          {`After · injected from {source}`}
+              {callsiteResult && !callsiteResult.error && (
+                <>
+                  {callsiteResult.implicitContract && (
+                    <div className="cs-section">
+                      <div className="cs-section-title">
+                        <Translate id="playground.results.implicitContract">
+                          Implicit contract from call sites
                         </Translate>
                       </div>
-                      {callsiteResult.after !== null
-                        ? renderCaseCard(
-                            'after',
-                            preset.exportName,
-                            (callsiteResult.afterArgs ?? []).map(a => fmtShape(a)).join(', '),
-                            fmtShape(callsiteResult.after),
-                            isPrecise(fmtShape(callsiteResult.after)),
-                            false,
-                          )
-                        : <div className="cs-type-unknown"><Translate id="playground.results.afterMissing">no usage-site call found</Translate></div>}
+                      {renderContractCard({
+                        key: 'implicit-contract',
+                        name: preset.exportName,
+                        tier: 'implicit',
+                        params: callsiteResult.implicitContract.params,
+                        returns: callsiteResult.implicitContract.returns,
+                      })}
+                      <div className="cs-contract-note">
+                        <Translate
+                          id="playground.results.implicitNote"
+                          values={{
+                            count: callsiteResult.records.filter((r) => !r.internal).length,
+                          }}
+                        >
+                          {
+                            'Observed from {count} usage-site calls. Add a sidecar or @nudo:contract to turn this observation into an obligation.'
+                          }
+                        </Translate>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {callsiteResult && !callsiteResult.error && callsiteResult.records.length === 0 && (
-                <div className="cs-hint">
-                  <Translate
-                    id="playground.hint.noRecords"
-                    values={{ exportName: preset.exportName }}
-                  >
-                    {`No call records collected — make sure the usage site imports ./util and calls {exportName}.`}
-                  </Translate>
-                </div>
+                  {callsiteResult.records.length > 0 && (
+                    <div className="cs-section">
+                      <div className="cs-section-title">
+                        <Translate id="playground.results.evidence">Call-site evidence</Translate>{' '}
+                        <span className="cs-count">{callsiteResult.records.length}</span>
+                      </div>
+                      {callsiteResult.records.map((r, i) =>
+                        renderObservationCard(
+                          `rec-${i}`,
+                          r.internal
+                            ? `internal · util.js:${r.line ?? '?'}`
+                            : `call@test.js:${r.line ?? '?'}`,
+                          r.args.map((a) => fmtShape(a)).join(', '),
+                          fmtShape(r.result),
+                          isPrecise(fmtShape(r.result)),
+                        ),
+                      )}
+                    </div>
+                  )}
+
+                  {callsiteResult.records.length === 0 && (
+                    <div className="cs-hint">
+                      <Translate
+                        id="playground.hint.noRecords"
+                        values={{ exportName: preset.exportName }}
+                      >
+                        {`No call records collected — make sure the usage site imports ./util and calls {exportName}.`}
+                      </Translate>
+                    </div>
+                  )}
+                </>
               )}
 
               {renderTscSection()}
@@ -1137,9 +1297,9 @@ export default function PlaygroundApp() {
               </strong>{' '}
               <Translate id="playground.sidecarExplainer">
                 The source (left) stays plain JavaScript — zero annotations. The .nudo.js sidecar
-                (right) declares the obligation; Nudo binds it by file adjacency and gates every
-                call site through check. scale(0) reports actual ⊭ expected — fix the call or
-                relax the contract.
+                (right) declares obligations; Nudo binds it by file adjacency and gates every call
+                site through check. Results show the contract surface and actual ⊭ expected
+                issues — fix the call or relax the contract.
               </Translate>
             </div>
 
@@ -1178,7 +1338,7 @@ export default function PlaygroundApp() {
                     onChange={(value) => {
                       const next = value || '';
                       setSidecarCode(next);
-                      // 立即重注册：主编辑器悬停/inlay 与下次 Observe 都读到最新契约
+                      // 立即重注册：主编辑器悬停/inlay 与下次检查都读到最新契约
                       setPlaygroundSidecar(preset.sidecarFile, next);
                     }}
                     onMount={handleEditorDidMount}
@@ -1190,61 +1350,7 @@ export default function PlaygroundApp() {
             </div>
 
             <div className="cs-results">
-              {checkError && (
-                <div className="cs-error"><Translate id="playground.error" values={{ message: checkError }}>{`Error: {message}`}</Translate></div>
-              )}
-
-              {!checkError && checkResult && (
-                <>
-                  <div className={`cs-check-status ${checkResult.ok ? 'cs-check-ok' : 'cs-check-fail'}`}>
-                    {checkResult.ok
-                      ? <Translate id="playground.check.ok">OK</Translate>
-                      : <Translate id="playground.check.failed">FAILED</Translate>}
-                    {'  '}
-                    {checkResult.summary.errors} error · {checkResult.summary.warnings} warning ·{' '}
-                    {checkResult.summary.infos} info · {checkResult.summary.functions} fn
-                  </div>
-
-                  {checkResult.signatures.length > 0 && (
-                    <div className="cs-section">
-                      <div className="cs-section-title">
-                        <Translate id="playground.results.signatures">Signatures</Translate>{' '}
-                        <span className="cs-count">{checkResult.signatures.length}</span>
-                      </div>
-                      {checkResult.signatures.map((s, i) =>
-                        renderCaseCard(
-                          `sig-${i}`,
-                          s.name,
-                          (s.paramTypes ?? s.params.map(() => 'any')).join(', '),
-                          s.display,
-                          isPrecise(s.display),
-                          false,
-                        ),
-                      )}
-                    </div>
-                  )}
-
-                  <div className="cs-section">
-                    <div className="cs-section-title">
-                      <Translate id="playground.results.issues">Issues</Translate>{' '}
-                      <span className="cs-count">{checkResult.issues.length}</span>
-                    </div>
-                    {checkResult.issues.length > 0 ? (
-                      checkResult.issues.map((issue, i) => renderIssueCard(`issue-${i}`, issue))
-                    ) : (
-                      <div className="cs-hint">
-                        <Translate id="playground.results.noIssues">no issues — every call site satisfies the sidecar</Translate>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-
-              {!checkError && !checkResult && (
-                <div className="cs-hint"><Translate id="playground.hint.observe">Click "Observe" to see inference results.</Translate></div>
-              )}
-
-              {renderTscSection()}
+              {renderContractResults()}
             </div>
           </>
         )}
@@ -1273,39 +1379,11 @@ export default function PlaygroundApp() {
               </div>
               <div className="cs-pane">
                 <div className="cs-pane-header">
-                  <span className="cs-pane-file"><Translate id="playground.pane.results">results</Translate></span>
-                  <span className="cs-pane-tag"><Translate id="playground.tag.liveResults">live results</Translate></span>
+                  <span className="cs-pane-file"><Translate id="playground.pane.results">contract &amp; check</Translate></span>
+                  <span className="cs-pane-tag"><Translate id="playground.tag.liveResults">live check</Translate></span>
                 </div>
                 <div className="cs-results-pane">
-                  {singleError && <div className="cs-error"><Translate id="playground.error" values={{ message: singleError }}>{`Error: {message}`}</Translate></div>}
-                  {!singleError && !singleResults && (
-                    <div className="cs-hint"><Translate id="playground.hint.observe">Click "Observe" to see inference results.</Translate></div>
-                  )}
-                  {!singleError && singleResults && singleResults.length === 0 && (
-                    <div className="cs-hint">
-                      <Translate id="playground.hint.noCases">
-                        No call sites or cases found. Add a call site, or pick a Contracts &amp; Observe preset.
-                      </Translate>
-                    </div>
-                  )}
-                  {!singleError && singleResults && singleResults.length > 0 && (
-                    <div className="cs-section">
-                      <div className="cs-section-title">
-                        <Translate id="playground.results.caseResults">Case results</Translate> <span className="cs-count">{singleResults.length}</span>
-                      </div>
-                      {singleResults.map((r, i) =>
-                        renderCaseCard(
-                          `case-${i}`,
-                          `case "${r.name}" — ${r.fnName}`,
-                          r.args.map(a => fmtShape(a)).join(', '),
-                          fmtShape(r.result),
-                          isPrecise(fmtShape(r.result)),
-                          i === activeCaseIndex,
-                        ),
-                      )}
-                    </div>
-                  )}
-                  {renderTscSection()}
+                  {renderContractResults()}
                 </div>
               </div>
             </div>

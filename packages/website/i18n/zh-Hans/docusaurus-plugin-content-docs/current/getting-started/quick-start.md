@@ -8,7 +8,7 @@ description: "在普通 JavaScript 上门禁签名与用例——npx nudojs chec
 
 更想在浏览器里试？打开 [Playground](/playground)。
 
-![Nudo Playground 展示 scale 的两个精确 case 结果](/img/quickstart-playground.png)
+![Nudo Playground 展示契约表面、检查门禁与调用点证据](/img/quickstart-playground.png)
 
 :::tip 30 秒，不开仓库
 直接对任何一份**你信任的** JavaScript 文件粘贴：

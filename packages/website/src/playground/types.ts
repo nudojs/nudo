@@ -49,8 +49,15 @@ export interface DiscoveredCall {
   result: Abs;
 }
 
+export interface ImplicitContractDisplay {
+  params: Array<{ name: string; display: string }>;
+  returns?: string;
+}
+
 export interface CallsiteResult {
   records: DiscoveredCall[];
+  /** Aggregated implicit contract observed from usage-site calls. */
+  implicitContract: ImplicitContractDisplay | null;
   beforeArgs: Abs[];
   before: Abs | null;
   afterArgs: Abs[] | null;

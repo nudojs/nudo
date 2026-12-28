@@ -4,10 +4,11 @@ import {
   callTranspiledExportFull,
   setEvalCallCollector,
   abs as makeAbs,
+  formatShape,
   type Abs,
   type AbsModuleExports,
 } from '@nudojs/core';
-import type { CallsiteResult } from './types';
+import type { CallsiteResult, ImplicitContractDisplay } from './types';
 
 /** Lines in the usage-site file where `name` is invoked — a record on one of
  * these lines is a usage-site call; anything else is a library-internal
@@ -38,6 +39,80 @@ export function findUsageCallLines(ast: unknown, name: string): Set<number> {
   return lines;
 }
 
+function paramNameOf(node: any, index: number): string {
+  if (!node || typeof node !== 'object') return `arg${index + 1}`;
+  if (node.type === 'Identifier' && typeof node.name === 'string') return node.name;
+  if (node.type === 'AssignmentPattern') return paramNameOf(node.left, index);
+  if (node.type === 'RestElement') return `...${paramNameOf(node.argument, index)}`;
+  return `arg${index + 1}`;
+}
+
+/** Read declared parameter names from the library AST; fall back to positional names. */
+function extractParamNames(
+  program: any,
+  exportName: string,
+  fallbackCount: number,
+): string[] {
+  const paramsOf = (decl: any): any[] | undefined => {
+    if (!decl || typeof decl !== 'object') return undefined;
+    if (decl.type === 'FunctionDeclaration' && decl.id?.name === exportName) {
+      return Array.isArray(decl.params) ? decl.params : [];
+    }
+    if (decl.type === 'VariableDeclaration') {
+      for (const declarator of decl.declarations ?? []) {
+        if (
+          declarator?.id?.type === 'Identifier' &&
+          declarator.id.name === exportName &&
+          (declarator.init?.type === 'ArrowFunctionExpression' ||
+            declarator.init?.type === 'FunctionExpression')
+        ) {
+          return Array.isArray(declarator.init.params) ? declarator.init.params : [];
+        }
+      }
+    }
+    return undefined;
+  };
+  const body = program?.body;
+  if (Array.isArray(body)) {
+    for (const stmt of body) {
+      const decl =
+        stmt?.type === 'ExportNamedDeclaration' ||
+        stmt?.type === 'ExportDefaultDeclaration'
+          ? stmt.declaration
+          : stmt;
+      const params = paramsOf(decl);
+      if (params) return params.map((param, i) => paramNameOf(param, i));
+    }
+  }
+  return Array.from({ length: fallbackCount }, (_, i) => `arg${i + 1}`);
+}
+
+function displayDomain(absList: Abs[]): string {
+  const values: string[] = [];
+  for (const abs of absList) {
+    const text = formatShape(abs);
+    if (!values.includes(text)) values.push(text);
+  }
+  return values.join(' | ');
+}
+
+function buildImplicitContract(
+  records: CallsiteResult['records'],
+  paramNames: string[],
+): ImplicitContractDisplay | null {
+  const external = records.filter((r) => !r.internal);
+  if (external.length === 0) return null;
+  return {
+    params: paramNames.map((name, i) => {
+      const args = external
+        .map((r) => r.args[i])
+        .filter((arg): arg is Abs => arg !== undefined);
+      return { name, display: args.length > 0 ? displayDomain(args) : 'any' };
+    }),
+    returns: displayDomain(external.map((r) => r.result)) || undefined,
+  };
+}
+
 export function discoverCallsites(
   libCode: string,
   testCode: string,
@@ -47,6 +122,7 @@ export function discoverCallsites(
   const unknownAbs = (): Abs => makeAbs({ k: "unknown" }, undefined, undefined, "partial");
   const result: CallsiteResult = {
     records: [],
+    implicitContract: null,
     beforeArgs: Array.from({ length: paramCount }, () => unknownAbs()),
     before: null,
     afterArgs: null,
@@ -104,13 +180,33 @@ export function discoverCallsites(
   const relevant = records.filter((r) => r.fnName === exportName);
 
   const usageLines = findUsageCallLines(testProgram, exportName);
-  result.records = relevant.map((r) => ({
-    fnName: r.fnName,
-    line: r.callLoc?.line,
-    internal: !(r.callLoc?.line !== undefined && usageLines.has(r.callLoc.line)),
-    args: r.args,
-    result: r.threw ? makeAbs({ k: "never" }, undefined, undefined, "exact") : r.result,
-  }));
+  result.records = relevant.map((r) => {
+    let resultAbs = r.threw
+      ? makeAbs({ k: "never" }, undefined, undefined, "exact")
+      : r.result;
+    // The usage-site run injects a placeholder export binding, so its call
+    // collector reports unknown results. Replay each call against the
+    // analyzed library to keep the evidence rows contract-grade.
+    if (lievalRun && !r.threw) {
+      try {
+        const hydrated = callTranspiledExportFull(lievalRun, exportName, r.args);
+        if (hydrated.result) resultAbs = hydrated.result;
+      } catch {
+        // Keep the recorded result when replay is not possible.
+      }
+    }
+    return {
+      fnName: r.fnName,
+      line: r.callLoc?.line,
+      internal: !(r.callLoc?.line !== undefined && usageLines.has(r.callLoc.line)),
+      args: r.args,
+      result: resultAbs,
+    };
+  });
+  result.implicitContract = buildImplicitContract(
+    result.records,
+    extractParamNames(libProgram, exportName, paramCount),
+  );
 
   // Signature synthesis: entry-only (all params unknown) vs the injection of
   // the first usage-site record's argument types.

@@ -1,8 +1,8 @@
 import type { Preset } from './types';
 
-export const GROUP_CONTRACTS = 'Contracts & Observe';
-export const GROUP_BASIC = 'Basic Examples';
-export const GROUP_CALLSITE = 'Call-Site Discovery';
+export const GROUP_CONTRACTS = 'Contracts & Check';
+export const GROUP_BASIC = 'Language Examples';
+export const GROUP_CALLSITE = 'Call-site Contracts';
 export const GROUP_SEMANTICS = 'Language Semantics';
 
 // 预设名/分组名的 i18n 文案在 preset-labels.ts（那才是唯一依赖 @docusaurus/Translate
@@ -13,7 +13,7 @@ export const presets: Preset[] = [
     mode: 'single',
     group: GROUP_CONTRACTS,
     id: 'refine-positive',
-    name: 'Contracts — check a constraint',
+    name: 'Start here — contract + check',
     code: `/// @nudo:import { positive } from "./shapes.nudo.js"
 // virtual template: positive = number().gt(0)
 
@@ -26,14 +26,32 @@ export function needsPositive(x) {
 
 needsPositive(3);
 needsPositive(42);
-needsPositive(-1);
-// Hover x: contract is x > 0; -1 is call-site evidence that violates check`,
+needsPositive(-1); // ⊭ x > 0 → check gate error
+// Contract surface shows handwritten (x: number().gt(0)); evidence shows each call`,
+  },
+  {
+    mode: 'single',
+    group: GROUP_CONTRACTS,
+    id: 'contract-pass',
+    name: 'Passing check — contract satisfied',
+    code: `/// @nudo:import { positive, percent } from "./shapes.nudo.js"
+/**
+ * @nudo:contract price positive
+ * @nudo:contract rate percent
+ */
+export function applyDiscount(price, rate) {
+  return price - price * rate;
+}
+
+applyDiscount(100, 20);
+applyDiscount(50, 10);
+// Every call satisfies the handwritten contract: check gate is green`,
   },
   {
     mode: 'single',
     group: GROUP_CONTRACTS,
     id: 'observe-scale',
-    name: 'Start here — observe values',
+    name: 'Observe — call sites are evidence',
     code: `// Call sites are evidence: each call folds to its own concrete result.
 export function scale(x) {
   return x + 1;
@@ -51,7 +69,7 @@ area(3, 4);`,
     mode: 'single',
     group: GROUP_CONTRACTS,
     id: 'debug-case',
-    name: 'Debug case — concrete witness only',
+    name: 'Debug witness — @nudo:case is optional',
     code: `/**
  * @nudo:case "premium discount" (100, 0.2)
  * @nudo:case "small order" (10, 0.1)
@@ -64,7 +82,7 @@ export function discount(price, rate) {
     mode: 'sidecar',
     group: GROUP_CONTRACTS,
     id: 'sidecar-scale',
-    name: 'Sidecar — calc.nudo.js gate',
+    name: 'Sidecar contract — gate call sites',
     mainFile: 'calc.js',
     mainCode: `export function scale(x) {
   return x + 1;
@@ -227,7 +245,7 @@ handleEvent({ type: "ping" });` },
     mode: 'callsite',
     group: GROUP_CALLSITE,
     id: 'cs-formatname',
-    name: 'formatName — first precise signature',
+    name: 'formatName — implicit contract from call sites',
     libFile: 'util.js',
     libCode: `export function formatName(first, last) {
   return first.charAt(0) + ". " + last;
@@ -244,7 +262,7 @@ const grace = formatName('Grace', 'Hopper');`,
     mode: 'callsite',
     group: GROUP_CALLSITE,
     id: 'cs-wait',
-    name: 'wait — Promise resolve scan',
+    name: 'wait — Promise observed contract',
     libFile: 'util.js',
     libCode: `export function wait(fn) {
   return new Promise((resolve) => resolve(fn()));
@@ -261,7 +279,7 @@ const q = wait(() => 42);`,
     mode: 'callsite',
     group: GROUP_CALLSITE,
     id: 'cs-uniq',
-    name: 'uniq — Set iteration',
+    name: 'uniq — Set iteration contract',
     libFile: 'util.js',
     libCode: `export function uniq(items) {
   const seen = new Set();
@@ -286,7 +304,7 @@ const ids = uniq([3, 1, 3]);`,
     mode: 'callsite',
     group: GROUP_CALLSITE,
     id: 'cs-flat',
-    name: 'flat — recursive calls + self-calls',
+    name: 'flatten — recursive call contract',
     libFile: 'util.js',
     libCode: `export function flatten(items, out = []) {
   for (const item of items) {

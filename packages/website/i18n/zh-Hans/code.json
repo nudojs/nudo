@@ -705,16 +705,16 @@
     "message": "需要改进"
   },
   "playground.subtitle": {
-    "message": "欢迎重回 JS 世界。观察你的代码在 Abs 上计算出的结果，并用比声明类型更精确的契约做门禁。悬停或点击一行查看 term / pred / conf 与侧车契约。"
+    "message": "以契约为中心：写纯 JavaScript，并按需添加 @nudo:contract 或侧车契约。Check 展示契约表面（手写 · 生成 · 隐式）、actual ⊭ expected 问题，以及隐式契约背后的调用点证据。悬停标识符查看 term / pred / conf。"
   },
   "playground.group.contracts": {
-    "message": "契约与观察"
+    "message": "契约与检查"
   },
   "playground.group.basic": {
-    "message": "基础示例"
+    "message": "语言示例"
   },
   "playground.group.callsite": {
-    "message": "调用点发现"
+    "message": "调用点契约"
   },
   "playground.group.semantics": {
     "message": "语言语义"
@@ -747,13 +747,13 @@
     "message": "tsc 面板不可用——monaco TypeScript 语言服务未加载"
   },
   "playground.observing": {
-    "message": "观察中…"
+    "message": "检查中…"
   },
   "playground.observe": {
-    "message": "观察"
+    "message": "检查"
   },
   "playground.explainer": {
-    "message": "左侧库不带类型注解发布。Nudo 求值右侧使用处，记录每次真实调用的实参/结果类型，并重新合成精确签名——不留下任何推理期 unknown。"
+    "message": "左侧库保持纯 JavaScript。右侧使用处的真实调用就是证据：Nudo 把每次调用折叠成参数域与返回域，渲染为隐式契约；添加侧车或 @nudo:contract 即可把观察提升为义务。"
   },
   "playground.tag.libReadOnly": {
     "message": "库 · 只读"
@@ -768,10 +768,10 @@
     "message": "点击 Observe"
   },
   "playground.pane.results": {
-    "message": "结果"
+    "message": "契约与检查"
   },
   "playground.tag.liveResults": {
-    "message": "实时结果"
+    "message": "实时检查"
   },
   "playground.loadingEditor": {
     "message": "编辑器加载中…"
@@ -798,10 +798,10 @@
     "message": "没有收集到调用记录——确认使用处 import 了 ./util 并调用了 {exportName}。"
   },
   "playground.hint.observe": {
-    "message": "点击 \"Observe\" 查看推断结果。"
+    "message": "正在运行检查…"
   },
   "playground.hint.noCases": {
-    "message": "未找到调用点或用例。添加一个调用点，或选择「契约与观察」预设。"
+    "message": "尚无调用点或用例。添加调用点，或选择「契约与检查」预设。"
   },
   "playground.results.caseResults": {
     "message": "用例结果"
@@ -810,7 +810,7 @@
     "message": "Playground 加载中…"
   },
   "playground.metaDescription": {
-    "message": "Nudo Playground — 执行 JavaScript、观察中间值"
+    "message": "Nudo Playground — 纯 JavaScript 上的契约表面、检查门禁与调用点证据"
   },
   "theme.DocItem.agent.copyMarkdown": {
     "message": "复制为 Markdown"
@@ -828,13 +828,13 @@
     "message": "面向 agent：每个页面都在同路径旁挂一份原始 markdown（URL 加 .md）。"
   },
   "playground.explainerLead": {
-    "message": "调用点发现。"
+    "message": "调用点契约。"
   },
   "playground.sidecarLead": {
     "message": "侧车契约。"
   },
   "playground.sidecarExplainer": {
-    "message": "左侧源码保持纯 JavaScript——零注解。右侧 .nudo.js 侧车声明义务；Nudo 按文件邻接绑定它，并经 check 门禁每个调用点。scale(0) 会报告 actual ⊭ expected——修调用，或放宽契约。"
+    "message": "左侧源码保持纯 JavaScript——零注解。右侧 .nudo.js 侧车声明义务；Nudo 按文件邻接绑定它，并经 check 门禁每个调用点。结果区展示契约表面与 actual ⊭ expected 问题。"
   },
   "playground.tag.mainEditable": {
     "message": "源码 · 可编辑"
@@ -852,22 +852,22 @@
     "message": "签名"
   },
   "playground.results.issues": {
-    "message": "问题"
+    "message": "检查问题"
   },
   "playground.results.noIssues": {
-    "message": "无问题——所有调用点都满足侧车契约"
+    "message": "无问题——检查门禁通过"
   },
   "playground.preset.refine-positive.name": {
-    "message": "契约检查 — 校验约束"
+    "message": "从这里开始 — 契约与检查"
   },
   "playground.preset.observe-scale.name": {
-    "message": "从这里开始 — 观察值"
+    "message": "观察 — 调用点即证据"
   },
   "playground.preset.debug-case.name": {
-    "message": "调试用例 — 仅具体见证"
+    "message": "调试见证 — @nudo:case 可选"
   },
   "playground.preset.sidecar-scale.name": {
-    "message": "侧车 — calc.nudo.js 门禁"
+    "message": "侧车契约 — 门禁调用点"
   },
   "playground.preset.basic-subtract.name": {
     "message": "调用点减法"
@@ -921,16 +921,16 @@
     "message": "in 运算符收窄"
   },
   "playground.preset.cs-formatname.name": {
-    "message": "formatName — 首个精确签名"
+    "message": "formatName — 调用点隐式契约"
   },
   "playground.preset.cs-wait.name": {
-    "message": "wait — Promise resolve 扫描"
+    "message": "wait — Promise 观察契约"
   },
   "playground.preset.cs-uniq.name": {
-    "message": "uniq — Set 迭代"
+    "message": "uniq — Set 迭代契约"
   },
   "playground.preset.cs-flat.name": {
-    "message": "flat — 递归调用 + 自调用"
+    "message": "flatten — 递归调用契约"
   },
   "playground.preset.promise-resolve-scan.name": {
     "message": "Promise resolve 扫描"
@@ -964,5 +964,32 @@
   },
   "announcement.releases": {
     "message": "发布记录"
+  },
+  "playground.results.contracts": {
+    "message": "契约表面"
+  },
+  "playground.results.noContracts": {
+    "message": "暂时没有可展示的契约行。"
+  },
+  "playground.results.evidence": {
+    "message": "调用点证据"
+  },
+  "playground.results.debug": {
+    "message": "调试见证 · 可选（@nudo:case）"
+  },
+  "playground.results.debugNote": {
+    "message": "仅用于场景调试——@nudo:case 不构成契约义务。"
+  },
+  "playground.results.implicitContract": {
+    "message": "来自调用点的隐式契约"
+  },
+  "playground.results.implicitNote": {
+    "message": "从 {count} 次使用处调用观察得到。添加侧车或 @nudo:contract，可把该观察提升为契约义务。"
+  },
+  "playground.preset.contract-pass.name": {
+    "message": "检查通过 — 契约满足"
+  },
+  "playground.results.implicitSurfaceNote": {
+    "message": "隐式行只是观察，不是义务——在添加侧车或 @nudo:contract 前，check 仍按入口面把关。"
   }
 }

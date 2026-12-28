@@ -8,7 +8,11 @@ import { formatShape } from "@nudojs/core";
 import { analyzeFile } from "@nudojs/service";
 import { presets } from "../src/playground/presets.ts";
 import type { Preset } from "../src/playground/types.ts";
-import { runPlaygroundCheck, setPlaygroundSidecar } from "../src/playground/engine.ts";
+import {
+  runPlaygroundCheck,
+  runPlaygroundContractSurface,
+  setPlaygroundSidecar,
+} from "../src/playground/engine.ts";
 import { discoverCallsites } from "../src/playground/callsites.ts";
 
 /** 与 PlaygroundApp 同一条执行路径：sidecar 模式先注册虚拟侧车，single 模式清空。 */
@@ -91,6 +95,22 @@ describe("flagship presets keep their documented behaviour", () => {
     expect(violation?.message).toContain("needsPositive[x]");
   });
 
+  it("contract-pass: the handwritten contract satisfies the check gate", async () => {
+    const preset = byId("contract-pass");
+    if (preset.mode !== "single") throw new Error("preset mode changed");
+    setPlaygroundSidecar(null, "");
+    const report = runPlaygroundCheck(preset.code);
+    expect(report.ok).toBe(true);
+    expect(report.summary.errors).toBe(0);
+    const surface = await runPlaygroundContractSurface(preset.code);
+    expect(surface.map((e) => e.fn)).toContain("applyDiscount");
+    expect(surface[0]?.source).toBe("handwritten");
+    expect(surface[0]?.params.map((p) => `${p.name}: ${p.display}`)).toEqual([
+      "price: number().gt(0)",
+      "rate: number().ge(0).le(100)",
+    ]);
+  });
+
   it("observe-scale: both call sites fold to literals", () => {
     const preset = byId("observe-scale");
     if (preset.mode !== "single") throw new Error("preset mode changed");
@@ -133,5 +153,13 @@ describe("flagship presets keep their documented behaviour", () => {
     expect(external.every((r) => r.fnName === preset.exportName)).toBe(true);
     // 使用点收获让原本 any 的参数拿到真实实参形状（示例的卖点）
     expect(result.afterSource.length).toBeGreaterThan(0);
+    // Contract-centric face: call-site evidence aggregates into an implicit contract
+    expect(result.implicitContract).toEqual({
+      params: [
+        { name: "first", display: '"Ada" | "Grace"' },
+        { name: "last", display: '"Lovelace" | "Hopper"' },
+      ],
+      returns: '"A. Lovelace" | "G. Hopper"',
+    });
   });
 });

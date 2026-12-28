@@ -4,6 +4,7 @@ import {
   type CheckReport,
 } from '@nudojs/core';
 import { collectAbsInlays, type AbsInlay } from '@nudojs/core/internal';
+import { contractSurface } from '@nudojs/service/emit';
 import type { CaseInfo } from './types';
 import {
   PLAYGROUND_FILE,
@@ -47,7 +48,7 @@ export function extractCases(code: string): CaseInfo[] {
 // ---------------------------------------------------------------------------
 
 /**
- * Sidecar 模式的 Observe：对主源码跑真实 check 门禁。
+ * Sidecar 模式的检查：对主源码跑真实 check 门禁。
  * checkSource 经 PLAYGROUND_LOAD_OPTS 的 loadModule 读到注册的侧车内容
  * （ambient 同名绑定 + 显式 `./x.nudo.js` import），产出签名表与
  * `actual ⊭ expected` 契约违规报告——与 `nudo check` 同一执法路径。
@@ -56,6 +57,19 @@ export function runPlaygroundCheck(source: string): CheckReport {
   return checkSource(PLAYGROUND_FILE, source, undefined, {
     loadModule: playgroundLoadModule,
     fromFile: PLAYGROUND_FILE,
+    autoBind: true,
+  });
+}
+
+/**
+ * Playground contract surface：与 `nudo contract` 同源的逐函数契约分层行
+ * （handwritten / generated / implicit + 约束 DSL）。单一入口返回给 UI，
+ * 让 Playground 展示契约表面而不是把用例列表当主结果。
+ */
+export function runPlaygroundContractSurface(source: string) {
+  return contractSurface(PLAYGROUND_FILE, {
+    source,
+    loadModule: playgroundLoadModule,
     autoBind: true,
   });
 }
