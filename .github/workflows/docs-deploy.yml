@@ -7,6 +7,13 @@ on:
     branches: [main]
     paths:
       - 'packages/website/**'
+      # Website Playground 的 webpack alias 直接把以下 workspace 包映射到
+      # src（不走 dist）：改这些包同样会改变部署站点里的 Playground 行为。
+      - 'packages/core/**'
+      - 'packages/lsp/**'
+      - 'packages/parser/**'
+      - 'packages/service/**'
+      - 'packages/env/**'
       - 'docs/**'
       - 'README.md'
       - 'package.json'
