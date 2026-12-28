@@ -340,6 +340,61 @@ export const decide = fn(
     // 局部（非形参）仍 fail-closed null（诚实无信息）
     expect(getHoverAtPosition("/t/local-null.js", local, 2, 8)).toBeNull();
   });
+
+  it("unconstrained param narrows inside typeof / Array.isArray true branches", () => {
+    const src = [
+      "export function label(input) {",
+      '  if (typeof input === "string") return input.trim();',
+      '  if (typeof input === "number") return input.toFixed(1);',
+      '  if (Array.isArray(input)) return input.join("-");',
+      '  return "unknown";',
+      "}",
+    ].join("\n");
+    const opts = { identAbsMultiline: true };
+    const colOf = (line: string, text: string) => line.indexOf(text);
+
+    // 分支体内：typeof / Array.isArray 真分支把未约束的 any 窄化为具体形
+    const str = getHoverAtPosition(
+      "/t/param-flow.js",
+      src,
+      2,
+      colOf(src.split("\n")[1]!, "input.trim"),
+      undefined,
+      opts,
+    );
+    expect(str?.typeText).toBe("input: string");
+    expect(str?.absMultiline).toContain('pred: typeof input = "string"');
+
+    const num = getHoverAtPosition(
+      "/t/param-flow.js",
+      src,
+      3,
+      colOf(src.split("\n")[2]!, "input.toFixed"),
+      undefined,
+      opts,
+    );
+    expect(num?.typeText).toBe("input: number");
+
+    const arr = getHoverAtPosition(
+      "/t/param-flow.js",
+      src,
+      4,
+      colOf(src.split("\n")[3]!, "input.join"),
+      undefined,
+      opts,
+    );
+    expect(arr?.typeText).toBe("input: any[]");
+    expect(arr?.absMultiline).toContain("term: input");
+
+    // 守卫表达式自身 / 声明位尚未进入真分支 ⇒ 仍为 any
+    const testExpr = getHoverAtPosition(
+      "/t/param-flow.js",
+      src,
+      2,
+      colOf(src.split("\n")[1]!, "input"),
+    );
+    expect(testExpr?.typeText).toBe("input: any");
+  });
 });
 
 describe("getHoverAtPosition body locals & refs (case fn no longer dead)", () => {

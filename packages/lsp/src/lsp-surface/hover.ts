@@ -13,6 +13,9 @@ import type { File, Node } from "@babel/types";
 import { readFileSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import {
+  abs,
+  and,
+  anyAbs,
   checkSource,
   formatAbs,
   formatAbsMultiline,
@@ -22,11 +25,16 @@ import {
   generalizeFromAst,
   contractTierOf,
   pTrue,
+  ptypeof,
   type Abs,
   type ContractSource,
   type ContractTierOpts,
   type NudoSig,
   type PolyFn,
+  type Pred,
+  type PrimName,
+  type Term,
+  type TypeofName,
 } from "@nudojs/core";
 import { extractDirectivesQuiet, parse } from "@nudojs/parser";
 import {
@@ -38,7 +46,7 @@ import {
 } from "@nudojs/service";
 import { formatEntryParamShape, formatThrowsAbs } from "@nudojs/core/internal";
 import type { RunTranspiledOptions } from "@nudojs/core/exec";
-import { flowFactsAt } from "./facts.ts";
+import { flowFactsAt, type FlowFacts } from "./facts.ts";
 import { narrowByDiscriminant } from "./narrowing.ts";
 import {
   findEnclosingFunction,
@@ -749,7 +757,30 @@ export function getHoverAtPosition(
           };
         }
         const paramHit = gEnc ? projectParamAbs(gEnc, ident) : undefined;
-        if (paramHit) return attachIntension(identHover(paramHit));
+        if (paramHit) {
+          const flowNarrowed =
+            encFn &&
+            file &&
+            (paramHit.shape.k === "any" || paramHit.shape.k === "unknown")
+              ? narrowParamByFlowFacts(
+                  paramHit,
+                  ident,
+                  flowFactsAt(encFn.node, file, ident, line, column),
+                )
+              : undefined;
+          if (flowNarrowed) {
+            const typeText = `${ident}: ${formatShapeForIde(flowNarrowed, {
+              maxDepth: 4,
+              pretty: true,
+            })}`;
+            return {
+              typeText,
+              abs: typeText,
+              ...withIdentDetail(flowNarrowed, ident),
+            };
+          }
+          return attachIntension(identHover(paramHit));
+        }
       }
     }
     // —— A2. 作用域内局部量（Bug 33）：引擎重放声明位 Abs，与补全的绑定
@@ -865,6 +896,60 @@ export function getHoverAtPosition(
     });
   }
   return null;
+}
+
+/** `typeof` 守卫可正向窄化的 prim 形（object/function/undefined 不在此列） */
+const FLOW_TYPEOF_PRIMS: ReadonlySet<string> = new Set([
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "symbol",
+]);
+
+/**
+ * 无契约形参的真分支流窄化：`if (typeof input === "string")` / 
+ * `if (Array.isArray(input))` 的体内把 any 窄化为可表示的 Abs。
+ * 仅处理入口 Abs 为 any/unknown 的未约束参数——有契约的联合/成员窄化由
+ * 上方引擎重放与 paramDisplayOf 负责；否定形态 / 冲突守卫保守返回 undefined。
+ */
+function narrowParamByFlowFacts(
+  paramAbs: Abs,
+  ident: string,
+  facts: FlowFacts,
+): Abs | undefined {
+  if (paramAbs.shape.k !== "any" && paramAbs.shape.k !== "unknown") {
+    return undefined;
+  }
+  const guards = facts.typeNarrowings;
+  if (guards.length === 0) return undefined;
+  const typeOfs = new Set(
+    guards
+      .filter((g): g is { kind: "typeof"; typeOf: string } => g.kind === "typeof")
+      .map((g) => g.typeOf),
+  );
+  if (typeOfs.size > 1) return undefined;
+  const typeOf = [...typeOfs][0];
+  const isArray = guards.some((g) => g.kind === "array");
+  if (isArray && typeOf !== undefined && typeOf !== "object") return undefined;
+  const term: Term = paramAbs.term ?? { op: "var", id: ident };
+  const basePred: Pred | undefined = paramAbs.pred;
+  if (isArray) {
+    return abs(
+      { k: "arr", element: anyAbs },
+      term,
+      basePred,
+      "path",
+    );
+  }
+  if (typeOf === undefined || !FLOW_TYPEOF_PRIMS.has(typeOf)) return undefined;
+  const guardPred = ptypeof(term, typeOf as TypeofName);
+  return abs(
+    { k: "prim", type: typeOf as PrimName },
+    term,
+    basePred ? and(basePred, guardPred) : guardPred,
+    "path",
+  );
 }
 
 /**

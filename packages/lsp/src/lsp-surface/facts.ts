@@ -10,7 +10,12 @@
  * filters）、位置映射（position.ts）。
  */
 import type { Node } from "@babel/types";
+import { TYPEOF_NAMES } from "@nudojs/core";
 import { containsPos, findIdentParent, posCmp } from "./position.ts";
+const TYPEOF_NAME_SET = new Set<string>(TYPEOF_NAMES);
+export type FlowNarrowing =
+  | { kind: "typeof"; typeOf: string }
+  | { kind: "array" };
 /** 流窄化事实（有界规则集，见 paramDisplayOf） */
 export type FlowFacts = {
   nonNullish: boolean;
@@ -23,6 +28,8 @@ export type FlowFacts = {
    * 有界跳过）
    */
   typeFilters: Array<Set<string>>;
+  /** `typeof p === "string"` / `Array.isArray(p)` 真分支守卫 */
+  typeNarrowings: FlowNarrowing[];
 };
 
 export function flowFactsAt(
@@ -32,7 +39,11 @@ export function flowFactsAt(
   line: number,
   column: number,
 ): FlowFacts {
-  const facts: FlowFacts = { nonNullish: false, typeFilters: [] };
+  const facts: FlowFacts = {
+    nonNullish: false,
+    typeFilters: [],
+    typeNarrowings: [],
+  };
   // 成员访问对象规则：光标标识符是非可选成员访问的对象
   const hit = findIdentParent(file, line, column);
   if (
@@ -95,6 +106,11 @@ function walkStmtsForFacts(
           const testFilters = collectTypeFilters(ifS.test, paramName);
           if (testFilters.length > 0) {
             facts.typeFilters = [...facts.typeFilters, ...testFilters];
+            facts.nonNullish = true;
+          }
+          const testNarrowings = collectTypeNarrowings(ifS.test, paramName);
+          if (testNarrowings.length > 0) {
+            facts.typeNarrowings = [...facts.typeNarrowings, ...testNarrowings];
             facts.nonNullish = true;
           }
           recurseIntoBlock(ifS.consequent);
@@ -172,6 +188,7 @@ function applyStmtFact(s: Node, paramName: string, facts: FlowFacts): void {
   if (isParamReassignment(s, paramName)) {
     facts.nonNullish = false;
     facts.typeFilters = [];
+    facts.typeNarrowings = [];
     return;
   }
   if (s.type !== "IfStatement") return;
@@ -226,6 +243,89 @@ function collectTypeFilters(
   }
   const v = typeEqualityValue(test, paramName);
   return v === undefined ? [] : [new Set([v])];
+}
+
+/**
+ * 真分支的类型守卫：`typeof p === "string"` / `Array.isArray(p)`，
+ * 以及 `&&` 链上的合取（整体为真时每个操作数都成立）。
+ * 否定形态（`!==` / `!`）是对侧事实，不能正向窄化为某个类型 → 跳过。
+ */
+function collectTypeNarrowings(
+  test: Node,
+  paramName: string,
+): FlowNarrowing[] {
+  if (test.type === "LogicalExpression") {
+    const t = test as unknown as {
+      operator: string;
+      left: Node;
+      right: Node;
+    };
+    if (t.operator === "&&") {
+      return [
+        ...collectTypeNarrowings(t.left, paramName),
+        ...collectTypeNarrowings(t.right, paramName),
+      ];
+    }
+    return [];
+  }
+  if (test.type === "CallExpression") {
+    const call = test as unknown as {
+      callee: Node;
+      arguments: Node[];
+    };
+    const callee = call.callee as unknown as {
+      type?: string;
+      computed?: boolean;
+      object?: { type?: string; name?: string };
+      property?: { type?: string; name?: string };
+    };
+    if (
+      callee.type === "MemberExpression" &&
+      callee.computed !== true &&
+      callee.object?.type === "Identifier" &&
+      callee.object.name === "Array" &&
+      callee.property?.type === "Identifier" &&
+      callee.property.name === "isArray" &&
+      call.arguments.length === 1
+    ) {
+      const arg = call.arguments[0] as unknown as {
+        type?: string;
+        name?: string;
+      };
+      if (arg?.type === "Identifier" && arg.name === paramName) {
+        return [{ kind: "array" }];
+      }
+    }
+    return [];
+  }
+  if (test.type !== "BinaryExpression") return [];
+  const b = test as unknown as {
+    operator: string;
+    left: Node;
+    right: Node;
+  };
+  if (b.operator !== "===" && b.operator !== "==") return [];
+  const leftTypeof = typeofIdentifierOf(b.left, paramName);
+  const rightTypeof = typeofIdentifierOf(b.right, paramName);
+  const literal = leftTypeof ? b.right : rightTypeof ? b.left : undefined;
+  if (literal === undefined || literal.type !== "StringLiteral") return [];
+  const value = (literal as unknown as { value?: unknown }).value;
+  if (typeof value !== "string" || !TYPEOF_NAME_SET.has(value)) return [];
+  return [{ kind: "typeof", typeOf: value }];
+}
+
+/** `typeof p` 守卫目标 → true */
+function typeofIdentifierOf(test: Node, paramName: string): boolean {
+  if (test.type !== "UnaryExpression") return false;
+  const u = test as unknown as {
+    operator?: string;
+    argument?: { type?: string; name?: string };
+  };
+  if (u.operator !== "typeof") return false;
+  if (u.argument?.type !== "Identifier" || u.argument.name !== paramName) {
+    return false;
+  }
+  return true;
 }
 
 /** `p.type === 'lit'` 等值守卫的值（非守卫 → undefined） */
