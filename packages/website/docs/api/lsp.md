@@ -257,6 +257,7 @@ Library exports from `src/index.ts` and side-effect-free `./public-api` constant
 | <a id="caseinfo"></a>`CaseInfo` | type | — | `CaseInfo = { functionName: string; caseName: string; caseIndex: number; }` |
 | <a id="contracttiermodifierbit"></a>`contractTierModifierBit` | fn | A7：contract 档 → semantic token modifier（与 CodeLens 同源） | `contractTierModifierBit(src: ContractSource): number` |
 | <a id="encodesemantictokens"></a>`encodeSemanticTokens` | fn | LSP 标准相对五元组编码：deltaLine/deltaStartChar/length/tokenType/tokenModifiers。 | `encodeSemanticTokens(tokens: SemanticToken[]): number[]` |
+| <a id="formathovermarkdown"></a>`formatHoverMarkdown` | fn | Hover markdown 单源渲染（LSP `textDocument/hover` 与 Playground 共用）： 档位行（`●/○ contract / hw\|gen\|imp`）+ check 同口径签名 / 无损 Abs / 外延。 | `formatHoverMarkdown(hover: HoverInfo): string` |
 | <a id="getabsatposition"></a>`getAbsAtPosition` | fn | 光标处无损 Abs。evaluator 节点表优先；用例函数体走 Abs 重放。 | `getAbsAtPosition( filePath: string, source: string, line: number, column: number, activeCases?: Map<string, number>, reuse?: SurfaceReuse, ): Abs \| null` |
 | <a id="getabsatpositionasync"></a>`getAbsAtPositionAsync` | fn | Async entry to getAbsAtPosition（与 getTypeAtPositionAsync 同预加载口径） | `getAbsAtPositionAsync( filePath: string, source: string, line: number, column: number, activeCases?: Map<string, number>, ): Promise<Abs \| null>` |
 | <a id="getcasesforfile"></a>`getCasesForFile` | fn | — | `getCasesForFile(filePath: string, source: string)` |

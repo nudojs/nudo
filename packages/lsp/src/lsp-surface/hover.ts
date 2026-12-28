@@ -16,6 +16,7 @@ import {
   checkSource,
   formatAbs,
   formatAbsMultiline,
+  formatContractTierLine,
   formatShape,
   formalParamSignatureNames,
   generalizeFromAst,
@@ -111,6 +112,51 @@ export type HoverContractOpts = ContractTierOpts & {
    */
   identAbsMultiline?: boolean;
 };
+
+/**
+ * Hover markdown 单源渲染（LSP `textDocument/hover` 与 Playground 共用）：
+ * 档位行（`●/○ contract / hw|gen|imp`）+ check 同口径签名 / 无损 Abs / 外延。
+ * 函数名位置只给档位 + 签名（与 IDE hover 一致）；调用点与标识符按可用面
+ * 去重展示。Playground 额外开启 `identAbsMultiline` 时，标识符也会带无损
+ * Abs（term / pred / conf）——渲染结构仍与本函数同源。
+ */
+export function formatHoverMarkdown(hover: HoverInfo): string {
+  const lines: string[] = [];
+  if (hover.contractSource) {
+    lines.push(
+      formatContractTierLine(hover.contractSource, hover.contractActive ?? true),
+    );
+  }
+  if (hover.signature) {
+    lines.push("```nudo", hover.signature, "```");
+  } else if (!hover.linkedText) {
+    if (hover.contractDisplay && hover.contractSource !== "implicit") {
+      lines.push("```nudo", hover.contractDisplay, "```");
+    }
+    if (hover.absMultiline) {
+      lines.push("```nudo", hover.absMultiline, "```");
+    } else if (hover.abs) {
+      lines.push("```nudo", hover.abs, "```");
+    }
+    if (hover.intension && hover.intension !== hover.abs) {
+      lines.push("```nudo", hover.intension, "```");
+    }
+    if (
+      hover.typeText &&
+      hover.typeText !== hover.intension &&
+      hover.typeText !== hover.abs
+    ) {
+      lines.push("```nudo", `ext: ${hover.typeText}`, "```");
+    }
+  }
+  if (lines.length === 0 && !hover.linkedText) {
+    lines.push("```nudo", hover.typeText, "```");
+  }
+  if (hover.linkedText) {
+    lines.push(hover.linkedText);
+  }
+  return lines.join("\n");
+}
 
 /**
  * 见证面 throws 证据 → 展示名。

@@ -117,6 +117,42 @@ const NUDO_JS_LANG_CONFIG = {
   ],
 } as const;
 
+/**
+ * Nudo themes: built-in vs/vs-dark + semantic token colors for Nudo tokens
+ * (function / parameter / property / class). Matches the docs code palette.
+ */
+export function defineNudoThemes(monaco: any): void {
+  if (typeof monaco?.editor?.defineTheme !== 'function') return;
+  monaco.editor.defineTheme('nudo-light', {
+    base: 'vs',
+    inherit: true,
+    rules: [
+      { token: 'function', foreground: '4a3cc4' },
+      { token: 'method', foreground: '4a3cc4' },
+      { token: 'parameter', foreground: 'b45309' },
+      { token: 'property', foreground: '1d4ed8' },
+      { token: 'class', foreground: 'a16207' },
+      { token: 'type', foreground: 'a16207' },
+      { token: 'variable', foreground: '2a2440' },
+    ],
+    colors: {},
+  });
+  monaco.editor.defineTheme('nudo-dark', {
+    base: 'vs-dark',
+    inherit: true,
+    rules: [
+      { token: 'function', foreground: 'c4b5fd' },
+      { token: 'method', foreground: 'c4b5fd' },
+      { token: 'parameter', foreground: 'fbbf24' },
+      { token: 'property', foreground: '93c5fd' },
+      { token: 'class', foreground: 'fde68a' },
+      { token: 'type', foreground: 'fde68a' },
+      { token: 'variable', foreground: 'e8e4ff' },
+    ],
+    colors: {},
+  });
+}
+
 /** Register `nudo-js` with a built-in tokenizer (before models are created). */
 export function registerNudoJsLanguage(monaco: any): void {
   const LANG = 'nudo-js';
@@ -126,6 +162,7 @@ export function registerNudoJsLanguage(monaco: any): void {
   if (!exists) {
     monaco.languages.register({ id: LANG });
   }
+  defineNudoThemes(monaco);
   // Prefer a built-in tokenizer so highlighting never depends on JS LSP
   monaco.languages.setMonarchTokensProvider(LANG, NUDO_JS_MONARCH);
   try {

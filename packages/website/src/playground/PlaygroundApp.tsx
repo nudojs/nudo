@@ -1,5 +1,6 @@
 import React, { lazy, useCallback, useRef, useState, useEffect, Suspense } from 'react';
 import Translate, { translate } from '@docusaurus/Translate';
+import { useColorMode } from '@docusaurus/theme-common';
 import type {
   Abs,
   CheckIssue,
@@ -26,11 +27,10 @@ import {
 } from './share';
 import {
   PLAYGROUND_FILE,
+  PLAYGROUND_LOAD_OPTS,
   playgroundLoadModule,
   PLAYGROUND_HOVER_OPTS,
   isPrecise,
-  maybeViolationNote,
-  hoverToMarkdown,
   setPlaygroundSidecar,
 } from './engine-lite';
 import { registerNudoJsLanguage } from './monaco-lang';
@@ -49,6 +49,7 @@ const MonacoEditor = lazy(async () => {
 
 /** Providers are global to the Monaco instance; remounts/dual panes/HMR replace them. */
 const PROVIDER_REGISTRY_KEY = Symbol.for('nudo.playground.providers');
+const SEMANTIC_REGISTRY_KEY = Symbol.for('nudo.playground.semanticTokens');
 
 function replacePlaygroundProviders(next: { dispose(): void }[]): void {
   const registry = globalThis as Record<PropertyKey, unknown>;
@@ -59,6 +60,59 @@ function replacePlaygroundProviders(next: { dispose(): void }[]): void {
     } catch { /* already disposed */ }
   }
   registry[PROVIDER_REGISTRY_KEY] = next;
+}
+
+function replaceSemanticTokensProvider(
+  monaco: any,
+  rt: EngineRuntime,
+  roleOf: (model: any) => string,
+): void {
+  const registry = globalThis as Record<PropertyKey, unknown>;
+  const previous = registry[SEMANTIC_REGISTRY_KEY] as
+    | { rt: EngineRuntime; dispose(): void }
+    | undefined;
+  if (previous?.rt === rt) return;
+  try {
+    previous?.dispose();
+  } catch { /* already disposed */ }
+  const cache = new WeakMap<
+    object,
+    { version: number; data: Uint32Array; resultId: string }
+  >();
+  const provider = {
+    getLegend: () => ({
+      tokenTypes: [...rt.lsp.SEMANTIC_TOKEN_TYPES],
+      tokenModifiers: [...rt.lsp.SEMANTIC_TOKEN_MODIFIERS],
+    }),
+    provideDocumentSemanticTokens: (model: any) => {
+      const version = model.getVersionId?.() ?? 0;
+      const cached = cache.get(model);
+      if (cached && cached.version === version) {
+        return { data: cached.data, resultId: cached.resultId };
+      }
+      let data = new Uint32Array(0);
+      try {
+        if (roleOf(model) !== 'sidecar') {
+          const encoded = rt.lsp.buildSemanticTokens(
+            PLAYGROUND_FILE,
+            model.getValue(),
+            PLAYGROUND_LOAD_OPTS,
+          );
+          data = Uint32Array.from(encoded);
+        }
+      } catch {
+        // Incomplete buffer while typing: drop tokens rather than throw.
+      }
+      const resultId = `${model.uri?.toString?.() ?? 'model'}:${version}`;
+      cache.set(model, { version, data, resultId });
+      return { data, resultId };
+    },
+    releaseDocumentSemanticTokens: () => {},
+  };
+  registry[SEMANTIC_REGISTRY_KEY] = {
+    rt,
+    dispose: monaco.languages.registerDocumentSemanticTokensProvider('nudo-js', provider),
+  };
 }
 
 /** First-run example: exact values instead of an unknown entry-only case. */
@@ -94,6 +148,8 @@ interface TscDiag {
 }
 
 export default function PlaygroundApp() {
+  const { colorMode } = useColorMode();
+  const editorTheme = colorMode === 'dark' ? 'nudo-dark' : 'nudo-light';
   const [code, setCode] = useState(() => {
     const shared = readSharedState().code;
     if (shared !== null && shared !== '') return shared;
@@ -112,8 +168,6 @@ export default function PlaygroundApp() {
   );
   const runtimeRef = useRef<EngineRuntime | null>(null);
   const runtimePromiseRef = useRef<Promise<EngineRuntime> | null>(null);
-  const autoRanRef = useRef(false);
-  const callsiteStartedRef = useRef(false);
   const ensureRuntime = useCallback((): Promise<EngineRuntime> => {
     if (!runtimePromiseRef.current) {
       runtimePromiseRef.current = import('./engine-runtime.ts').then((rt) => {
@@ -147,9 +201,12 @@ export default function PlaygroundApp() {
   const isSidecarMode = preset.mode === 'sidecar';
 
   // Refs read by the Monaco providers (they are registered once on mount)
-  const modeRef = useRef(isCallsiteMode);
   const testCodeRef = useRef(testCode);
+  const sidecarCodeRef = useRef(sidecarCode);
+  const presetRef = useRef(preset);
   const usageRecordsRef = useRef<DiscoveredCall[]>([]);
+  presetRef.current = preset;
+  sidecarCodeRef.current = sidecarCode;
 
   useEffect(() => {
     activeCaseIndexRef.current = activeCaseIndex;
@@ -180,9 +237,7 @@ export default function PlaygroundApp() {
       setSelectedPreset(linked.id);
       if (linked.mode === 'callsite') {
         setPlaygroundSidecar(null, '');
-        const test = shared.code ?? linked.testCode;
-        setTestCode(test);
-        void runCallsiteDiscovery(test, linked);
+        setTestCode(shared.code ?? linked.testCode);
       } else if (linked.mode === 'sidecar') {
         setCode(shared.code ?? linked.mainCode);
         setSidecarCode(linked.sidecarCode);
@@ -202,9 +257,6 @@ export default function PlaygroundApp() {
     }
   }, []);
   useEffect(() => {
-    modeRef.current = isCallsiteMode;
-  }, [isCallsiteMode]);
-  useEffect(() => {
     testCodeRef.current = testCode;
   }, [testCode]);
 
@@ -221,7 +273,6 @@ export default function PlaygroundApp() {
     testSource: string,
     p: CallsitePreset,
   ): Promise<CallsiteResult | null> => {
-    callsiteStartedRef.current = true;
     const fail = (error: unknown): null => {
       setCallsiteResult({
         records: [],
@@ -291,22 +342,22 @@ export default function PlaygroundApp() {
     }
   };
 
-  // First-run result: show output as soon as the lazily loaded engine is ready
-  // instead of leaving the results pane blank until Observe is clicked.
+  // Auto-run the active preset: first paint once the lazily loaded engine is
+  // ready, and again whenever the preset changes (results never stay blank
+  // waiting for Observe, matching the IDE's immediate feedback).
   useEffect(() => {
-    if (!engineReady || autoRanRef.current) return;
+    if (!engineReady) return;
     const rt = runtimeRef.current;
     if (!rt) return;
-    autoRanRef.current = true;
     if (preset.mode === 'callsite') {
-      if (!callsiteStartedRef.current) void runCallsiteDiscovery(testCode, preset);
+      void runCallsiteDiscovery(testCode, preset);
     } else if (preset.mode === 'sidecar') {
       runSidecarCheck(rt);
     } else {
       void runSingle(rt);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [engineReady]);
+  }, [engineReady, selectedPreset]);
 
   const handlePresetChange = (presetId: string) => {
     const next = presets.find((p) => p.id === presetId);
@@ -330,7 +381,6 @@ export default function PlaygroundApp() {
       setPlaygroundSidecar(null, '');
       setCode('');
       setTestCode(next.testCode);
-      void runCallsiteDiscovery(next.testCode, next);
     }
   };
 
@@ -530,6 +580,23 @@ export default function PlaygroundApp() {
     }
   };
 
+  /**
+   * Mirrors IDE file roles: sidecar `*.nudo.js` files are excluded from Nudo
+   * hover/inlay/semantic tokens; callsite usage files get their own role.
+   */
+  const modelRoleOf = (model: any): 'main' | 'sidecar' | 'lib' | 'test' => {
+    const now = presetRef.current;
+    const modelPath = model?.uri?.path ?? '';
+    const source = model?.getValue?.() ?? '';
+    if (/\.nudo\.js$/i.test(modelPath)) return 'sidecar';
+    if (now.mode === 'sidecar' && source === sidecarCodeRef.current) return 'sidecar';
+    if (now.mode === 'callsite') {
+      if (modelPath.endsWith(`/${now.testFile}`) || source === testCodeRef.current) return 'test';
+      if (modelPath.endsWith(`/${now.libFile}`)) return 'lib';
+    }
+    return 'main';
+  };
+
   const handleEditorDidMount = (editor: any, monaco: any) => {
     try {
       const LANG = 'nudo-js';
@@ -566,6 +633,7 @@ export default function PlaygroundApp() {
       } catch { /* ignore */ }
 
       const provideHover = async (model: any, position: any) => {
+        if (modelRoleOf(model) === 'sidecar') return null;
         const source = model.getValue();
         const word = model.getWordAtPosition(position);
         const currentCaseIndex = activeCaseIndexRef.current;
@@ -575,9 +643,6 @@ export default function PlaygroundApp() {
         } catch {
           return null;
         }
-        const contractLines = word?.word
-          ? rt.engine.contractMarkdownForWord(source, word.word)
-          : [];
 
         try {
           const hover = rt.lsp.getHoverAtPosition(
@@ -589,19 +654,7 @@ export default function PlaygroundApp() {
             PLAYGROUND_HOVER_OPTS,
           );
           if (hover) {
-            const body = hoverToMarkdown(hover, word?.word);
-            const parts = [
-              ...contractLines,
-              contractLines.length ? '**observed**' : '',
-              contractLines.length ? body.replace(/^\*\*[^*]+\*\*\n/, '') : body,
-              ...maybeViolationNote(contractLines, hover.abs ?? hover.typeText),
-            ].filter(Boolean);
-            return { contents: [{ value: parts.join('\n') }] };
-          }
-          if (contractLines.length && word?.word) {
-            return {
-              contents: [{ value: [`**${word.word}**`, ...contractLines].join('\n') }],
-            };
+            return { contents: [{ value: rt.lsp.formatHoverMarkdown(hover) }] };
           }
         } catch { /* fallback */ }
 
@@ -647,6 +700,8 @@ export default function PlaygroundApp() {
 
       const provideInlayHints = async (model: any) => {
         const hints: any[] = [];
+        const role = modelRoleOf(model);
+        if (role === 'sidecar') return { hints, dispose() {} };
         const source = model.getValue();
         let rt: EngineRuntime;
         try {
@@ -655,7 +710,7 @@ export default function PlaygroundApp() {
           return { hints, dispose() {} };
         }
         try {
-          if (modeRef.current && source === testCodeRef.current) {
+          if (role === 'test') {
             hints.push(...rt.engine.collectLspInlays(source, monaco));
             for (const record of usageRecordsRef.current) {
               if (record.line === undefined) continue;
@@ -714,9 +769,11 @@ export default function PlaygroundApp() {
         monaco.languages.registerInlayHintsProvider(LANG, { provideInlayHints }),
       ]);
       // 编辑器挂载后再异步拉引擎（不再阻塞 PlaygroundApp / 编辑器首帧）。
-      void ensureRuntime().catch((error) => {
-        console.error('Failed to load playground engine', error);
-      });
+      void ensureRuntime()
+        .then((rt) => replaceSemanticTokensProvider(monaco, rt, modelRoleOf))
+        .catch((error) => {
+          console.error('Failed to load playground engine', error);
+        });
     } catch (error) {
       console.error('Failed to register providers:', error);
     }
@@ -728,6 +785,11 @@ export default function PlaygroundApp() {
     lineNumbers: 'on' as const,
     scrollBeyondLastLine: false,
     automaticLayout: true,
+    // Hover widgets must escape .cs-pane { overflow: hidden }, otherwise tall
+    // Nudo hover markdown is clipped at the editor pane edge.
+    fixedOverflowWidgets: true,
+    // Standalone themes default semanticHighlighting=false; enable Nudo tokens.
+    'semanticHighlighting.enabled': true as const,
     wordWrap: (isNarrow ? 'on' : 'off') as 'on' | 'off',
     readOnly,
     inlayHints: { enabled: 'on' as const },
@@ -930,9 +992,10 @@ export default function PlaygroundApp() {
                   <MonacoEditor
                     height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
+                    path={`/playground/${preset.id}/${preset.libFile}`}
                     beforeMount={handleEditorBeforeMount}
                     value={preset.libCode}
-                    theme="vs-light"
+                    theme={editorTheme}
                     options={editorOptions(true)}
                   />
                 </Suspense>
@@ -946,6 +1009,7 @@ export default function PlaygroundApp() {
                   <MonacoEditor
                     height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
+                    path={`/playground/${preset.id}/${preset.testFile}`}
                     beforeMount={handleEditorBeforeMount}
                     value={testCode}
                     onChange={(value) => {
@@ -954,7 +1018,7 @@ export default function PlaygroundApp() {
                       void runCallsiteDiscovery(next, preset);
                     }}
                     onMount={handleEditorDidMount}
-                    theme="vs-light"
+                    theme={editorTheme}
                     options={editorOptions(false)}
                   />
                 </Suspense>
@@ -1066,11 +1130,12 @@ export default function PlaygroundApp() {
                   <MonacoEditor
                     height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
+                    path={`/playground/${preset.id}/${preset.mainFile}`}
                     beforeMount={handleEditorBeforeMount}
                     value={code}
                     onChange={(value) => setCode(value || '')}
                     onMount={handleEditorDidMount}
-                    theme="vs-light"
+                    theme={editorTheme}
                     options={editorOptions(false)}
                   />
                 </Suspense>
@@ -1084,6 +1149,7 @@ export default function PlaygroundApp() {
                   <MonacoEditor
                     height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
+                    path={`/playground/${preset.id}/${preset.sidecarFile}`}
                     beforeMount={handleEditorBeforeMount}
                     value={sidecarCode}
                     onChange={(value) => {
@@ -1093,7 +1159,7 @@ export default function PlaygroundApp() {
                       setPlaygroundSidecar(preset.sidecarFile, next);
                     }}
                     onMount={handleEditorDidMount}
-                    theme="vs-light"
+                    theme={editorTheme}
                     options={editorOptions(false)}
                   />
                 </Suspense>
@@ -1172,11 +1238,12 @@ export default function PlaygroundApp() {
                   <MonacoEditor
                     height={isNarrow ? "min(300px, 40vh)" : "min(640px, calc(100vh - 220px))"}
                     defaultLanguage="nudo-js"
+                    path={`/playground/${preset.id}/source.js`}
                     beforeMount={handleEditorBeforeMount}
                     value={code}
                     onChange={(value) => setCode(value || '')}
                     onMount={handleEditorDidMount}
-                    theme="vs-light"
+                    theme={editorTheme}
                     options={editorOptions(false)}
                   />
                 </Suspense>

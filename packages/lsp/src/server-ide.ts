@@ -16,6 +16,7 @@ import type { TextDocument } from "vscode-languageserver-textdocument";
 import {
   getAbsAtPosition,
   getHoverAtPosition,
+  formatHoverMarkdown,
   getCompletionsAtPosition,
 } from "./lsp-surface.ts";
 import {
@@ -147,50 +148,12 @@ export function attachHover(deps: IdeDeps): void {
       });
       if (!hover) return null;
 
-      const lines: string[] = [];
-      // 与 CodeLens `● contract / <source>` 同源首行（A7 验收）
-      if (hover.contractSource) {
-        // 724：激活态与 CodeLens 同源（选中 case ⇒ 契约档 ○）——不传
-        // active 会走默认 true（恒 ●），与同一文件的 CodeLens 打架。
-        lines.push(
-          formatContractTierLine(hover.contractSource, hover.contractActive ?? true),
-        );
-      }
-      if (hover.signature) {
-        // 函数名 hover：check 同口径签名一行——builder 模板 / symbolic 多行 /
-        // display 签名不再重复（nudo.hover payload 保留无损面）
-        lines.push("```nudo", hover.signature, "```");
-      } else if (!hover.linkedText) {
-        if (hover.contractDisplay && hover.contractSource !== "implicit") {
-          lines.push("```nudo", hover.contractDisplay, "```");
-        }
-        // 无损 Abs 优先（类型即计算本体）
-        if (hover.absMultiline) {
-          lines.push("```nudo", hover.absMultiline, "```");
-        } else if (hover.abs) {
-          lines.push("```nudo", hover.abs, "```");
-        }
-        if (hover.intension && hover.intension !== hover.abs) {
-          lines.push("```nudo", hover.intension, "```");
-        }
-        // 外延 TypeValue 仅作对照，且与内涵不同时才显示
-        if (hover.typeText && hover.typeText !== hover.intension && hover.typeText !== hover.abs) {
-          lines.push("```nudo", `ext: ${hover.typeText}`, "```");
-        }
-      }
-      if (lines.length === 0 && !hover.linkedText) {
-        lines.push("```nudo", hover.typeText, "```");
-      }
-      // 类型值变量链接面：折叠展示中的引用标识符（如
-      // `astNode`）包为 markdown 链接（跳定义行）——
-      // plain markdown 推送（代码块内链接不渲染）
-      if (hover.linkedText) {
-        lines.push(hover.linkedText);
-      }
+      // Hover markdown 与 Playground 共用单源渲染（档位行、check 同口径签名 /
+      // 无损 Abs / 外延去重）；协议面写回 Markdown。
       return {
         contents: {
           kind: MarkupKind.Markdown,
-          value: lines.join("\n"),
+          value: formatHoverMarkdown(hover),
         },
       };
     } catch (err) {

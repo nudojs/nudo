@@ -5,8 +5,6 @@
  * can render without pulling `@nudojs/{parser,core,service,lsp}` + Babel —
  * those live behind `engine-runtime.ts` (dynamic import).
  */
-import type { HoverInfo } from '@nudojs/lsp';
-
 export const PLAYGROUND_FILE = '/playground.js';
 
 const VIRTUAL_NUDO_MODULES: Record<string, string> = {
@@ -76,45 +74,3 @@ export function isPrecise(typeStr: string): boolean {
   return !/\bunknown\b/.test(typeStr);
 }
 
-export function maybeViolationNote(contractLines: string[], absText: string | undefined): string[] {
-  if (!absText || !contractLines.length) return [];
-  const contractBlob = contractLines.join('\n');
-  const mentionsPositive = /positive|number\(\)\.gt\(0\)|x > 0|x>0/.test(contractBlob);
-  const observedNegative = /(^|\s)-\d/.test(absText);
-  if (mentionsPositive && observedNegative) {
-    return [
-      '',
-      '_call-site Abs includes a non-positive value — `nudo check` would report `actual ⊭ expected`_',
-    ];
-  }
-  return [];
-}
-
-export function hoverToMarkdown(hover: HoverInfo, word?: string): string {
-  const lines: string[] = [];
-  if (word) lines.push(`**${word}**`);
-  if (hover.contractSource) {
-    const contractLabel =
-      hover.contractSource === 'handwritten'
-        ? 'contract / handwritten'
-        : hover.contractSource === 'generated'
-          ? 'contract / generated'
-          : `contract / ${hover.contractSource}`;
-    lines.push(`\`● ${contractLabel}\``);
-    if (hover.contractDisplay && hover.contractSource !== 'implicit') {
-      lines.push('```nudo', hover.contractDisplay, '```');
-    }
-  }
-  if (hover.absMultiline) {
-    lines.push('```nudo', hover.absMultiline, '```');
-  } else if (hover.abs) {
-    lines.push('```nudo', hover.abs, '```');
-  }
-  if (hover.intension && hover.intension !== hover.abs) {
-    lines.push('```nudo', hover.intension, '```');
-  }
-  if (hover.typeText && hover.typeText !== hover.intension && hover.typeText !== hover.abs) {
-    lines.push('```nudo', `ext: ${hover.typeText}`, '```');
-  }
-  return lines.join('\n');
-}

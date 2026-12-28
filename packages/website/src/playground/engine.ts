@@ -1,8 +1,6 @@
 import { parse, extractDirectives, type CaseDirective } from '@nudojs/parser';
 import {
   checkSource,
-  effectiveContract,
-  formatConstraint,
   type CheckReport,
 } from '@nudojs/core';
 import { collectAbsInlays, type AbsInlay } from '@nudojs/core/internal';
@@ -19,8 +17,6 @@ export {
   playgroundLoadModule,
   setPlaygroundSidecar,
   isPrecise,
-  maybeViolationNote,
-  hoverToMarkdown,
 } from './engine-lite.ts';
 
 // ---------------------------------------------------------------------------
@@ -62,64 +58,6 @@ export function runPlaygroundCheck(source: string): CheckReport {
     fromFile: PLAYGROUND_FILE,
     autoBind: true,
   });
-}
-
-const KNOWN_TEMPLATE_DISPLAY: Record<string, string> = {
-  positive: 'number().gt(0)   // x > 0',
-  nonNeg: 'number().ge(0)   // x >= 0',
-  negative: 'number().lt(0)   // x < 0',
-  percent: 'number().ge(0).le(100)',
-  atLeast1: 'number().ge(1)',
-  delay: 'number().ge(0)',
-};
-
-export function contractMarkdownForWord(source: string, word: string): string[] {
-  const raw = [
-    ...source.matchAll(/@nudo:contract\s+(\w+)\s+([\w.]+)/g),
-  ].filter((m) => m[1] === word);
-
-  for (const m of raw) {
-    const cName = m[2]!;
-    const display = KNOWN_TEMPLATE_DISPLAY[cName];
-    if (display) {
-      return [
-        `**contract** · \`@nudo:contract\` · virtual template \`${cName}\``,
-        '```nudo',
-        `${word}: ${display}`,
-        '```',
-        '_obligation — not the last call-site value_',
-      ];
-    }
-  }
-
-  try {
-    if (typeof effectiveContract === 'function' && typeof formatConstraint === 'function') {
-      const fns = extractDirectives(parse(source));
-      for (const fn of fns) {
-        const eff = effectiveContract(source, fn.name, PLAYGROUND_LOAD_OPTS);
-        if (!eff) continue;
-        const hit = eff.params.find((p) => p.param === word);
-        if (!hit) continue;
-        return [
-          `**contract** · \`${eff.source}\` · fn \`${eff.fnName}\``,
-          '```nudo',
-          `${word}: ${formatConstraint(hit.constraint)}`,
-          '```',
-          '_obligation from `@nudo:contract` / sidecar — not the last call-site value_',
-        ];
-      }
-    }
-  } catch {
-    // ignore
-  }
-
-  if (raw.length) {
-    return [
-      `**contract** · \`@nudo:contract\``,
-      ...raw.map((m) => `- \`${m[1]}\` ← template \`${m[2]}\``),
-    ];
-  }
-  return [];
 }
 
 export function buildActiveCases(source: string, caseIndex: number): Map<string, number> {

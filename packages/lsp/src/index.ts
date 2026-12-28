@@ -11,6 +11,7 @@ export {
   getAbsAtPosition,
   getAbsAtPositionAsync,
   getHoverAtPosition,
+  formatHoverMarkdown,
   type HoverInfo,
   getCompletionsAtPosition,
   getCasesForFile,
