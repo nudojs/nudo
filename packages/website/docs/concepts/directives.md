@@ -1,4 +1,5 @@
 ---
+toc_max_heading_level: 2
 description: "Syntax reference for all @nudo: directives — case, mock, pure, skip, opaque, sample, contract, assume, invariant, throws, import, env, mock-module, as, replace — with constraints and examples."
 ---
 

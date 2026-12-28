@@ -1,4 +1,5 @@
 ---
+toc_max_heading_level: 2
 description: "Nudo by design: Abs = shape × term × pred × conf as the single type system, extensional projection for display, directives, and what executing code computes that a separate type language cannot."
 ---
 

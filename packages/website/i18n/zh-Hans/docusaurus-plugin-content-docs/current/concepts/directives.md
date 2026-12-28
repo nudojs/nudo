@@ -1,4 +1,5 @@
 ---
+toc_max_heading_level: 2
 description: "全部 @nudo: 指令（case、mock、pure、skip、opaque、sample、contract、assume、invariant、throws、import、env、mock-module、as、replace）的语法、约束与示例完整参考。"
 ---
 

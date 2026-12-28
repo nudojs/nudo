@@ -1,5 +1,5 @@
 import React, { lazy, useCallback, useRef, useState, useEffect, Suspense } from 'react';
-import Translate from '@docusaurus/Translate';
+import Translate, { translate } from '@docusaurus/Translate';
 import type {
   Abs,
   CheckIssue,
@@ -47,6 +47,9 @@ const MonacoEditor = lazy(async () => {
   return import('@monaco-editor/react');
 });
 
+/** First-run example: exact values instead of an unknown entry-only case. */
+const DEFAULT_PRESET = presets.find((p) => p.id === 'observe-scale') ?? presets[0];
+
 // 分享链接从 location.hash 读取（#code=&sidecar=&preset=）；已发布站点的旧
 // ?code= 链接仍可打开：hash 命中优先，search 只做外链兜底（读取后防抖同步
 // 会把 URL 规范成 hash 形态）。
@@ -80,18 +83,23 @@ export default function PlaygroundApp() {
   const [code, setCode] = useState(() => {
     const shared = readSharedState().code;
     if (shared !== null && shared !== '') return shared;
-    return presets[0].mode === 'single' ? presets[0].code : '';
+    return DEFAULT_PRESET.mode === 'single' ? DEFAULT_PRESET.code : '';
   });
   const [testCode, setTestCode] = useState('');
-  const [selectedPreset, setSelectedPreset] = useState(presets[0].id);
+  const [selectedPreset, setSelectedPreset] = useState(DEFAULT_PRESET.id);
   const [isRunning, setIsRunning] = useState(false);
   const [activeCaseIndex, setActiveCaseIndex] = useState(0);
   const activeCaseIndexRef = useRef(activeCaseIndex);
   const [copied, setCopied] = useState(false);
   const [cases, setCases] = useState<CaseInfo[]>([]);
   const [engineReady, setEngineReady] = useState(false);
+  const [isNarrow, setIsNarrow] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches,
+  );
   const runtimeRef = useRef<EngineRuntime | null>(null);
   const runtimePromiseRef = useRef<Promise<EngineRuntime> | null>(null);
+  const autoRanRef = useRef(false);
+  const callsiteStartedRef = useRef(false);
   const ensureRuntime = useCallback((): Promise<EngineRuntime> => {
     if (!runtimePromiseRef.current) {
       runtimePromiseRef.current = import('./engine-runtime.ts').then((rt) => {
@@ -120,7 +128,7 @@ export default function PlaygroundApp() {
   const [tscStatus, setTscStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [tscDiags, setTscDiags] = useState<TscDiag[] | null>(null);
 
-  const preset = presets.find((p) => p.id === selectedPreset) ?? presets[0];
+  const preset = presets.find((p) => p.id === selectedPreset) ?? DEFAULT_PRESET;
   const isCallsiteMode = preset.mode === 'callsite';
   const isSidecarMode = preset.mode === 'sidecar';
 
@@ -132,6 +140,13 @@ export default function PlaygroundApp() {
   useEffect(() => {
     activeCaseIndexRef.current = activeCaseIndex;
   }, [activeCaseIndex]);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 768px)');
+    const update = () => setIsNarrow(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
   useEffect(() => {
     const shared = readSharedState();
     const linked = shared.presetId ? presets.find((p) => p.id === shared.presetId) : undefined;
@@ -192,6 +207,7 @@ export default function PlaygroundApp() {
     testSource: string,
     p: CallsitePreset,
   ): Promise<CallsiteResult | null> => {
+    callsiteStartedRef.current = true;
     const fail = (error: unknown): null => {
       setCallsiteResult({
         records: [],
@@ -260,6 +276,23 @@ export default function PlaygroundApp() {
       setCheckResult(null);
     }
   };
+
+  // First-run result: show output as soon as the lazily loaded engine is ready
+  // instead of leaving the results pane blank until Observe is clicked.
+  useEffect(() => {
+    if (!engineReady || autoRanRef.current) return;
+    const rt = runtimeRef.current;
+    if (!rt) return;
+    autoRanRef.current = true;
+    if (preset.mode === 'callsite') {
+      if (!callsiteStartedRef.current) void runCallsiteDiscovery(testCode, preset);
+    } else if (preset.mode === 'sidecar') {
+      runSidecarCheck(rt);
+    } else {
+      void runSingle(rt);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engineReady]);
 
   const handlePresetChange = (presetId: string) => {
     const next = presets.find((p) => p.id === presetId);
@@ -681,6 +714,7 @@ export default function PlaygroundApp() {
     lineNumbers: 'on' as const,
     scrollBeyondLastLine: false,
     automaticLayout: true,
+    wordWrap: (isNarrow ? 'on' : 'off') as 'on' | 'off',
     readOnly,
     inlayHints: { enabled: 'on' as const },
   });
@@ -775,7 +809,8 @@ export default function PlaygroundApp() {
         <p className="cs-subtitle">
           <Translate id="playground.subtitle">
             Welcome back to JavaScript. Observe what your code computes on Abs, and gate contracts
-            sharper than declared types. Hover for term / pred / conf and sidecar contracts.
+            sharper than declared types. Hover or tap a line for term / pred / conf and sidecar
+            contracts.
           </Translate>
         </p>
 
@@ -824,9 +859,13 @@ export default function PlaygroundApp() {
           <button
             onClick={() => setTscOn((v) => !v)}
             className={`share-button cs-toggle${tscOn ? ' cs-toggle-on' : ''}`}
-            title="Toggle TypeScript (tsc) diagnostics side-by-side with Nudo output"
+            aria-pressed={tscOn}
+            title={translate({
+              id: 'playground.tsc.toggleTitle',
+              message: 'Toggle TypeScript (tsc) diagnostics side-by-side with Nudo output',
+            })}
           >
-            tsc
+            <Translate id="playground.tsc.toggle">Compare tsc</Translate>
           </button>
 
           {linkNoticeChars !== null && (
@@ -875,7 +914,7 @@ export default function PlaygroundApp() {
                 </div>
                 <Suspense fallback={<div className="editor-loading"><Translate id="playground.loadingEditor">Loading editor…</Translate></div>}>
                   <MonacoEditor
-                    height="min(420px, calc(100vh - 320px))"
+                    height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
                     beforeMount={handleEditorBeforeMount}
                     value={preset.libCode}
@@ -891,7 +930,7 @@ export default function PlaygroundApp() {
                 </div>
                 <Suspense fallback={<div className="editor-loading"><Translate id="playground.loadingEditor">Loading editor…</Translate></div>}>
                   <MonacoEditor
-                    height="min(420px, calc(100vh - 320px))"
+                    height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
                     beforeMount={handleEditorBeforeMount}
                     value={testCode}
@@ -1011,7 +1050,7 @@ export default function PlaygroundApp() {
                 </div>
                 <Suspense fallback={<div className="editor-loading"><Translate id="playground.loadingEditor">Loading editor…</Translate></div>}>
                   <MonacoEditor
-                    height="min(420px, calc(100vh - 320px))"
+                    height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
                     beforeMount={handleEditorBeforeMount}
                     value={code}
@@ -1029,7 +1068,7 @@ export default function PlaygroundApp() {
                 </div>
                 <Suspense fallback={<div className="editor-loading"><Translate id="playground.loadingEditor">Loading editor…</Translate></div>}>
                   <MonacoEditor
-                    height="min(420px, calc(100vh - 320px))"
+                    height={isNarrow ? "min(260px, 36vh)" : "min(420px, calc(100vh - 320px))"}
                     defaultLanguage="nudo-js"
                     beforeMount={handleEditorBeforeMount}
                     value={sidecarCode}
@@ -1117,7 +1156,7 @@ export default function PlaygroundApp() {
                 </div>
                 <Suspense fallback={<div className="editor-loading"><Translate id="playground.loadingEditor">Loading editor…</Translate></div>}>
                   <MonacoEditor
-                    height="min(640px, calc(100vh - 220px))"
+                    height={isNarrow ? "min(300px, 40vh)" : "min(640px, calc(100vh - 220px))"}
                     defaultLanguage="nudo-js"
                     beforeMount={handleEditorBeforeMount}
                     value={code}
@@ -1130,8 +1169,8 @@ export default function PlaygroundApp() {
               </div>
               <div className="cs-pane">
                 <div className="cs-pane-header">
-                  <span className="cs-pane-file">results</span>
-                  <span className="cs-pane-tag"><Translate id="playground.tag.clickObserve">click Observe</Translate></span>
+                  <span className="cs-pane-file"><Translate id="playground.pane.results">results</Translate></span>
+                  <span className="cs-pane-tag"><Translate id="playground.tag.liveResults">live results</Translate></span>
                 </div>
                 <div className="cs-results-pane">
                   {singleError && <div className="cs-error"><Translate id="playground.error" values={{ message: singleError }}>{`Error: {message}`}</Translate></div>}

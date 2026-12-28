@@ -8,6 +8,8 @@ Nudo narrows types when it can decide a condition for the **concrete argument of
 
 Narrowing is precise on the **call-site path** (functions called at the top level, reported as `call@` cases) and on `@nudo:case` directives with **concrete** arguments. Symbolic arguments (`number()`, `union(...)`) cannot decide a condition, so their branches join instead of narrowing. Every output block below is excerpted from a real `nudo test` run of the code above it (`nudo test <file>` headers and the assertions summary are elided).
 
+![Per-call-site narrowing: pickAdult(25) takes the true branch and returns 25; pickAdult(12) returns -1](/img/control-flow-narrowing.svg)
+
 ## Comparison Guards
 
 A comparison against a literal narrows the argument per call: each concrete call takes only the branch that matches.

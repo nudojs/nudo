@@ -17,6 +17,8 @@ export function processItems(items, transform, filter) {
 
 `transform` and `filter` are function parameters with no body of their own inside `processItems`. A naive structural analysis collapses both sides: params become opaque, the return becomes `unknown` — the “input → output” relation is lost. Nudo's answer is **relations on Abs**: observations recorded during the symbolic run, replayed at every call site.
 
+![HOF relations: callback usage lifted from the body, replayed with concrete call-site arguments](/img/hof-relations.svg)
+
 ## Runnable tour
 
 All three samples below run as one file — `nudo test` reports each call site with its derived result. Line numbers in the excerpts refer to that combined file. The `(n) => ?` display means “a function value, whose body ran with your arguments.”

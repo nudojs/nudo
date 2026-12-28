@@ -1,13 +1,14 @@
 ---
 description: 各包发布历史索引 —— 当前版本与仓库内 CHANGELOG.md 链接。
 slug: /releases-history
+toc_max_heading_level: 2
 ---
 
 # 完整发布历史
 
-> 由 `pnpm run docs:gen` 从 `packages/*/CHANGELOG.md` 生成 —— 请勿手改。破坏性条目带 `**BREAKING**` 与一行迁移说明。
+本页是各包发布历史的**索引**：完整历史正文见各包在 GitHub 上的 `CHANGELOG.md`。当前版本速览见 [发布记录](./releases.md)。
 
-本页是各包发布历史的**索引**：完整历史正文直接链接到仓库内各包 `CHANGELOG.md`（不在文档站重复 2MB 生成物，也不进搜索索引）。当前版本速览见 [发布记录](./releases.md)。
+[← 返回发布记录](./releases.md)
 
 | 包 | 当前版本 | 完整历史 |
 |----|----------|----------|

@@ -72,7 +72,7 @@
     "description": "The label of footer link with label=Design Document linking to /docs/design/design-doc"
   },
   "copyright": {
-    "message": "欢迎重回 JS 世界. — JS 仍是 JS；契约比类型更精确。<br/>Copyright © 2026 Nudo 贡献者。使用 Docusaurus 构建。",
+    "message": "欢迎重回 JS 世界。JS 仍是 JS；契约比类型更精确。<br/>Copyright © 2026 Nudo 贡献者。使用 Docusaurus 构建。",
     "description": "The footer copyright"
   }
 }

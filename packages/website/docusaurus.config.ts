@@ -38,8 +38,6 @@ const pkgVersion = (p: string): string =>
   JSON.parse(
     readFileSync(resolve(repoRoot, `packages/${p}/package.json`), "utf8"),
   ).version as string;
-// 公告条只保留 nudojs 版本 + Releases 入口，避免版本串刷屏
-const DOCS_TRACK = `Docs track main · nudojs ${pkgVersion("nudojs")} · <a href="${baseUrl}docs/releases">Releases</a>`;
 
 // URL 级 locale 互链：给每个页面挂上 en / zh-Hans / x-default 的 hreflang alternate。
 // 官方 sitemap 插件没有 alternates 选项，底层 `sitemap` 包支持 `links` 字段。
@@ -80,6 +78,10 @@ const config: Config = {
   title: "Nudo",
   tagline:
     "Welcome back to JavaScript — Your JS stays JS: observe intermediates, enforce contracts sharper than types.",
+  // Consumed by the localized AnnouncementBar/Content theme override.
+  customFields: {
+    nudojsVersion: pkgVersion("nudojs"),
+  },
   // og:image 已由 themeConfig.image 覆盖；Twitter 卡片类型在 themeConfig.metadata（Config 顶层无此字段）
   favicon: "img/favicon.svg",
 
@@ -361,7 +363,9 @@ const config: Config = {
               },
               // 浏览器里不可达的 Node 内建（env-loader / fs 等只在 Node CLI 用）
               fallback: {
-                fs: false,
+                // Evaluator probes existsSync/realpathSync on virtual paths;
+                // an empty module throws and degrades every case to unknown.
+                fs: resolve(websiteRoot, "src/polyfills/fs.ts"),
                 // service graph imports createHash/randomBytes from node:crypto
                 // (write-atomic calls randomBytes at module scope) — keep a
                 // browser-safe subset instead of an empty module.
@@ -480,7 +484,9 @@ const config: Config = {
       // id 带版本号：内容随包版本自动推进，固定 id 会让关闭过一次的老用户
       // 永远看不到后续版本公告（dismissal 按 id 记忆）。
       id: `docs-track-${pkgVersion("nudojs")}`,
-      content: DOCS_TRACK,
+      // Content is rendered from translations in
+      // src/theme/AnnouncementBar/Content/index.tsx (static HTML cannot localize).
+      content: `Docs track main · nudojs ${pkgVersion("nudojs")}`,
       isCloseable: true,
     },
     colorMode: {

@@ -1,4 +1,5 @@
 ---
+toc_max_heading_level: 2
 description: "@nudojs/service API — analyzeFile/analyzeFileAsync, call-record collection, module graph and dirty set, semantic tokens, d.ts generation, case emission."
 ---
 

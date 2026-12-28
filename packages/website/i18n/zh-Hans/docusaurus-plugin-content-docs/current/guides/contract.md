@@ -1,5 +1,6 @@
 ---
 slug: /guides/contract
+toc_max_heading_level: 2
 description: nudo contract —— 打印 / 草稿 / 固化 / 逆向 TypeScript 为侧车契约。契约层产品面，位于 nudo check 旁。
 ---
 

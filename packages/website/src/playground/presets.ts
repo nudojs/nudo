@@ -13,7 +13,7 @@ export const presets: Preset[] = [
     mode: 'single',
     group: GROUP_CONTRACTS,
     id: 'refine-positive',
-    name: 'Refine — @nudo:contract positive',
+    name: 'Contracts — check a constraint',
     code: `/// @nudo:import { positive } from "./shapes.nudo.js"
 // virtual template: positive = number().gt(0)
 
@@ -32,7 +32,7 @@ needsPositive(-1);
     mode: 'single',
     group: GROUP_CONTRACTS,
     id: 'observe-scale',
-    name: 'Observe — scale intermediate algebra',
+    name: 'Start here — observe values',
     code: `export function scale(x) {
   return x + 1;
 }

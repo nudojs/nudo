@@ -9,6 +9,8 @@ Nudo’s goal is **variables close to runtime in the source**. That outcome is a
 
 Terminology: **Observation** is Day 0, **Contracts** is Day 1 (Day-N names kept as aliases for readers familiar with ops lifecycle jargon).
 
+![Three Nudo layers: Observation, Contracts, Advanced Abs](/img/layers.svg)
+
 ## Which layer do you need?
 
 | You want | Layer | Start here |

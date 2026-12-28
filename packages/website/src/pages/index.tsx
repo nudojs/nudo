@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { JSX } from "react";
 import type { ReactNode } from "react";
 import Link from "@docusaurus/Link";
@@ -20,7 +20,6 @@ import {
   beyondExamples,
   adoptSteps,
   trialStats,
-  costStats,
   signatureCards,
   ecoItems,
   agentCards,
@@ -78,7 +77,22 @@ const nudoPrism: PrismTheme = {
 
 /* ── UI primitives ───────────────────────────────────────────────────────── */
 
-/** Syntax-highlighted code with per-line Nudo inlays + hover observation panels. */
+/** Renders inline `code` spans inside plain translated strings (JSX ignores Markdown). */
+function RichText({ text }: { text: string }): JSX.Element {
+  return (
+    <>
+      {text.split(/(`[^`]+`)/g).map((part, index) =>
+        part.length >= 2 && part.startsWith("`") && part.endsWith("`") ? (
+          <code key={index}>{part.slice(1, -1)}</code>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+/** Syntax-highlighted code with per-line Nudo inlays + hover/tap observation panels. */
 function NudoCode({
   code,
   language = "javascript",
@@ -91,6 +105,8 @@ function NudoCode({
   dense?: boolean;
 }) {
   const hintMap = new Map(hints.map((h) => [h.line, h]));
+  const [openHint, setOpenHint] = useState<number | null>(null);
+  const tooltipBaseId = useId();
   return (
     <div className={`nudo-code${dense ? " nudo-code-dense" : ""}`}>
       <Highlight theme={nudoPrism} code={code.replace(/\n$/, "")} language={language}>
@@ -102,8 +118,29 @@ function NudoCode({
             {tokens.map((line, i) => {
               const lineNo = i + 1;
               const hint = hintMap.get(lineNo);
+              const isOpen = hint ? openHint === lineNo : false;
+              const tooltipId = `${tooltipBaseId}-${lineNo}`;
+              const toggle = () => setOpenHint(isOpen ? null : lineNo);
               return (
-                <div key={i} className={`nudo-code-line${hint ? " has-hint" : ""}`}>
+                <div
+                  key={i}
+                  className={`nudo-code-line${hint ? " has-hint" : ""}${isOpen ? " is-open" : ""}`}
+                  {...(hint
+                    ? {
+                        role: "button",
+                        tabIndex: 0,
+                        "aria-expanded": isOpen,
+                        "aria-describedby": isOpen ? tooltipId : undefined,
+                        onClick: toggle,
+                        onKeyDown: (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            toggle();
+                          }
+                        },
+                      }
+                    : {})}
+                >
                   <code className="nudo-code-line-text">
                     {line.map((token, key) => (
                       <span key={key} {...getTokenProps({ token })} />
@@ -113,7 +150,7 @@ function NudoCode({
                   {hint ? (
                     <>
                       <span className="nudo-inlay">{hint.inlay}</span>
-                      <span className="nudo-tooltip" role="tooltip">
+                      <span className="nudo-tooltip" role="tooltip" id={tooltipId}>
                         {hint.detail.split("\n").map((row, ri) => (
                           <span key={ri} className="nudo-tooltip-row">
                             {row}
@@ -344,8 +381,8 @@ function HeroSection() {
         </div>
         <p className="hero-hint">
           <Translate id="homepage.hero.hoverHint">
-            Hover a line — body inlays are algebraic Abs from the sidecar; call sites in the same
-            file are evidence and the L1 gate.
+            Hover or tap a line — body inlays are algebraic Abs from the sidecar; call sites in the
+            same file are evidence and the L1 gate.
           </Translate>
         </p>
       </div>
@@ -353,7 +390,10 @@ function HeroSection() {
   );
 }
 
+const PROOF_STAT_IDS = new Set(["homepage.trial.stat1", "homepage.trial.stat3"]);
+
 function ProofStrip() {
+  const proofStats = trialStats.filter((stat) => PROOF_STAT_IDS.has(stat.labelId));
   return (
     <section
       className="proof-strip"
@@ -363,7 +403,7 @@ function ProofStrip() {
       })}
     >
       <div className="container proof-strip-inner">
-        {trialStats.map((stat) => (
+        {proofStats.map((stat) => (
           <div className="proof-strip-item" key={stat.labelId}>
             <span className="proof-strip-value">{stat.value}</span>
             <span className="proof-strip-label">
@@ -378,6 +418,11 @@ function ProofStrip() {
         <Link className="proof-strip-link" to="/docs/guides/callsite-discovery">
           <Translate id="homepage.trial.detail">How call-site discovery works →</Translate>
         </Link>
+        <p className="proof-strip-caption">
+          <Translate id="homepage.proof.caption">
+            Measured on real packages — each source links to the matching doc.
+          </Translate>
+        </p>
       </div>
     </section>
   );
@@ -417,11 +462,13 @@ function DemoSection() {
           <Translate id="homepage.demo.title">Observation → Contracts → Ecosystem</Translate>
         </h2>
         <p className="section-lead">
-          <Translate id="homepage.demo.lead">
-            Observation: `nudo check` prints signatures and diagnoses entry may-throw. Contracts:
-            sidecar contracts turn call-site facts into L1 obligations. Ecosystem: `export` ships
-            `.d.ts` declarations from Abs; IDE and agents read Abs directly.
-          </Translate>
+          <RichText
+            text={translate({
+              id: "homepage.demo.lead",
+              message:
+                "Observation: `nudo check` prints signatures and diagnoses entry may-throw. Contracts: sidecar contracts turn call-site facts into L1 obligations. Ecosystem: `export` ships `.d.ts` declarations from Abs; IDE and agents read Abs directly.",
+            })}
+          />
         </p>
 
         <ProductPath />
@@ -435,11 +482,13 @@ function DemoSection() {
               <Translate id="homepage.flow.cardA">Write logic, then generate contracts</Translate>
             </h3>
             <p>
-              <Translate id="homepage.flow.cardADesc">
-                Call sites are evidence. `contract --draft` can generate a reviewable contract
-                draft; accept into `*.nudo.js`. Drafts never become check obligations by
-                themselves.
-              </Translate>
+              <RichText
+                text={translate({
+                  id: "homepage.flow.cardADesc",
+                  message:
+                    "Call sites are evidence. `contract --draft` can generate a reviewable contract draft; accept into `*.nudo.js`. Drafts never become check obligations by themselves.",
+                })}
+              />
             </p>
             <code className="path-cmd">npx nudojs contract --draft lib.js --from test/</code>
           </article>
@@ -453,10 +502,13 @@ function DemoSection() {
               </Translate>
             </h3>
             <p>
-              <Translate id="homepage.flow.cardBDesc">
-                Write `*.nudo.js` or `@nudo:contract` first. The same contract face guides
-                implementation and constrains logic in `check`.
-              </Translate>
+              <RichText
+                text={translate({
+                  id: "homepage.flow.cardBDesc",
+                  message:
+                    "Write `*.nudo.js` or `@nudo:contract` first. The same contract face guides implementation and constrains logic in `check`.",
+                })}
+              />
             </p>
             <code className="path-cmd">npx nudojs check src/</code>
           </article>
@@ -467,17 +519,20 @@ function DemoSection() {
             <Translate id="homepage.eco.title">Validate vs. project</Translate>
           </h3>
           <p className="eco-lead">
-            <Translate id="homepage.eco.lead">
-              The flow is centered on the Abs contract face. `check` only validates. `export`
-              projects `.d.ts` declarations from Abs; IDE and agents read Abs directly.
-            </Translate>
+            <RichText
+              text={translate({
+                id: "homepage.eco.lead",
+                message:
+                  "The flow is centered on the Abs contract face. `check` only validates. `export` projects `.d.ts` declarations from Abs; IDE and agents read Abs directly.",
+              })}
+            />
           </p>
           <div className="eco-grid">
             {ecoItems.map((item) => (
               <div className="eco-item" key={item.descId}>
                 <h4>{item.title}</h4>
                 <p>
-                  <Translate id={item.descId}>{item.descDefault}</Translate>
+                  <RichText text={translate({ id: item.descId, message: item.descDefault })} />
                 </p>
               </div>
             ))}
@@ -495,53 +550,6 @@ function DemoSection() {
             <Translate id="homepage.demo.fromTs">From TypeScript</Translate>
           </Link>
         </div>
-      </div>
-    </section>
-  );
-}
-
-function CostSection() {
-  return (
-    <section className="cost-section" id="cost">
-      <div className="container">
-        <p className="section-eyebrow">
-          <Translate id="homepage.cost.eyebrow">Cost, measured</Translate>
-        </p>
-        <h2 className="section-title">
-          <Translate id="homepage.cost.title">Shorter repair loops, cheaper payloads</Translate>
-        </h2>
-        <p className="section-lead">
-          <Translate id="homepage.cost.lead">
-            Variables show up close to runtime and violations carry actual / expected / actions — so
-            agents detect earlier and iterate less. Numbers are in-repo baselines (OSS slice + micro
-            probes), not a closed benchmark.
-          </Translate>
-        </p>
-        <div className="cost-stats">
-          {costStats.map((stat) => (
-            <article className="cost-stat" key={stat.labelId}>
-              <div className="cost-stat-row">
-                <span className="cost-stat-value">{stat.value}</span>
-                <span className="cost-stat-compare">{stat.compare}</span>
-              </div>
-              <p className="cost-stat-label">
-                <Translate id={stat.labelId}>{stat.labelDefault}</Translate>
-                {" "}
-                <Link className="cost-stat-source" to={`/docs/${stat.source.path.replace(/\.md$/, "")}`}>
-                  <Translate id="homepage.stat.source">source</Translate>
-                </Link>
-              </p>
-            </article>
-          ))}
-        </div>
-        <p className="cost-foot">
-          <Translate id="homepage.cost.foot">
-            TS “cheap” tokens are often silent green. Nudo pays tokens to report.
-          </Translate>{" "}
-          <Link to="/docs/guides/vs-typescript">
-            <Translate id="homepage.cost.detail">Method and bounds →</Translate>
-          </Link>
-        </p>
       </div>
     </section>
   );
@@ -624,11 +632,13 @@ function TrialSection() {
           <Translate id="homepage.trial.title">Call sites become signatures</Translate>
         </h2>
         <p className="rw-lead">
-          <Translate id="homepage.trial.lead">
-            Observation check prints unconstrained params as any. Point Nudo at real usage — tests,
-            call sites — and the interpreter synthesizes precise signatures from evidence. No
-            type annotations. No library rewrite.
-          </Translate>
+          <RichText
+            text={translate({
+              id: "homepage.trial.lead",
+              message:
+                "`nudo check` prints unconstrained params as `any`. Point Nudo at real usage — tests, call sites — and the interpreter synthesizes precise signatures from evidence. No type annotations. No library rewrite.",
+            })}
+          />
         </p>
 
         <h3 className="rw-cards-title">
@@ -667,9 +677,14 @@ function TrialSection() {
               produced by Nudo's abstract interpreter, zero type annotations in the libraries.
             </Translate>
           </p>
-          <Link className="proof-link" to="/docs/guides/callsite-discovery">
-            <Translate id="homepage.trial.detail">How call-site discovery works →</Translate>
-          </Link>
+          <div className="rw-links">
+            <Link className="proof-link" to="/docs/guides/callsite-discovery">
+              <Translate id="homepage.trial.detail">How call-site discovery works →</Translate>
+            </Link>
+            <Link className="proof-link" to="/docs/guides/ai-native-dx">
+              <Translate id="homepage.trial.costLink">Agent cost &amp; method →</Translate>
+            </Link>
+          </div>
         </div>
       </div>
     </section>
@@ -689,11 +704,13 @@ function AgentSection() {
           </Translate>
         </h2>
         <p className="section-lead">
-          <Translate id="homepage.agent.lead">
-            Coding agents and editors read the same Abs face via LSP / MCP. They run `nudo check`,
-            respect sidecar contracts, and parse stable diagnostic IDs — not a second type
-            language.
-          </Translate>
+          <RichText
+            text={translate({
+              id: "homepage.agent.lead",
+              message:
+                "Coding agents and editors read the same Abs face via LSP / MCP. They run `nudo check`, respect sidecar contracts, and parse stable diagnostic IDs — not a second type language.",
+            })}
+          />
         </p>
 
         <div className="agent-grid">
@@ -703,7 +720,7 @@ function AgentSection() {
                 <Translate id={card.titleId}>{card.titleDefault}</Translate>
               </h3>
               <p>
-                <Translate id={card.descId}>{card.descDefault}</Translate>
+                <RichText text={translate({ id: card.descId, message: card.descDefault })} />
               </p>
               <code className="path-cmd">{card.cmd}</code>
             </article>
@@ -768,7 +785,7 @@ function PersonaSection() {
                 <Translate id={p.titleId}>{p.titleDefault}</Translate>
               </h3>
               <p>
-                <Translate id={p.descId}>{p.descDefault}</Translate>
+                <RichText text={translate({ id: p.descId, message: p.descDefault })} />
               </p>
               <span className="path-cta">
                 <Translate id={p.ctaId}>{p.ctaDefault}</Translate>
@@ -830,11 +847,10 @@ export default function Home(): JSX.Element {
       <HeroSection />
       <main>
         <ProofStrip />
-        <CostSection />
+        <PersonaSection />
         <BeyondSection />
         <TrialSection />
         <DemoSection />
-        <PersonaSection />
         <AgentSection />
         <CtaSection />
       </main>

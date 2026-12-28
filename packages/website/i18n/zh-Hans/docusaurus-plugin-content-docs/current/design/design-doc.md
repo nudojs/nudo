@@ -1,4 +1,5 @@
 ---
+toc_max_heading_level: 2
 description: "Nudo 设计内幕：Abs = shape × term × pred × conf 作为唯一类型系统、外延投影用于展示、指令系统与抽象解释。"
 ---
 

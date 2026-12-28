@@ -36,7 +36,7 @@
     "message": "Nudo 观测带侧车契约的 pricing.js"
   },
   "homepage.hero.hoverHint": {
-    "message": "悬停任意一行——函数体 inlay 是侧车代数 Abs；同文件调用点既是证据，也是 L1 门禁。"
+    "message": "悬停或点击任意一行——函数体 inlay 是侧车代数 Abs；同文件调用点既是证据，也是 L1 门禁。"
   },
   "homepage.hero.outTabsAria": {
     "message": "CLI 投影输出切换"
@@ -51,7 +51,7 @@
     "message": "pricing.nudo.js"
   },
   "homepage.demo.lead": {
-    "message": "观察层：nudo check 打印签名并诊断入口可能抛错。契约层：侧车契约把调用点事实变成 L1 义务。生态：export 从 Abs 发货 `.d.ts` 声明；IDE 与 Agent 直读 Abs。"
+    "message": "观察层：`nudo check` 打印签名并诊断入口可能抛错。契约层：侧车契约把调用点事实变成 L1 义务。生态：`export` 从 Abs 发货 `.d.ts` 声明；IDE 与 Agent 直读 Abs。"
   },
   "homepage.title": {
     "message": "首页"
@@ -147,7 +147,10 @@
     "message": "调用点变成签名"
   },
   "homepage.trial.lead": {
-    "message": "观察层的 check 把无约束参数打印为 any。把 Nudo 指向真实用法——测试、调用点——解释器会从证据综合出精确签名。不改库、不补类型标注。"
+    "message": "`nudo check` 把无约束参数打印为 `any`。把 Nudo 指向真实用法——测试、调用点——解释器会从证据综合出精确签名。不改库、不补类型标注。"
+  },
+  "homepage.trial.costLink": {
+    "message": "Agent 成本与口径 →"
   },
   "homepage.trial.cardsTitle": {
     "message": "调用点发现会返回什么"
@@ -525,25 +528,25 @@
     "message": "先写逻辑，再生成契约"
   },
   "homepage.flow.cardADesc": {
-    "message": "调用点是证据。contract --draft 可生成可审阅的契约草稿，确认后写入 *.nudo.js。草稿不会自动成为校验义务。"
+    "message": "调用点是证据。`contract --draft` 可生成可审阅的契约草稿，确认后写入 `*.nudo.js`。草稿不会自动成为校验义务。"
   },
   "homepage.flow.cardB": {
     "message": "先写契约，再辅助/约束逻辑"
   },
   "homepage.flow.cardBDesc": {
-    "message": "先写 *.nudo.js 或 @nudo:contract，用同一契约面辅助实现，并在 check 中约束逻辑。"
+    "message": "先写 `*.nudo.js` 或 `@nudo:contract`，用同一契约面辅助实现，并在 `check` 中约束逻辑。"
   },
   "homepage.eco.title": {
     "message": "校验与产物"
   },
   "homepage.eco.lead": {
-    "message": "流程以 Abs 契约为核心。check 只做校验；export 从 Abs 投影 `.d.ts` 声明；IDE 与 Agent 直读 Abs。"
+    "message": "流程以 Abs 契约为核心。`check` 只做校验；`export` 从 Abs 投影 `.d.ts` 声明；IDE 与 Agent 直读 Abs。"
   },
   "homepage.eco.check": {
     "message": "只校验 / CI。不生成产物。"
   },
   "homepage.eco.dts": {
-    "message": "投影给 TypeScript 消费方的 .d.ts。有损。"
+    "message": "投影给 TypeScript 消费方的 `.d.ts`。有损。"
   },
   "homepage.eco.ide": {
     "message": "hover / inlay 直读 Abs。"
@@ -666,7 +669,7 @@
     "message": "稳定门禁与诊断"
   },
   "homepage.paths.card4.desc": {
-    "message": "CI 里的 nudo check 配方、机器可读报告，以及诊断码表。"
+    "message": "CI 里的 `nudo check` 配方、机器可读报告，以及诊断码表。"
   },
   "homepage.paths.card4.cta": {
     "message": "Recipes"
@@ -678,7 +681,7 @@
     "message": "经 LSP / MCP 读同一套 Abs"
   },
   "homepage.paths.card5.desc": {
-    "message": "Agent 跑 nudo check、尊重侧车契约、解析稳定诊断码。"
+    "message": "Agent 跑 `nudo check`、尊重侧车契约、解析稳定诊断码。"
   },
   "homepage.paths.card5.cta": {
     "message": "Agent 文档"
@@ -702,7 +705,7 @@
     "message": "需要改进"
   },
   "playground.subtitle": {
-    "message": "欢迎重回 JS 世界。观察你的代码在 Abs 上计算出的结果，并用比声明类型更精确的契约做门禁。悬停查看 term / pred / conf 与侧车契约。"
+    "message": "欢迎重回 JS 世界。观察你的代码在 Abs 上计算出的结果，并用比声明类型更精确的契约做门禁。悬停或点击一行查看 term / pred / conf 与侧车契约。"
   },
   "playground.group.contracts": {
     "message": "契约与观察"
@@ -763,6 +766,12 @@
   },
   "playground.tag.clickObserve": {
     "message": "点击 Observe"
+  },
+  "playground.pane.results": {
+    "message": "结果"
+  },
+  "playground.tag.liveResults": {
+    "message": "实时结果"
   },
   "playground.loadingEditor": {
     "message": "编辑器加载中…"
@@ -849,10 +858,10 @@
     "message": "无问题——所有调用点都满足侧车契约"
   },
   "playground.preset.refine-positive.name": {
-    "message": "精化 — @nudo:contract positive"
+    "message": "契约检查 — 校验约束"
   },
   "playground.preset.observe-scale.name": {
-    "message": "观察 — scale 中间代数"
+    "message": "从这里开始 — 观察值"
   },
   "playground.preset.debug-case.name": {
     "message": "调试用例 — 仅具体见证"
@@ -940,5 +949,20 @@
   },
   "homepage.stat.source": {
     "message": "出处"
+  },
+  "homepage.proof.caption": {
+    "message": "数字来自真实包实测——每条出处链接到对应文档。"
+  },
+  "playground.tsc.toggle": {
+    "message": "对比 tsc"
+  },
+  "playground.tsc.toggleTitle": {
+    "message": "并排显示 TypeScript（tsc）诊断与 Nudo 输出"
+  },
+  "announcement.docsTrack": {
+    "message": "文档跟踪 main · nudojs {version} ·"
+  },
+  "announcement.releases": {
+    "message": "发布记录"
   }
 }

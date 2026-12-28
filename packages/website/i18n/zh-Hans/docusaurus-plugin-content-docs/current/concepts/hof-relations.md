@@ -17,6 +17,8 @@ export function processItems(items, transform, filter) {
 
 `transform` 与 `filter` 是 `processItems` 内部没有自己函数体的函数参数。朴素的结构分析会把两侧一起压塌：参数变 opaque、返回变 `unknown` —— 「输入 → 输出」的关系丢失。Nudo 的答案是 **Abs 上的关系**：符号运行期记录的观测，在每个调用点重放。
 
+![高阶函数关系：从函数体使用中提升回调关系，并在调用点具体回放](/img/hof-relations.svg)
+
 ## 可运行样例
 
 以下三个样例作为一个文件运行 —— `nudo test` 报告每个调用点及其推导结果。摘录里的行号指向这个合并文件。`(n) => ?` 的展示意思是「一个函数值，其函数体已用你的实参跑过」。

@@ -1,4 +1,5 @@
 ---
+toc_max_heading_level: 2
 description: "@nudojs/service API —— analyzeFile/analyzeFileAsync、调用记录采集、模块图与脏集合、语义 token、.d.ts 生成、用例固化。"
 ---
 

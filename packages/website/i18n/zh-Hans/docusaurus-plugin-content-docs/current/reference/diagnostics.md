@@ -1,5 +1,6 @@
 ---
 slug: /reference/diagnostics
+toc_max_heading_level: 2
 description: 稳定的 Nudo 诊断码 —— 含义、最小复现、Abs 视图与修复。
 ---
 

@@ -8,6 +8,8 @@ description: "Gate signatures and cases on a plain JavaScript file — npx nudoj
 
 Prefer the browser? Open the [Playground](/playground).
 
+![Nudo Playground showing two precise case results for scale](/img/quickstart-playground.png)
+
 :::tip 30 seconds, no repo yet
 Paste this against any existing JavaScript file (a util you already trust):
 

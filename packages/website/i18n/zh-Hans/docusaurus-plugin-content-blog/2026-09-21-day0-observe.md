@@ -6,9 +6,6 @@ authors: [default]
 tags: [nudo, type-inference, check, launch-series]
 ---
 
-> **发布系列**（1/5）—— 2026-09-21 同日成套发布。建议按序阅读：
-> **Day 0 —— 不改写就观察 JavaScript** · [契约就是 JS —— Day 1 与侧车 *.nudo.js](/blog/day1-contracts) · [Nudo vs TypeScript —— 何时该选 JS-first 门禁](/blog/vs-typescript) · [面向 coding agent 的 Nudo —— agents.md、agent 集成与稳定诊断码](/blog/agents-docs) · [22 个文件被涂抹——调用点归因如何险些把假精度当成真发布](/blog/attribution-gate)
-
 欢迎回到 JavaScript。Nudo 不要求你在看到类型、门禁义务之前，先把 JS 包改写成另一种语言表面。
 
 **Day 0 产品面：** `nudo check` 成功与失败都会打印 signatures。调用点就是证据。无约束入口参数显示为 **`any`**——不是 `unknown`。可选的 `nudo test` 报告调试用例；它不是 CI 门禁。
@@ -27,6 +24,9 @@ signatures
 在 [Playground](/playground) 里试，或读 [Quick Start](/docs/getting-started/quick-start)。
 
 <!-- truncate -->
+
+> **发布系列**（1/5）—— 2026-09-21 同日成套发布。建议按序阅读：
+> **Day 0 —— 不改写就观察 JavaScript** · [契约就是 JS —— Day 1 与侧车 *.nudo.js](/blog/day1-contracts) · [Nudo vs TypeScript —— 何时该选 JS-first 门禁](/blog/vs-typescript) · [面向 coding agent 的 Nudo —— agents.md、agent 集成与稳定诊断码](/blog/agents-docs) · [22 个文件被涂抹——调用点归因如何险些把假精度当成真发布](/blog/attribution-gate)
 
 ## 为什么 Day 0 重要
 

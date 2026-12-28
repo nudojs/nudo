@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 344" width="680" height="344" role="img" aria-labelledby="t d">
+  <title id="t">Three Nudo layers: Observation, Contracts, Advanced Abs</title>
+  <desc id="d">Observation uses plain JavaScript and reports signatures and inlays. Contracts add sidecar obligations checked by nudo check. Advanced Abs exposes shape, term, pred and conf for debugging and tooling.</desc>
+  <style>
+    text { font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+    .title { font-size: 14px; font-weight: 600; fill: #1f2937; }
+    .body { font-size: 13px; font-weight: 400; fill: #1f2937; }
+    .caption { font-size: 11px; fill: #6b7280; }
+    .tag { font-size: 11px; font-weight: 600; letter-spacing: .04em; fill: #5b4bdb; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #1f2937; }
+    .lane { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1; }
+    .lane-accent { fill: #eef2ff; stroke: #5b4bdb; stroke-width: 1.25; }
+    .arrow { stroke: #6b7280; stroke-width: 1.25; fill: none; marker-end: url(#arr); }
+    .arrow-accent { stroke: #5b4bdb; stroke-width: 1.5; fill: none; marker-end: url(#arrA); }
+  </style>
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#6b7280"/>
+    </marker>
+    <marker id="arrA" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#5b4bdb"/>
+    </marker>
+  </defs>
+
+  <text class="title" x="28" y="28">Three layers — adopt only what you need</text>
+  <text class="caption" x="28" y="46">Observation → Contracts → Advanced Abs</text>
+
+  <path class="arrow-accent" d="M652 86 L652 294"/>
+  <text class="caption" x="640" y="190" text-anchor="end" transform="rotate(-90 640 190)">increasing obligation / depth</text>
+
+  <rect class="lane-accent" x="28" y="66" width="592" height="70" rx="8"/>
+  <text class="tag" x="46" y="88">OBSERVATION · DAY 0</text>
+  <text class="body" x="46" y="108">plain .js + call sites</text>
+  <text class="body" x="236" y="108">→</text>
+  <text class="code" x="260" y="108">nudo check / IDE hover</text>
+  <text class="caption" x="46" y="126">signatures · inlays · L2 entry throws — zero annotations required</text>
+
+  <rect class="lane" x="28" y="150" width="592" height="70" rx="8"/>
+  <text class="tag" x="46" y="172">CONTRACTS · DAY 1</text>
+  <text class="code" x="46" y="192">*.nudo.js / @nudo:contract</text>
+  <text class="body" x="300" y="192">→</text>
+  <text class="code" x="324" y="192">nudo check (L1)</text>
+  <text class="caption" x="46" y="210">obligations you accept — actual ⊭ expected, with values and predicates</text>
+
+  <rect class="lane" x="28" y="234" width="592" height="70" rx="8"/>
+  <text class="tag" x="46" y="256">ADVANCED · ABS</text>
+  <text class="code" x="46" y="276">shape × term × pred × conf</text>
+  <text class="body" x="320" y="276">→</text>
+  <text class="code" x="344" y="276">nudo check --abs</text>
+  <text class="caption" x="46" y="294">terms, predicates and algebra — for debugging or building on @nudojs/core</text>
+
+  <text class="caption" x="28" y="330">Rule of thumb: observe first; add contracts only when you need enforcement.</text>
+</svg>

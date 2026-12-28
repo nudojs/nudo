@@ -1,5 +1,6 @@
 ---
 slug: /guides/contract
+toc_max_heading_level: 2
 description: nudo contract — print / draft / emit / reverse TypeScript into sidecar contracts. The Day 1 product face beside nudo check.
 ---
 

@@ -1,11 +1,12 @@
 ---
 description: 各包当前版本发布说明 —— 由 changesets CHANGELOG 自动生成；破坏性变更含迁移说明。
 slug: /releases
+toc_max_heading_level: 2
 ---
 
 # 发布记录
 
-> 由 `pnpm run docs:gen` 从 `packages/*/CHANGELOG.md` 生成 —— 请勿手改。破坏性条目带 `**BREAKING**` 与一行迁移说明。
+> 破坏性条目带 `**BREAKING**` 标记与一行迁移说明。
 
 本页只保留各包**当前版本**说明。完整历史见 [完整发布历史](./releases-history.md)。
 

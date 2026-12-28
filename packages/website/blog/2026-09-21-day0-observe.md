@@ -6,9 +6,6 @@ authors: [default]
 tags: [nudo, type-inference, check, launch-series]
 ---
 
-> **Launch series** (1/5) — published together on 2026-09-21. Read in order:
-> **Day 0 — observe JavaScript without rewriting it** · [Contracts are JS — Day 1 with sidecar *.nudo.js](/blog/day1-contracts) · [Nudo vs TypeScript — when a JS-first gate is the right tool](/blog/vs-typescript) · [Nudo for coding agents — agents.md, agent integration, stable diagnostics](/blog/agents-docs) · [The 22-file smear: how call-site attribution almost shipped fake precision](/blog/attribution-gate)
-
 Welcome back to JavaScript. Nudo does not ask you to rewrite a JS package in another language surface before you can see types or gate obligations.
 
 **Day 0 product face:** `nudo check` prints signatures on success and failure. Call sites are evidence. Unconstrained entry params display as **`any`** — not `unknown`. Optional `nudo test` reports cases for debugging; it is not the CI gate.
@@ -27,6 +24,9 @@ Even without sidecar contracts, export functions carry the L2 runtime boundary: 
 Try it in the [Playground](/playground), or read the [Quick Start](/docs/getting-started/quick-start).
 
 <!-- truncate -->
+
+> **Launch series** (1/5) — published together on 2026-09-21. Read in order:
+> **Day 0 — observe JavaScript without rewriting it** · [Contracts are JS — Day 1 with sidecar *.nudo.js](/blog/day1-contracts) · [Nudo vs TypeScript — when a JS-first gate is the right tool](/blog/vs-typescript) · [Nudo for coding agents — agents.md, agent integration, stable diagnostics](/blog/agents-docs) · [The 22-file smear: how call-site attribution almost shipped fake precision](/blog/attribution-gate)
 
 ## Why Day 0 matters
 

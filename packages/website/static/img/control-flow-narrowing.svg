@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 330" width="680" height="330" role="img" aria-labelledby="t d">
+  <title id="t">Per-call-site control-flow narrowing</title>
+  <desc id="d">pickAdult compares age to 18. The call pickAdult(25) takes the true branch and returns 25. pickAdult(12) takes the fallback and returns -1. The combined signature unions both call results.</desc>
+  <style>
+    text { font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+    .title { font-size: 14px; font-weight: 600; fill: #1f2937; }
+    .body { font-size: 13px; fill: #1f2937; }
+    .caption { font-size: 11px; fill: #6b7280; }
+    .tag { font-size: 11px; font-weight: 600; letter-spacing: .04em; fill: #5b4bdb; }
+    .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #1f2937; }
+    .code-win { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; fill: #15803d; font-weight: 600; }
+    .box { fill: #f8fafc; stroke: #cbd5e1; stroke-width: 1; }
+    .box-accent { fill: #eef2ff; stroke: #5b4bdb; stroke-width: 1.25; }
+    .box-win { fill: #f0fdf4; stroke: #16a34a; stroke-width: 1.25; }
+    .arrow { stroke: #6b7280; stroke-width: 1.25; fill: none; marker-end: url(#arr); }
+    .arrow-win { stroke: #16a34a; stroke-width: 1.25; fill: none; marker-end: url(#arrG); }
+  </style>
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#6b7280"/>
+    </marker>
+    <marker id="arrG" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#16a34a"/>
+    </marker>
+  </defs>
+
+  <text class="title" x="28" y="28">Concrete call arguments decide the branch</text>
+  <text class="caption" x="28" y="46">Symbolic arguments cannot decide a guard — their branches join instead.</text>
+
+  <rect class="box-accent" x="180" y="64" width="320" height="76" rx="8"/>
+  <text class="tag" x="198" y="86">FUNCTION</text>
+  <text class="code" x="198" y="106">pickAdult(age)</text>
+  <text class="code" x="198" y="124">if (age &gt;= 18) return age; return -1;</text>
+
+  <path class="arrow-win" d="M286 140 L172 184"/>
+  <path class="arrow" d="M394 140 L508 184"/>
+
+  <rect class="box-win" x="28" y="190" width="288" height="78" rx="8"/>
+  <text class="tag" x="44" y="212" fill="#15803d">CALL 1 · TRUE BRANCH</text>
+  <text class="code" x="44" y="232">pickAdult(25)</text>
+  <text class="caption" x="44" y="250">25 &gt;= 18 → return age</text>
+  <text class="code-win" x="44" y="264">=&gt; 25</text>
+
+  <rect class="box" x="364" y="190" width="288" height="78" rx="8"/>
+  <text class="tag" x="380" y="212">CALL 2 · FALLBACK</text>
+  <text class="code" x="380" y="232">pickAdult(12)</text>
+  <text class="caption" x="380" y="250">12 &gt;= 18 → fall through</text>
+  <text class="code" x="380" y="264">=&gt; -1</text>
+
+  <text class="caption" x="28" y="300">Combined signature = union of per-call results: number</text>
+  <text class="caption" x="28" y="318">Each call is evaluated with its exact argument; branches eliminated for that call do not contribute.</text>
+</svg>

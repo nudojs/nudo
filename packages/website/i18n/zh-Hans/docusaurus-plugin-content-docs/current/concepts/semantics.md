@@ -6,6 +6,8 @@ description: 了解 Nudo 求值器目前精确建模的 JavaScript 语义——�
 
 Nudo 通过*执行*你的代码来推断类型，所以推断质量正好等于求值器 JavaScript 语义的质量。本指南列出求值器在调用点路径上精确建模的语言行为——下方所有输出块均摘录自对上面代码真实运行 `nudo test` 的结果（`nudo test <file>` 头部与断言摘要已省略）——随后列出仍会退化为 `unknown`（推导失败 / 引擎债，**不是**无约束入口参数的默认值；入口默认为 `any`）、依赖前需要验证的构造。精确语义也是[调用点发现](../guides/callsite-discovery.md)生效的前提：采集到的调用形态只有求值器真的能跟下去才值钱。
 
+![语义流水线：JavaScript 在 Abs 上执行；已建模的构造产出精确结果，未支持的构造诚实退化为 unknown](/img/semantics-flow.svg)
+
 ## 信任边界
 
 推断**就是**执行：`nudo check` / `nudo test` 等价于在本机运行目标代码（evaluator 转译 + `new Function`）。

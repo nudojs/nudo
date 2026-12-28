@@ -1,5 +1,6 @@
 ---
 slug: /reference/diagnostics
+toc_max_heading_level: 2
 description: Stable Nudo diagnostic codes — meaning, minimal repro, Abs view, and fixes.
 ---
 
