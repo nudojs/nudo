@@ -26,10 +26,6 @@ export const percent = number().ge(0).le(100);
 export const atLeast1 = number().ge(1);
 export const delay = number().ge(0);
 `,
-  'playground.nudo.js': `import { number, fn } from "@nudojs/core";
-export const needsPositive = fn({ x: number().gt(0) }, number());
-export const scale = fn({ x: number().gt(0) }, number());
-`,
 };
 
 /**
@@ -39,7 +35,7 @@ export const scale = fn({ x: number().gt(0) }, number());
  * - 'playground.nudo.js'：PLAYGROUND_FILE（/playground.js）的同名 ambient
  *   绑定键（core contract.ts 的 sidecarPathOf 把 /playground.js 解析为
  *   ./playground.nudo.js 再走 loadModule）
- * 传 null 清除覆盖，恢复静态模板（single / callsite 模式不受影响）。
+ * 传 null 清除覆盖，恢复无动态侧车的单文件模式（single / callsite 模式不受影响）。
  */
 const SIDECAR_MODULE_OVERRIDES: Record<string, string> = {};
 
@@ -68,6 +64,12 @@ export function playgroundLoadModule(spec: string, _fromFile: string): string | 
 export const PLAYGROUND_LOAD_OPTS = {
   loadModule: playgroundLoadModule,
   fromFile: PLAYGROUND_FILE,
+};
+
+/** Playground hover opts: identifiers/params also carry lossless Abs (term/pred/conf). */
+export const PLAYGROUND_HOVER_OPTS = {
+  ...PLAYGROUND_LOAD_OPTS,
+  identAbsMultiline: true,
 };
 
 export function isPrecise(typeStr: string): boolean {

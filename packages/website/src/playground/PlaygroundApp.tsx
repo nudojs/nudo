@@ -27,7 +27,7 @@ import {
 import {
   PLAYGROUND_FILE,
   playgroundLoadModule,
-  PLAYGROUND_LOAD_OPTS,
+  PLAYGROUND_HOVER_OPTS,
   isPrecise,
   maybeViolationNote,
   hoverToMarkdown,
@@ -46,6 +46,20 @@ const MonacoEditor = lazy(async () => {
   await import('./monaco-local');
   return import('@monaco-editor/react');
 });
+
+/** Providers are global to the Monaco instance; remounts/dual panes/HMR replace them. */
+const PROVIDER_REGISTRY_KEY = Symbol.for('nudo.playground.providers');
+
+function replacePlaygroundProviders(next: { dispose(): void }[]): void {
+  const registry = globalThis as Record<PropertyKey, unknown>;
+  const previous = registry[PROVIDER_REGISTRY_KEY] as { dispose(): void }[] | undefined;
+  for (const provider of previous ?? []) {
+    try {
+      provider.dispose();
+    } catch { /* already disposed */ }
+  }
+  registry[PROVIDER_REGISTRY_KEY] = next;
+}
 
 /** First-run example: exact values instead of an unknown entry-only case. */
 const DEFAULT_PRESET = presets.find((p) => p.id === 'observe-scale') ?? presets[0];
@@ -572,7 +586,7 @@ export default function PlaygroundApp() {
             position.lineNumber,
             Math.max(0, position.column - 1),
             rt.engine.buildActiveCases(source, currentCaseIndex),
-            PLAYGROUND_LOAD_OPTS,
+            PLAYGROUND_HOVER_OPTS,
           );
           if (hover) {
             const body = hoverToMarkdown(hover, word?.word);
@@ -695,10 +709,10 @@ export default function PlaygroundApp() {
         return { hints, dispose() {} };
       };
 
-      for (const lang of [LANG, 'javascript']) {
-        monaco.languages.registerHoverProvider(lang, { provideHover });
-        monaco.languages.registerInlayHintsProvider(lang, { provideInlayHints });
-      }
+      replacePlaygroundProviders([
+        monaco.languages.registerHoverProvider(LANG, { provideHover }),
+        monaco.languages.registerInlayHintsProvider(LANG, { provideInlayHints }),
+      ]);
       // 编辑器挂载后再异步拉引擎（不再阻塞 PlaygroundApp / 编辑器首帧）。
       void ensureRuntime().catch((error) => {
         console.error('Failed to load playground engine', error);

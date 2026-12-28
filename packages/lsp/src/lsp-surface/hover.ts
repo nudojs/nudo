@@ -104,6 +104,12 @@ export type HoverContractOpts = ContractTierOpts & {
    * 与 CLI 的 `buildCheckInjection` 同口径）——**core 不新增导出**。
    */
   inject?: RunTranspiledOptions;
+  /**
+   * 标识符 / 形参 hover 也附带无损多行 Abs（`absMultiline`：term / pred / conf）。
+   * 缺省 false——协议面 IDE 弹层保持文档口径的单行外延；Playground 等教学面
+   * 开启后，变量 hover 与函数 hover 同形，直接展示 Nudo 的 Abs 事实。
+   */
+  identAbsMultiline?: boolean;
 };
 
 /**
@@ -544,6 +550,11 @@ export function getHoverAtPosition(
   // fnName 命中且本地 generalize 有内涵（函数名/本地 callee）时走上方
   // intension 面不进这里；fnName 命中但 gDisplay 缺失（导入函数的 callee
   // ——本文件无声明）时放行，绑定面给 fn Abs。
+  const withIdentDetail = (value: Abs, label: string): { absMultiline?: string } =>
+    opts?.identAbsMultiline
+      ? { absMultiline: formatAbsMultiline(value, label) }
+      : {};
+
   const ident = findIdentNameAtPosition(source, line, column, file);
   // Bug 33：ident 被光标所在函数作用域的形参 / 局部量遮蔽 ⇒ 模块级绑定面
   // 不得再冒充它（求值面 absFromEval 也已同源让位）。
@@ -559,7 +570,7 @@ export function getHoverAtPosition(
      *  纯 prim 联合保持单行 */
     const identHover = (value: Abs): HoverInfo => {
       const text = `${ident}: ${formatShapeForIde(value, { maxDepth: 4, pretty: true })}`;
-      return { typeText: text, abs: text };
+      return { typeText: text, abs: text, ...withIdentDetail(value, ident) };
     };
     // —— A. 参数面：光标在参数声明（含解构属性）或参数引用上时，从
     // enclosing 函数的 generalized Abs 投影参数槽位。绑定面只覆盖模块级
@@ -635,6 +646,7 @@ export function getHoverAtPosition(
           return {
             typeText,
             abs: typeText,
+            ...withIdentDetail(engineAbs, ident),
           };
         }
         // 参数声明位 / 引用位：声明形态折叠（体内
@@ -682,9 +694,11 @@ export function getHoverAtPosition(
                 )
               : undefined;
           const typeText = `${ident}: ${display}`;
+          const paramAbs = gEnc ? projectParamAbs(gEnc, ident) : undefined;
           return {
             typeText,
             abs: typeText,
+            ...(paramAbs ? withIdentDetail(paramAbs, ident) : {}),
             ...(linked !== undefined ? { linkedText: linked } : {}),
           };
         }
@@ -780,7 +794,11 @@ export function getHoverAtPosition(
             showLits: true,
             pretty: true,
           });
-          return { typeText, abs: typeText };
+          return {
+            typeText,
+            abs: typeText,
+            ...(opts?.identAbsMultiline ? { absMultiline: formatAbsMultiline(abs) } : {}),
+          };
         }
       }
     }
