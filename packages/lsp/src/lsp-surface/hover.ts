@@ -81,6 +81,13 @@ export type HoverInfo = {
   absMultiline?: string;
   /** check 同口径签名（`fn(params) => ret`）；IDE hover 渲染面 */
   signature?: string;
+  /**
+   * implicit 档的观察签名（call-site / directive 见证实参域与结果域，
+   * 与 `nudo contract` 的 `[implicit]` 行同源）。仅在函数名声明位且有
+   * 非 entry@ 见证时存在；渲染时取代泛化的 check 签名（`any` / `throws`
+   * 是门禁入口边界，不是隐式契约观察面）。
+   */
+  implicitSignature?: string;
   /** CodeLens `● contract` 同源档位（A7）；仅本地 named export */
   contractSource?: ContractSource;
   /**
@@ -135,7 +142,9 @@ export function formatHoverMarkdown(hover: HoverInfo): string {
       formatContractTierLine(hover.contractSource, hover.contractActive ?? true),
     );
   }
-  if (hover.signature) {
+  if (hover.contractSource === "implicit" && hover.implicitSignature) {
+    lines.push("```nudo", hover.implicitSignature, "```");
+  } else if (hover.signature) {
     lines.push("```nudo", hover.signature, "```");
   } else if (!hover.linkedText) {
     if (hover.contractDisplay && hover.contractSource !== "implicit") {
@@ -205,6 +214,42 @@ function throwsDisplayOf(
   }
   if (names.size === 0) return undefined;
   return [...names].sort().join(" | ");
+}
+
+/**
+ * implicit 契约的观察签名（与 `nudo contract` 的 `[implicit]` 行同源）：
+ * 用 call-site / directive 见证的实参域与结果域，而不是门禁入口域的
+ * `any` + `throws`。仅当函数有非 `entry@` 见证时产出——没有调用证据的
+ * 导出仍由 check 签名面兜底（unconstrained 入口显示 any）。
+ */
+function implicitObservedSignatureOf(
+  result: AnalysisResult | undefined,
+  fnName: string,
+): string | undefined {
+  if (!result) return undefined;
+  const fn = result.functions.find((f) => f.name === fnName);
+  if (!fn) return undefined;
+  const evidence = fn.cases.filter(
+    (c) => c.source === "callsite" || c.source === "directive",
+  );
+  if (evidence.length === 0) return undefined;
+  const params = fn.paramNames.map((name, i) => {
+    const seen: string[] = [];
+    for (const c of evidence) {
+      const arg = c.argAbs[i];
+      if (!arg) continue;
+      const text = formatShape(arg);
+      if (!seen.includes(text)) seen.push(text);
+    }
+    return `${name}: ${seen.length > 0 ? seen.join(" | ") : "any"}`;
+  });
+  const returns: string[] = [];
+  for (const c of evidence) {
+    const text = formatShape(c.abs);
+    if (!returns.includes(text)) returns.push(text);
+  }
+  if (returns.length === 0) return undefined;
+  return `${fnName}(${params.join(", ")}) => ${returns.join(" | ")}`;
 }
 
 /**
@@ -388,6 +433,7 @@ export function getHoverAtPosition(
   let gAbs: string | undefined;
   let gMulti: string | undefined;
   let gSig: string | undefined;
+  let gImplicitSig: string | undefined;
   /** 内涵来自 import 目标模块（本文件没有声明） */
   let crossModuleFn = false;
   if (fnName) {
@@ -496,6 +542,14 @@ export function getHoverAtPosition(
         // checkSignatureLine 同源函数——补全面也走它，避免同一次会话里
         // hover / check / 补全三面给出不同签名。
         gSig = checkSignatureLine(gPath, gSource, gName, opts, reuse, g);
+        if (
+          fnDeclPos &&
+          tier?.source === "implicit" &&
+          gPath === filePath &&
+          reuse?.result
+        ) {
+          gImplicitSig = implicitObservedSignatureOf(reuse.result, fnName);
+        }
       }
     } catch {
       // ignore
@@ -530,6 +584,8 @@ export function getHoverAtPosition(
   const attachIntension = (info: HoverInfo | null): HoverInfo | null => {
     if (!gDisplay) return withTier(info);
     const sigField = fnDeclPos && gSig ? { signature: gSig } : {};
+    const implicitSigField =
+      fnDeclPos && gImplicitSig ? { implicitSignature: gImplicitSig } : {};
     if (!info) {
       // 函数名 hover：signature（check 同口径）是 IDE 渲染面；
       // abs/absMultiline/intension 保留给 nudo.hover payload（无损面）
@@ -539,6 +595,7 @@ export function getHoverAtPosition(
         abs: gAbs,
         absMultiline: gMulti,
         ...sigField,
+        ...implicitSigField,
       });
     }
     return withTier({
@@ -548,6 +605,7 @@ export function getHoverAtPosition(
       abs: info.abs ?? gAbs,
       absMultiline: info.absMultiline ?? gMulti,
       ...sigField,
+      ...implicitSigField,
     });
   };
 
@@ -893,6 +951,7 @@ export function getHoverAtPosition(
       abs: gAbs,
       absMultiline: gMulti,
       ...(fnDeclPos && gSig ? { signature: gSig } : {}),
+      ...(fnDeclPos && gImplicitSig ? { implicitSignature: gImplicitSig } : {}),
     });
   }
   return null;

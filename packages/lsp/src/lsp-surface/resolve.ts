@@ -338,19 +338,29 @@ function unconstrainedAnyAbs(): Abs {
 export function projectParamAbs(g: PolyFn, ident: string): Abs | undefined {
   const entry = g.entryShapes;
   const formals = g.formals ?? [];
-  for (const f of formals) {
+  const typeParamAt = (index: number): Abs | undefined => {
+    const value = g.typeParams[index]?.value;
+    if (value === undefined) return undefined;
+    // any/unknown 与无契约兜底等价，不额外暴露符号类型参数（A1）
+    return value.shape.k === "any" || value.shape.k === "unknown"
+      ? undefined
+      : value;
+  };
+  for (let i = 0; i < formals.length; i++) {
+    const f = formals[i]!;
     if ((f.kind === "id" || f.kind === "default") && f.name === ident) {
-      return entry?.get(f.name)?.abs ?? unconstrainedAnyAbs();
+      return entry?.get(f.name)?.abs ?? typeParamAt(i) ?? unconstrainedAnyAbs();
     }
     if (f.kind === "rest" && (f.name === ident || f.display === ident)) {
       return (
         entry?.get(f.name)?.abs ??
         entry?.get(f.display)?.abs ??
+        typeParamAt(i) ??
         unconstrainedAnyAbs()
       );
     }
     if (f.kind === "pattern" && f.bound.includes(ident)) {
-      const abs = entry?.get(f.placeholder)?.abs;
+      const abs = entry?.get(f.placeholder)?.abs ?? typeParamAt(i);
       const key = f.propKey[ident] ?? ident;
       if (abs?.shape.k === "obj") {
         return abs.shape.slots[key]?.value ?? unconstrainedAnyAbs();
@@ -360,7 +370,8 @@ export function projectParamAbs(g: PolyFn, ident: string): Abs | undefined {
   }
   // formals 缺席（generalize 未产出形参表）时按 params 名单兜底
   if (formals.length === 0 && (g.params ?? []).includes(ident)) {
-    return entry?.get(ident)?.abs ?? unconstrainedAnyAbs();
+    const idx = (g.params ?? []).indexOf(ident);
+    return entry?.get(ident)?.abs ?? typeParamAt(idx) ?? unconstrainedAnyAbs();
   }
   return undefined;
 }

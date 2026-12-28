@@ -168,6 +168,11 @@ export default function PlaygroundApp() {
   );
   const runtimeRef = useRef<EngineRuntime | null>(null);
   const runtimePromiseRef = useRef<Promise<EngineRuntime> | null>(null);
+  /** Latest analyzed source/result pair shared by results pane and hover. */
+  const analysisCacheRef = useRef<{
+    source: string;
+    result: ReturnType<EngineRuntime['service']['analyzeFile']>;
+  } | null>(null);
   const ensureRuntime = useCallback((): Promise<EngineRuntime> => {
     if (!runtimePromiseRef.current) {
       runtimePromiseRef.current = import('./engine-runtime.ts').then((rt) => {
@@ -310,6 +315,7 @@ export default function PlaygroundApp() {
         undefined,
         playgroundLoadModule,
       );
+      analysisCacheRef.current = { source: code, result: analysis };
       const results: { name: string; fnName: string; args: Abs[]; result: Abs; throws: Abs }[] = [];
       for (const fn of analysis.functions) {
         for (const c of fn.cases) {
@@ -645,6 +651,22 @@ export default function PlaygroundApp() {
         }
 
         try {
+          let cached = analysisCacheRef.current;
+          if (!cached || cached.source !== source) {
+            try {
+              const result = rt.service.analyzeFile(
+                PLAYGROUND_FILE,
+                source,
+                undefined,
+                undefined,
+                playgroundLoadModule,
+              );
+              cached = { source, result };
+              analysisCacheRef.current = cached;
+            } catch {
+              cached = null;
+            }
+          }
           const hover = rt.lsp.getHoverAtPosition(
             PLAYGROUND_FILE,
             source,
@@ -652,6 +674,7 @@ export default function PlaygroundApp() {
             Math.max(0, position.column - 1),
             rt.engine.buildActiveCases(source, currentCaseIndex),
             PLAYGROUND_HOVER_OPTS,
+            cached ? { result: cached.result } : undefined,
           );
           if (hover) {
             return { contents: [{ value: rt.lsp.formatHoverMarkdown(hover) }] };

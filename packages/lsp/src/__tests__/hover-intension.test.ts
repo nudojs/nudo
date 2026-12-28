@@ -2,10 +2,11 @@ import { describe, it, expect } from "vitest";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { getHoverAtPosition, getAbsAtPosition } from "../lsp-surface.ts";
+import { getHoverAtPosition, getAbsAtPosition, formatHoverMarkdown } from "../lsp-surface.ts";
 import { makeBufferAwareLoadModule } from "../validation.ts";
 import { attachHover } from "../server-ide.ts";
 import { formatAbs } from "@nudojs/core";
+import { analyzeFile } from "@nudojs/service";
 
 describe("getHoverAtPosition lossless Abs", () => {
   it("hover on function name shows Abs + intension", () => {
@@ -394,6 +395,56 @@ export const decide = fn(
       colOf(src.split("\n")[1]!, "input"),
     );
     expect(testExpr?.typeText).toBe("input: any");
+  });
+
+  it("implicit export with call-site cases hovers observed contract domains, not any/throws", () => {
+    const src = [
+      "export function orderTotal(price, qty, coupon = 0) {",
+      "  return price * qty - coupon;",
+      "}",
+      "",
+      "orderTotal(12, 3);",
+      "orderTotal(12, 3, 5);",
+      "orderTotal(0.5, 4, 0);",
+    ].join("\n");
+    const result = analyzeFile("/t/order-total.js", src);
+    const hover = getHoverAtPosition(
+      "/t/order-total.js",
+      src,
+      1,
+      16,
+      undefined,
+      { identAbsMultiline: true },
+      { result },
+    );
+    expect(hover?.implicitSignature).toBe(
+      "orderTotal(price: 12 | 0.5, qty: 3 | 4, coupon: 5 | 0) => 36 | 31 | 2",
+    );
+    const md = formatHoverMarkdown(hover!);
+    expect(md).toContain("● contract / imp");
+    expect(md).toContain(
+      "orderTotal(price: 12 | 0.5, qty: 3 | 4, coupon: 5 | 0) => 36 | 31 | 2",
+    );
+    expect(md).not.toContain("throws TypeError");
+    // 默认形参 hover 与 check 签名同口径（不再回落 any）
+    const couponDecl = getHoverAtPosition(
+      "/t/order-total.js",
+      src,
+      1,
+      src.split("\n")[0]!.indexOf("coupon"),
+      undefined,
+      { identAbsMultiline: true },
+      { result },
+    );
+    expect(couponDecl?.typeText).toBe("coupon: number");
+  });
+
+  it("implicit export without call-site evidence keeps check signature fallback", () => {
+    const src = `export function pure(x) {\n  return x;\n}\n`;
+    const result = analyzeFile("/t/pure.js", src);
+    const hover = getHoverAtPosition("/t/pure.js", src, 1, 16, undefined, {}, { result });
+    expect(hover?.implicitSignature).toBeUndefined();
+    expect(formatHoverMarkdown(hover!)).toContain("pure(x: any) => any");
   });
 });
 
