@@ -7,6 +7,7 @@ import {
   registerCollectorScopeParticipant,
 } from "../../collector-scope.ts";
 import { bumpEvalForkBudget, noteLoopTruncation } from "../../call-budget.ts";
+import { currentEvalStore } from "../../state/eval-store.ts";
 import { activeEvalRuntimeBudgetCount, isEvalRuntimeAbort } from "../../state/eval-runtime-budget.ts";
 import {
   enterEvalRuntimeEvaluation,
@@ -416,6 +417,7 @@ function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Ab
     const tNeg = falseConstraint(testAbs);
     return asAbsVal(withExecPhi(tNeg ? boundedPhi(p, tNeg) : p, alternate));
   }
+  currentEvalStore().abstractForkCount++;
   const phiTrue = tCons ? boundedPhi(p, tCons) : p;
   // 假臂 Φ 惰性：隐式 else 不跑 body，用不到 ¬test
   let phiFalse: Phi | undefined;
@@ -674,11 +676,15 @@ function forUnrolled(
     nextCounter: Abs,
     exitsBefore: number,
     throwsBefore: number,
+    forksBefore: number,
   ): boolean => {
     if (!vacuousFixpoint || fpCounter !== undefined || sawAbstractBreak) return false;
     const exitsNow = loopExitsAls.getStore()?.length ?? 0;
     const throwsNow = throwExitsAls.getStore()?.length ?? 0;
-    if (exitsNow <= exitsBefore && throwsNow <= throwsBefore) return false;
+    const forksNow = currentEvalStore().abstractForkCount;
+    if (exitsNow <= exitsBefore && throwsNow <= throwsBefore && forksNow <= forksBefore) {
+      return false;
+    }
     fpCounter = nextCounter;
     fpExt = pack!();
     state = nextCounter;
@@ -735,9 +741,11 @@ function forUnrolled(
     // 恒真循环的抽象出口探针（体内 return/throw 被 $fork 收进侧信道）
     let vacuousExitsBefore = 0;
     let vacuousThrowsBefore = 0;
+    let vacuousForksBefore = 0;
     if (vacuousFixpoint && fpCounter === undefined) {
       vacuousExitsBefore = loopExitsAls.getStore()?.length ?? 0;
       vacuousThrowsBefore = throwExitsAls.getStore()?.length ?? 0;
+      vacuousForksBefore = currentEvalStore().abstractForkCount;
     }
     // 延展相的增长探针基线（循环体后按 unknownKeyMapWriteCount 的差值判定）
     const writesBefore = extended ? unknownKeyMapWriteCount() : 0;
@@ -822,7 +830,7 @@ function forUnrolled(
       if (advanceFixpoint(next)) break;
       continue;
     }
-    if (maybeActivateVacuousFixpoint(next, vacuousExitsBefore, vacuousThrowsBefore)) continue;
+    if (maybeActivateVacuousFixpoint(next, vacuousExitsBefore, vacuousThrowsBefore, vacuousForksBefore)) continue;
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
       state = afterBody;
@@ -1047,11 +1055,18 @@ function whileSeqUnrolled(
   };
   /** 恒真循环的体内抽象 return/throw 触发不动点（同 $for 注释）：
    *  以观察到的抽象出口增长为信号，纯具体恒真循环不激活。 */
-  const maybeActivateVacuousFixpoint = (exitsBefore: number, throwsBefore: number): boolean => {
+  const maybeActivateVacuousFixpoint = (
+    exitsBefore: number,
+    throwsBefore: number,
+    forksBefore: number,
+  ): boolean => {
     if (!vacuousFixpoint || fpHead !== undefined || sawAbstractBreak) return false;
     const exitsNow = loopExitsAls.getStore()?.length ?? 0;
     const throwsNow = throwExitsAls.getStore()?.length ?? 0;
-    if (exitsNow <= exitsBefore && throwsNow <= throwsBefore) return false;
+    const forksNow = currentEvalStore().abstractForkCount;
+    if (exitsNow <= exitsBefore && throwsNow <= throwsBefore && forksNow <= forksBefore) {
+      return false;
+    }
     fpHead = pack!();
     noteLoopFixpointActivation();
     return true;
@@ -1120,9 +1135,11 @@ function whileSeqUnrolled(
     // 恒真循环的抽象出口探针（体内 return/throw 被 $fork 收进侧信道）
     let vacuousExitsBefore = 0;
     let vacuousThrowsBefore = 0;
+    let vacuousForksBefore = 0;
     if (vacuousFixpoint && fpHead === undefined) {
       vacuousExitsBefore = loopExitsAls.getStore()?.length ?? 0;
       vacuousThrowsBefore = throwExitsAls.getStore()?.length ?? 0;
+      vacuousForksBefore = currentEvalStore().abstractForkCount;
     }
     // 延展相的增长探针基线（循环体后按 unknownKeyMapWriteCount 的差值判定）
     const writesBefore = extended ? unknownKeyMapWriteCount() : 0;
@@ -1146,7 +1163,7 @@ function whileSeqUnrolled(
           if (advanceFixpoint()) break;
           continue;
         }
-        if (maybeActivateVacuousFixpoint(vacuousExitsBefore, vacuousThrowsBefore)) continue;
+        if (maybeActivateVacuousFixpoint(vacuousExitsBefore, vacuousThrowsBefore, vacuousForksBefore)) continue;
         boundaryGate(i); // 体提前结束，副作用已在绑定
         continue;
       }
@@ -1181,7 +1198,7 @@ function whileSeqUnrolled(
       if (advanceFixpoint()) break;
       continue;
     }
-    if (maybeActivateVacuousFixpoint(vacuousExitsBefore, vacuousThrowsBefore)) continue;
+    if (maybeActivateVacuousFixpoint(vacuousExitsBefore, vacuousThrowsBefore, vacuousForksBefore)) continue;
     // 延展相的增长探针（同 $for）：本轮写了未知键 Map ⇒ 抽象态无界增长 ⇒
     // 停延展，出口整体宽化后走预算耗尽出口
     if (extended && unknownKeyMapWriteCount() !== writesBefore) {

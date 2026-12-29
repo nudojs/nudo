@@ -167,6 +167,18 @@ function diffGrowth(acc: Abs, next: Abs): GrowthTree {
     const g = diffGrowth(as.element, ns.element);
     return g === null ? null : { el: g };
   }
+  // 累计 join 已折叠为数组族 sum（不同长度 tuple 快照 / 后续 fixpoint 状态
+  // arr 臂）：只在元素域扩张时记增长；元素域稳定则只是表示收敛，不整值
+  // domainTop（否则稳定字面量 `[1]` push 会被洗成 number[]）。
+  if (as.k === "sum" && (ns.k === "tuple" || ns.k === "arr")) {
+    const p = arrayFamilyElementDomain(as.members);
+    if (p.ok) {
+      const ae = p.element ?? never;
+      const ne = ns.k === "tuple" ? (joinElems(ns) ?? never) : ns.element;
+      const g = diffGrowth(ae, ne);
+      return g === null ? null : { el: g };
+    }
+  }
   // 叶子/形状漂移：值级增长检测
   return leafGrew(acc, next) ? true : null;
 }

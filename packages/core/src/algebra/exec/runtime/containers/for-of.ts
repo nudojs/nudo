@@ -38,6 +38,14 @@ import {
 import { anyMemberResult } from "../../member-diag.ts";
 import { genReturnAtOf } from "../gen-return-at.ts";
 import { createLoopExitTracker } from "../loop-exit-join.ts";
+import {
+  loopFixpointEnabled,
+  loopFixpointStep,
+  noteLoopFixpointActivation,
+  noteLoopFixpointBudgetExhausted,
+  noteLoopFixpointConverged,
+  noteLoopFixpointStep,
+} from "../loop-fixpoint.ts";
 import { drainLoopLeaves, runWithLoopFrame } from "../loop-leaf.ts";
 import { noteLoopTruncation } from "../../../call-budget.ts";
 import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
@@ -205,6 +213,9 @@ export interface ForOfLoopOpts {
    *  逐键 [[GetOwnProperty]] 回查一致）。thunk 每迭代重读当前绑定，
    *  `delete o.k` 的写回（o = $del(o, k)）经闭包变量可见。 */
   forInRecv?: () => Abs;
+  /** 开启本循环的 fixpoint 摘要（缺省关闭；转译器检测到状态依赖控制流
+   *  时才置 true；保有限字面量精度时显式 false）。 */
+  fixpoint?: boolean;
 }
 
 export function $forOf(
@@ -384,6 +395,33 @@ function forOfUnrolled(
         arrayLiveForOf(iterable, (shape as { elements: Abs[] }).elements))
       : undefined;
 
+  // 无界（长度未知）for-of / for-in：单代表元素迭代仅在转译器检测到
+  // 状态依赖控制流（需要跨轮探索后续分支/出口）时接入不动点摘要；
+  // 状态无关的直线累积沿用单代表 + 出口 join（避免无收益的额外迭代）。
+  // 已知长度/live 容器是具体迭代空间，仍按原精确展开。
+  const useFixpoint =
+    opts?.fixpoint === true &&
+    loopFixpointEnabled() &&
+    pack !== undefined &&
+    unpack !== undefined;
+  const unboundedFixpoint = unbounded && !liveColl && !liveArr && useFixpoint;
+  let fpHead: Abs | undefined;
+  let fpConverged = false;
+  const advanceFixpoint = (current?: Abs): boolean => {
+    if (fpHead === undefined || !pack || !unpack) return false;
+    const state = current ?? pack();
+    noteLoopFixpointStep();
+    const step = loopFixpointStep(fpHead, state);
+    if (!step.changed) {
+      noteLoopFixpointConverged();
+      fpConverged = true;
+      return true;
+    }
+    fpHead = step.value;
+    unpack(fpHead);
+    return false;
+  };
+
   // N5：0 次出口臂（空容器/首元素前退出——同迭代后出口路径）
   if (unbounded) {
     enterPromiseForkArm();
@@ -405,9 +443,15 @@ function forOfUnrolled(
     ? concreteCap
     : knownLen !== undefined
       ? Math.min(knownLen, concreteCap)
-      : items.length > 0
-        ? 1
-        : 0;
+      : unboundedFixpoint && items.length > 0
+        ? Math.max(1, maxIters)
+        : items.length > 0
+          ? 1
+          : 0;
+  if (unboundedFixpoint && n > 0 && pack) {
+    fpHead = pack();
+    noteLoopFixpointActivation();
+  }
   const concreteOverrun = knownLen !== undefined && knownLen > concreteCap;
 
   // Bug 220：无界（长度未知）代表元 = 元素域 join（见 abstractIterItem）——
@@ -453,7 +497,10 @@ function forOfUnrolled(
     }
     // Bug 98：for-in 快照键进体前重查在场——被 delete 的键跳过本迭代
     //（体副作用不发生；skip 在 fork 臂外，不产悬挂 arm）
-    if (forInRecv && !forInKeyLive(item, forInRecv())) continue;
+    if (forInRecv && !forInKeyLive(item, forInRecv())) {
+      if (unboundedFixpoint) break;
+      continue;
+    }
     // N5：unbounded（长度未知，可能空）迭代 = 条件路径：体臂 + 出口臂
     //（空容器路径直达循环后——无 post-loop settle 覆盖则悬挂）
     if (conditional) enterPromiseForkArm();
@@ -486,6 +533,11 @@ function forOfUnrolled(
         // continue 同款：本迭代剩余语句丢失（单代表迭代后循环即结束）
         // ——循环**未**退出 ⇒ 不 IteratorClose（原生同：continue 不关闭迭代器）
         if (conditional && e.abstract) tracker?.markInterrupted();
+        if (unboundedFixpoint) {
+          const postState = pack?.();
+          if (postState) tracker?.observe(postState);
+          if (advanceFixpoint(postState)) break;
+        }
         continue; // 下一个元素；已发生副作用保留（尾段代表迭代后 live 视图即耗尽）
       }
       // 其余 abrupt completion（return / throw / 指向外层标签的 break 或
@@ -503,7 +555,12 @@ function forOfUnrolled(
       // N5：出口臂（本迭代后退出——代表迭代之后的元素路径直达循环后）
       enterPromiseForkArm();
       leavePromiseForkArm();
-      snapExit();
+      const postState = pack?.();
+      if (postState) tracker?.observe(postState);
+      if (unboundedFixpoint) {
+        if (advanceFixpoint(postState)) break;
+        continue;
+      }
     } else if (conditional) {
       // rest 尾段代表迭代后的出口臂
       enterPromiseForkArm();
@@ -511,6 +568,9 @@ function forOfUnrolled(
       snapExit();
       break;
     }
+  }
+  if (unboundedFixpoint && fpHead !== undefined && !fpConverged) {
+    noteLoopFixpointBudgetExhausted();
   }
   if (unbounded && n === 0) {
     // N5：0 次出口臂（空容器路径）

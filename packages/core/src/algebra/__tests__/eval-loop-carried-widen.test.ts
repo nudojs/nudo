@@ -24,6 +24,7 @@ import {
   formatAbs,
   abs,
 } from "@nudojs/core";
+import { getLoopFixpointStats, resetLoopFixpointStats } from "../exec/runtime/loop-fixpoint.ts";
 
 const numAbs = abs({ k: "prim", type: "number" }, undefined, undefined, "path");
 const arrNum = abs(
@@ -186,6 +187,45 @@ describe("while / for / do-while（抽象条件）累加器宽化", () => {
     );
     expect(r.value).toBe("number");
     expect(r.value).not.toBe("0");
+  });
+
+  it("无界 for-of / for-in 在状态依赖控制流下接入不动点摘要", () => {
+    resetLoopFixpointStats();
+    const r = callWith(
+      `export function f(xs) { let s = 0; for (const v of xs) { if (s > 10) s = 0; else s += v; } return s; }`,
+      [arrNum],
+    );
+    expect(r.value).toBe("number");
+    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
+    expect(getLoopFixpointStats().converged).toBeGreaterThan(0);
+    expect(getLoopFixpointStats().budgetExhausted).toBe(0);
+
+    resetLoopFixpointStats();
+    const r2 = callWith(
+      `export function f(x) { let n = 0; for (const k in x) { n++; if (n === 3) return n; } return -1; }`,
+      [anyAbs],
+    );
+    expect(r2.value).toContain("3");
+    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
+  });
+
+  it("for-of 多轮抽象 return：后续迭代才可达的出口不再丢失", () => {
+    const r = callWith(
+      `export function f(xs) { let i = 0; for (const v of xs) { i++; if (i === 10) return i; } return -1; }`,
+      [arrNum],
+    );
+    expect(r.value).toBe("-1 | 10");
+  });
+
+  it("break 守卫只读外部输入时仍启用 fixpoint", () => {
+    resetLoopFixpointStats();
+    const r = callWith(
+      `export function f(x, n) { let s = 0; for (let i = 0; i < n; i++) { if (x) break; s += i; } return s; }`,
+      [anyAbs, numAbs],
+    );
+    expect(r.value).toBe("number");
+    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
+    expect(getLoopFixpointStats().converged).toBeGreaterThan(0);
   });
 
   it("含 break 的抽象循环保留有限退出字面量（fixpoint 不吞精确出口集）", () => {

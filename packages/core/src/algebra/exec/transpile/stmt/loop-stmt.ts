@@ -76,14 +76,55 @@ const BREAK_WALK_FN_BODIES = new Set([
   "StaticBlock",
 ]);
 
+function nodeReferencesName(root: unknown, names: ReadonlySet<string>): boolean {
+  if (!root || typeof root !== "object" || names.size === 0) return false;
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== "object") continue;
+    const t = cur as Record<string, unknown> & { type?: string; name?: string };
+    const type = t.type;
+    if (type === "Identifier") {
+      if (typeof t.name === "string" && names.has(t.name)) return true;
+      continue;
+    }
+    if (type === "MemberExpression" || type === "OptionalMemberExpression") {
+      if (t.object && typeof t.object === "object") stack.push(t.object);
+      if (t.computed === true && t.property && typeof t.property === "object") stack.push(t.property);
+      continue;
+    }
+    if (
+      (type === "ObjectProperty" || type === "ObjectMethod" || type === "ClassMethod" ||
+        type === "ClassProperty" || type === "ClassPrivateProperty") &&
+      t.computed !== true
+    ) {
+      if (t.value && typeof t.value === "object") stack.push(t.value);
+      continue;
+    }
+    const keys = (type ? VISITOR_KEYS[type] : undefined) ?? [];
+    for (const key of keys) {
+      const child = t[key];
+      if (Array.isArray(child)) {
+        for (const c of child) if (c && typeof c === "object") stack.push(c);
+      } else if (child && typeof child === "object") {
+        stack.push(child);
+      }
+    }
+  }
+  return false;
+}
+
 /**
- * 循环体是否存在**跳出本循环**的 break（静态保守判定）：
- * 有 break 的循环退出值集合依赖逐轮具体状态，fixpoint 宽化会丢失这些
- * 有限退出字面量（`if (s > 10) break` 的 0|1|3|6|10|15 ⇒ number）。
- * fixpoint 对这些循环关闭，沿用原有顺序展开 + 出口 join。嵌套循环/函数
- * 内的 break、switch 内的无标签 break 不计入本层。
+ * 循环体是否存在**依赖循环携带状态的跳出 break**（静态保守判定）：
+ * 这类 break 的退出值集合依赖逐轮具体状态，fixpoint 宽化会丢失有限退出
+ * 字面量（`if (s > 10) break` 的 0|1|3|6|10|15 ⇒ number）。
+ * 仅当 break 被依赖循环携带绑定（`carried`）的条件守卫时才关闭 fixpoint；
+ * 守卫只读外部输入的 break 循环仍可享受摘要加速。嵌套循环/函数内的
+ * break、switch 内的无标签 break 不计入本层。
  */
-function loopBodyHasBreak(body: Statement): boolean {
+function loopBreakNeedsNoFixpoint(body: Statement, carried: ReadonlySet<string>): boolean {
+  if (carried.size === 0) return false;
+  const guards: unknown[] = [];
   const walk = (
     n: unknown,
     iterDepth: number,
@@ -97,8 +138,32 @@ function loopBodyHasBreak(body: Statement): boolean {
     if (BREAK_WALK_FN_BODIES.has(type)) return false;
     if (type === "BreakStatement") {
       const lbl = (t.label as { name?: string } | null | undefined)?.name;
-      if (lbl !== undefined) return !labels.has(lbl);
-      return iterDepth === 0 && switchDepth === 0;
+      const escapes = lbl !== undefined ? !labels.has(lbl) : iterDepth === 0 && switchDepth === 0;
+      if (!escapes) return false;
+      for (const g of guards) {
+        if (nodeReferencesName(g, carried)) return true;
+      }
+      return false;
+    }
+    let pushed = 0;
+    const pushGuard = (g: unknown): void => {
+      if (g && typeof g === "object") {
+        guards.push(g);
+        pushed++;
+      }
+    };
+    if (type === "IfStatement" || type === "ConditionalExpression") {
+      pushGuard(t.test);
+    } else if (type === "SwitchStatement") {
+      pushGuard(t.discriminant);
+      const cases = t.cases;
+      if (Array.isArray(cases)) {
+        for (const c of cases) {
+          if (c && typeof c === "object") pushGuard((c as { test?: unknown }).test);
+        }
+      }
+    } else if (BREAK_WALK_LOOPS.has(type)) {
+      pushGuard(type === "ForInStatement" || type === "ForOfStatement" ? t.right : t.test);
     }
     let nextIter = iterDepth;
     let nextSwitch = switchDepth;
@@ -110,17 +175,82 @@ function loopBodyHasBreak(body: Statement): boolean {
     if (BREAK_WALK_LOOPS.has(type)) nextIter++;
     if (type === "SwitchStatement") nextSwitch++;
     const keys = VISITOR_KEYS[type] ?? [];
+    try {
+      for (const key of keys) {
+        const child = t[key];
+        if (Array.isArray(child)) {
+          for (const c of child) if (walk(c, nextIter, nextSwitch, nextLabels)) return true;
+        } else if (child && typeof child === "object") {
+          if (walk(child, nextIter, nextSwitch, nextLabels)) return true;
+        }
+      }
+      return false;
+    } finally {
+      if (pushed > 0) guards.length -= pushed;
+    }
+  };
+  return walk(body, 0, 0, new Set<string>());
+}
+
+/**
+ * for-of / for-in 的 fixpoint 只在体内控制流依赖循环携带状态时开启：
+ * 单代表迭代 + 出口 join 已覆盖状态无关的直线累积；只有 `if (i === 10)`
+ * 这类随轮次推进才可达的分支/出口才需要反复迭代（否则会丢后继轮出口）。
+ */
+function loopBodyNeedsCarriedFixpoint(body: Statement, carried: ReadonlySet<string>): boolean {
+  if (carried.size === 0) return false;
+  const walk = (n: unknown): boolean => {
+    if (!n || typeof n !== "object") return false;
+    const t = n as Record<string, unknown> & { type?: string };
+    const type = t.type;
+    if (typeof type !== "string") return false;
+    if (BREAK_WALK_FN_BODIES.has(type)) return false;
+    switch (type) {
+      case "IfStatement":
+      case "ConditionalExpression":
+        if (nodeReferencesName(t.test, carried)) return true;
+        break;
+      case "SwitchStatement": {
+        if (nodeReferencesName(t.discriminant, carried)) return true;
+        const cases = t.cases;
+        if (Array.isArray(cases)) {
+          for (const c of cases) {
+            if (c && typeof c === "object" && nodeReferencesName((c as { test?: unknown }).test, carried)) {
+              return true;
+            }
+          }
+        }
+        break;
+      }
+      case "WhileStatement":
+      case "DoWhileStatement":
+      case "ForStatement":
+        if (nodeReferencesName(t.test, carried)) return true;
+        break;
+      case "ForInStatement":
+      case "ForOfStatement":
+        if (nodeReferencesName(t.right, carried)) return true;
+        break;
+      case "ReturnStatement":
+      case "ThrowStatement":
+        if (nodeReferencesName(t.argument, carried)) return true;
+        break;
+      case "LogicalExpression":
+        if (nodeReferencesName(t.left, carried)) return true;
+        break;
+    }
+    const keys = VISITOR_KEYS[type] ?? [];
     for (const key of keys) {
       const child = t[key];
       if (Array.isArray(child)) {
-        for (const c of child) if (walk(c, nextIter, nextSwitch, nextLabels)) return true;
+        for (const c of child) if (walk(c)) return true;
       } else if (child && typeof child === "object") {
-        if (walk(child, nextIter, nextSwitch, nextLabels)) return true;
+        if (walk(child)) return true;
       }
     }
     return false;
   };
-  return walk(body, 0, 0, new Set<string>());
+  return walk(body);
 }
 
 /**
@@ -622,11 +752,15 @@ function emitForStatementInner(
     const bodyNarrowed = narrowLoopBody(bodyStmts, loopGuards, depth + 1, names);
     const packSrc = names.length === 0 ? null : packSrcOf(names, opts);
     const unpackSrc = names.length === 0 ? null : unpackSrcOf(names, opts);
+    const carriedBreakNames = new Set<string>([...names, ...bodyWrites]);
+    collectAssignedIds(stmt.init, carriedBreakNames);
+    collectAssignedIds(stmt.test, carriedBreakNames);
+    collectAssignedIds(stmt.update, carriedBreakNames);
     const optsSrc = (() => {
       const extra = [
         opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
         forever ? "vacuousTest: true" : "",
-        loopBodyHasBreak(stmt.body) ? "fixpoint: false" : "",
+        loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames) ? "fixpoint: false" : "",
       ].filter(Boolean).join(", ");
       const packPart = packSrc && unpackSrc ? `pack: () => ${packSrc}, unpack: ${unpackSrc}` : "";
       const body = [packPart, extra].filter(Boolean).join(", ");
@@ -773,13 +907,17 @@ function emitForStatementInner(
   // ⇒ 产物逐字不变）。
   const loopVarSlot = internalTmpName(`__nudoLv${stmtEmitStateOf(opts).forLoopVarSeq++}`, opts);
   const forever = isConstantTrueTest(stmt.test);
+  const carriedBreakNames = new Set<string>([initName, ...names, ...bodyWrites]);
+  collectAssignedIds(stmt.init, carriedBreakNames);
+  collectAssignedIds(stmt.test, carriedBreakNames);
+  collectAssignedIds(stmt.update, carriedBreakNames);
   const optsSrc = (() => {
     const parts: string[] = [];
     if (packSrc && unpackSrc) parts.push(`pack: () => ${packSrc}`, `unpack: ${unpackSrc}`);
     parts.push(`loopVar: () => ${loopVarSlot}`);
     if (opts.loopLabel) parts.push(`label: ${JSON.stringify(opts.loopLabel)}`);
     if (forever) parts.push("vacuousTest: true");
-    if (loopBodyHasBreak(stmt.body)) parts.push("fixpoint: false");
+    if (loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames)) parts.push("fixpoint: false");
     return `, { ${parts.join(", ")} }`;
   })();
   // 体的 finally 捕获循环变量的最新写（continue / break 抛出信号时也跑到）
@@ -1111,6 +1249,12 @@ function emitForInStatementInner(
     opts,
   );
   const loopOpts = opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "";
+  const carriedBreakNames = new Set<string>([...assigned, ...names]);
+  const forOfFixpointOpt = loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames)
+    ? "fixpoint: false"
+    : loopBodyNeedsCarriedFixpoint(stmt.body, carriedBreakNames)
+      ? "fixpoint: true"
+      : "";
   const forAwaitOpt = isForAwait ? "forAwait: true" : "";
   // Bug 98：for-in 接收者以 thunk 传给 $forOf——快照键进体前逐迭代重查
   // 在场（体内 delete 的未访问键跳过，与原生 EnumerateObjectProperties
@@ -1119,7 +1263,7 @@ function emitForInStatementInner(
   // 已在循环头求值入 __forInRecv，重查按该快照引用（此形态 delete
   // 不可见，保持快照口径——副作用一次求值优先）。
   const forInRecvOpt = isIn ? `forInRecv: () => (${recvSrc})` : "";
-  const tailOpts = [loopOpts, forAwaitOpt, forInRecvOpt].filter(Boolean).join(", ");
+  const tailOpts = [loopOpts, forAwaitOpt, forOfFixpointOpt, forInRecvOpt].filter(Boolean).join(", ");
   const optsSrc =
     names.length === 0
       ? tailOpts
@@ -1196,10 +1340,11 @@ function emitWhileStatementInner(
   const bodyNarrowed = narrowLoopBody(body, loopGuards, depth, names);
   // 恒真测试（`while (true)` / `while (1)`）发 vacuousTest 标记；测试 thunk 文本不变
   const forever = isConstantTrueTest(stmt.test);
+  const carriedBreakNames = new Set<string>([...assigned, ...names, ...bodyWrites]);
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     forever ? "vacuousTest: true" : "",
-    loopBodyHasBreak(stmt.body) ? "fixpoint: false" : "",
+    loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames) ? "fixpoint: false" : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -1270,10 +1415,11 @@ function emitDoWhileStatementInner(
   // 恒真测试（`do … while (true)`）与 while / for 同口径：首轮恒真，后续轮次
   // 也恒真 ⇒ 体里的抽象出口不该把体拖到具体硬上限（同 vacuousTest 契约）。
   const dwForever = isConstantTrueTest(stmt.test);
+  const carriedBreakNames = new Set<string>([...assigned, ...names, ...bodyWrites]);
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     dwForever ? "vacuousTest: true" : "",
-    loopBodyHasBreak(stmt.body) ? "fixpoint: false" : "",
+    loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames) ? "fixpoint: false" : "",
   ]
     .filter(Boolean)
     .join(", ");

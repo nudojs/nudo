@@ -99,6 +99,9 @@ export type EvalStore = {
   genEffectStack: unknown[];
   /** True while executing an abstract fork arm (abstract loop signal flag). */
   loopSignalFromAbstractArm: boolean;
+  /** Number of abstract fork decisions taken in this evaluation scope
+   *  (vacuous-loop fixpoint activation signal; concrete branches do not count). */
+  abstractForkCount: number;
   /** Per-scope runtime budget / cooperative cancellation state (owned by eval-runtime). */
   runtimeBudget: EvalRuntimeBudgetState | null;
 };
@@ -124,6 +127,7 @@ export function createEvalStore(): EvalStore {
     genSuspendStack: [],
     genEffectStack: [],
     loopSignalFromAbstractArm: false,
+    abstractForkCount: 0,
     runtimeBudget: null,
   };
 }
@@ -149,6 +153,7 @@ export function resetEvalStore(store: EvalStore): void {
   store.genSuspendStack.length = 0;
   store.genEffectStack.length = 0;
   store.loopSignalFromAbstractArm = false;
+  store.abstractForkCount = 0;
   if (store.runtimeBudget !== null) {
     detachEvalRuntimeBudgetState(store.runtimeBudget);
     store.runtimeBudget = null;
