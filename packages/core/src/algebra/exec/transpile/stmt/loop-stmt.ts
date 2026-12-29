@@ -6,6 +6,7 @@
  * do-while 首轮入 thunk（Bug 170）等不变量总账见 ./statement.ts 头注释；
  * 主分派（transpileStatement）也在 ./statement.ts。
  */
+
 import type {
   DoWhileStatement,
   Expression,
@@ -17,6 +18,7 @@ import type {
   WhileStatement,
 } from "@babel/types";
 import type { TranspileOptions } from "../types.ts";
+import { VISITOR_KEYS } from "../../../scan/ast-keys.ts";
 import {
   nullishGuardsOf,
   nullishRemoveCallOf,
@@ -56,6 +58,70 @@ import { emitTranspileExpression } from "../transpile-dispatch.ts";
 import { extractForInitName } from "./block.ts";
 import { emitTranspileStatement as transpileStatement } from "./dispatch.ts";
 import { undefinedIsIntrinsicOf } from "./shared.ts";
+
+const BREAK_WALK_LOOPS = new Set([
+  "ForStatement",
+  "ForOfStatement",
+  "ForInStatement",
+  "WhileStatement",
+  "DoWhileStatement",
+]);
+const BREAK_WALK_FN_BODIES = new Set([
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "FunctionDeclaration",
+  "ObjectMethod",
+  "ClassMethod",
+  "ClassPrivateMethod",
+  "StaticBlock",
+]);
+
+/**
+ * 循环体是否存在**跳出本循环**的 break（静态保守判定）：
+ * 有 break 的循环退出值集合依赖逐轮具体状态，fixpoint 宽化会丢失这些
+ * 有限退出字面量（`if (s > 10) break` 的 0|1|3|6|10|15 ⇒ number）。
+ * fixpoint 对这些循环关闭，沿用原有顺序展开 + 出口 join。嵌套循环/函数
+ * 内的 break、switch 内的无标签 break 不计入本层。
+ */
+function loopBodyHasBreak(body: Statement): boolean {
+  const walk = (
+    n: unknown,
+    iterDepth: number,
+    switchDepth: number,
+    labels: ReadonlySet<string>,
+  ): boolean => {
+    if (!n || typeof n !== "object") return false;
+    const t = n as Record<string, unknown> & { type?: string };
+    const type = t.type;
+    if (typeof type !== "string") return false;
+    if (BREAK_WALK_FN_BODIES.has(type)) return false;
+    if (type === "BreakStatement") {
+      const lbl = (t.label as { name?: string } | null | undefined)?.name;
+      if (lbl !== undefined) return !labels.has(lbl);
+      return iterDepth === 0 && switchDepth === 0;
+    }
+    let nextIter = iterDepth;
+    let nextSwitch = switchDepth;
+    let nextLabels = labels;
+    if (type === "LabeledStatement") {
+      const lbl = (t.label as { name?: string } | null | undefined)?.name;
+      if (lbl !== undefined) nextLabels = new Set(labels).add(lbl);
+    }
+    if (BREAK_WALK_LOOPS.has(type)) nextIter++;
+    if (type === "SwitchStatement") nextSwitch++;
+    const keys = VISITOR_KEYS[type] ?? [];
+    for (const key of keys) {
+      const child = t[key];
+      if (Array.isArray(child)) {
+        for (const c of child) if (walk(c, nextIter, nextSwitch, nextLabels)) return true;
+      } else if (child && typeof child === "object") {
+        if (walk(child, nextIter, nextSwitch, nextLabels)) return true;
+      }
+    }
+    return false;
+  };
+  return walk(body, 0, 0, new Set<string>());
+}
 
 /**
  * 恒真字面量测试（`while (true)` / `for (;;)` / `for (; 1; …)`）：循环的出口
@@ -560,6 +626,7 @@ function emitForStatementInner(
       const extra = [
         opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
         forever ? "vacuousTest: true" : "",
+        loopBodyHasBreak(stmt.body) ? "fixpoint: false" : "",
       ].filter(Boolean).join(", ");
       const packPart = packSrc && unpackSrc ? `pack: () => ${packSrc}, unpack: ${unpackSrc}` : "";
       const body = [packPart, extra].filter(Boolean).join(", ");
@@ -712,6 +779,7 @@ function emitForStatementInner(
     parts.push(`loopVar: () => ${loopVarSlot}`);
     if (opts.loopLabel) parts.push(`label: ${JSON.stringify(opts.loopLabel)}`);
     if (forever) parts.push("vacuousTest: true");
+    if (loopBodyHasBreak(stmt.body)) parts.push("fixpoint: false");
     return `, { ${parts.join(", ")} }`;
   })();
   // 体的 finally 捕获循环变量的最新写（continue / break 抛出信号时也跑到）
@@ -1131,6 +1199,7 @@ function emitWhileStatementInner(
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     forever ? "vacuousTest: true" : "",
+    loopBodyHasBreak(stmt.body) ? "fixpoint: false" : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -1204,6 +1273,7 @@ function emitDoWhileStatementInner(
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     dwForever ? "vacuousTest: true" : "",
+    loopBodyHasBreak(stmt.body) ? "fixpoint: false" : "",
   ]
     .filter(Boolean)
     .join(", ");

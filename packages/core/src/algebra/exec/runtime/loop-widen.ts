@@ -456,14 +456,92 @@ function collapseArrSums(v: Abs): Abs {
   return v;
 }
 
+/** 语义覆盖（值域级，非表示级）：prev 已覆盖 next 时 fixpoint 收敛。
+ *  调用方在收敛时**不得**用 prev 覆盖当前 post-body 状态——出口 join 必须
+ *  保留 next（any|0 / unknown[] + push 等路径证据），否则会丢观测值。 */
+function literalCoveredBy(prev: Abs, value: unknown): boolean {
+  const ps = prev.shape;
+  if (ps.k === "any" || ps.k === "unknown") return true;
+  if (ps.k === "sum") return ps.members.some((m) => literalCoveredBy(m, value));
+  return valueCovered(prev, value);
+}
+
+function absCoveredBy(prev: Abs, next: Abs): boolean {
+  if (prev === next) return true;
+  const ps = prev.shape;
+  const ns = next.shape;
+  if (ps.k === "any" || ps.k === "unknown") return true;
+  if (ns.k === "any" || ns.k === "unknown") return false;
+  const lit = litValue(next);
+  if (lit.ok) return literalCoveredBy(prev, lit.value);
+  if (ps.k === "sum") {
+    if (ns.k === "sum") return ns.members.every((m) => ps.members.some((p) => absCoveredBy(p, m)));
+    return ps.members.some((m) => absCoveredBy(m, next));
+  }
+  if (ns.k === "sum") return false;
+  if (ps.k !== ns.k) return false;
+  switch (ps.k) {
+    case "prim": {
+      if (ps.type !== (ns as { type: string }).type) return false;
+      if (ps.type === "number") {
+        const pb = numericBounds(prev);
+        if (!pb) return false;
+        const nb = numericBounds(next);
+        if (!nb) return false;
+        const loOk =
+          nb.lo === undefined ||
+          (pb.lo !== undefined &&
+            (nb.lo.value > pb.lo.value || (nb.lo.value === pb.lo.value && (!pb.lo.strict || nb.lo.strict))));
+        const hiOk =
+          nb.hi === undefined ||
+          (pb.hi !== undefined &&
+            (nb.hi.value < pb.hi.value || (nb.hi.value === pb.hi.value && (!pb.hi.strict || nb.hi.strict))));
+        return loOk && hiOk;
+      }
+      return next.pred === undefined && next.term === undefined;
+    }
+    case "arr":
+      return absCoveredBy(ps.element, (ns as { element: Abs }).element);
+    case "obj": {
+      const pObj = ps as { slots: Record<string, { value: Abs; optional?: boolean }>; open?: boolean };
+      const nObj = ns as { slots: Record<string, { value: Abs; optional?: boolean }>; open?: boolean };
+      if ((pObj.open === true) !== (nObj.open === true)) return false;
+      const pSlots = Object.entries(pObj.slots);
+      const nSlots = Object.entries(nObj.slots);
+      if (pSlots.length !== nSlots.length) return false;
+      for (const [k, slot] of nSlots) {
+        const p = pObj.slots[k];
+        if (!p || Boolean(p.optional) !== Boolean(slot.optional)) return false;
+        if (!absCoveredBy(p.value, slot.value)) return false;
+      }
+      return true;
+    }
+    case "tuple": {
+      const pTuple = ps as { elements: Abs[]; holes?: number[]; rest?: Abs };
+      const nTuple = ns as { elements: Abs[]; holes?: number[]; rest?: Abs };
+      if (pTuple.elements.length !== nTuple.elements.length) return false;
+      if (JSON.stringify(pTuple.holes ?? []) !== JSON.stringify(nTuple.holes ?? [])) return false;
+      if (pTuple.rest === undefined || nTuple.rest === undefined) {
+        if (pTuple.rest !== nTuple.rest) return false;
+      } else if (!absCoveredBy(pTuple.rest, nTuple.rest)) {
+        return false;
+      }
+      return nTuple.elements.every((e, i) => absCoveredBy(pTuple.elements[i]!, e));
+    }
+    default:
+      return false;
+  }
+}
+
 /**
  * 实验：单步 head-widening 的 join-widen。
  * prev 为当前不动点摘要，next 为一次迭代后的状态：
- * - next ⊑ prev ⇒ 后不动点，原样返回（changed=false）；
+ * - prev 已语义覆盖 next ⇒ 后不动点，原样返回（changed=false）；
  * - 否则按 diffGrowth 只宽化增长路径（domainTop / arrify），返回语义已变的摘要。
  * changed 为 true 时调用方应以 value 作为下一轮迭代的 head 继续求不动点。
  */
 export function widenAbsJoin(prev: Abs, next: Abs): { value: Abs; changed: boolean } {
+  if (absCoveredBy(prev, next)) return { value: prev, changed: false };
   const g: GrowthTree = diffGrowth(prev, next);
   if (g === null) {
     // 语义上无增长，但 join 可能带来表示精度（any | 0、arr(unknown) 的

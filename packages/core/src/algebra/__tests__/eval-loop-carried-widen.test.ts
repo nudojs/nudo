@@ -187,4 +187,14 @@ describe("while / for / do-while（抽象条件）累加器宽化", () => {
     expect(r.value).toBe("number");
     expect(r.value).not.toBe("0");
   });
+
+  it("含 break 的抽象循环保留有限退出字面量（fixpoint 不吞精确出口集）", () => {
+    // 原生任意 n：s = 0,1,3,6,10,15 后 s > 10 必然 break —— 退出集有限。
+    // fixpoint 宽化会把 s 顶成 number；含跳出 break 的循环改走顺序展开。
+    const r = callWith(
+      `export function f(n) { let s = 0; for (let i = 0; i < n; i++) { if (s > 10) break; s += i; } return s; }`,
+      [numAbs],
+    );
+    expect(r.value).toBe("0 | 1 | 3 | 6 | 10 | 15");
+  });
 });

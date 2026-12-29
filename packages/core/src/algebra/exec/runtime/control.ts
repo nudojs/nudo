@@ -574,6 +574,8 @@ export interface ForLoopOpts {
    * 具体出口。延展相另由「未知键 Map 写入」的增长探针收口（同函数内注释）。
    */
   vacuousTest?: boolean;
+  /** 关闭本循环的 fixpoint 摘要（含 break 的循环：保有限退出字面量） */
+  fixpoint?: boolean;
 }
 
 export function $for(
@@ -639,7 +641,8 @@ function forUnrolled(
   // 精确到达；它们若停在抽象预算，唯一的出口快照会被当成精确终态（i = 8
   // #exact，原生是 51 / 抛出）。
   let sawAbstractBreak = false;
-  const useFixpoint = loopFixpointEnabled() && pack !== undefined && unpack !== undefined;
+  const useFixpoint =
+    loopFixpointEnabled() && opts?.fixpoint !== false && pack !== undefined && unpack !== undefined;
   let fpCounter: Abs | undefined;
   let fpExt: Abs | undefined;
   let fpConverged = false;
@@ -651,8 +654,9 @@ function forUnrolled(
     if (!cs.changed && !es.changed) {
       noteLoopFixpointConverged();
       fpConverged = true;
-      state = fpCounter;
-      unpack(fpExt);
+      // 收敛不把 post-body 状态回退成 head 摘要：出口 join 需要当前轮
+      // 产生的状态证据（snapCounter/snapExt 已收 head；底部再收 next）。
+      state = nextCounter;
       return true;
     }
     fpCounter = cs.value;
@@ -942,6 +946,8 @@ export interface WhileSeqOpts {
    * 另由「未知键 Map 写入」的增长探针收口。
    */
   vacuousTest?: boolean;
+  /** 关闭本循环的 fixpoint 摘要（含 break 的循环：保有限退出字面量） */
+  fixpoint?: boolean;
 }
 
 export function $whileSeq(
@@ -985,7 +991,8 @@ function whileSeqUnrolled(
   // （只有它拦延展——理由见 forUnrolled 的同名注释）
   const vacuousTest = opts?.vacuousTest === true;
   let sawAbstractBreak = false;
-  const useFixpoint = loopFixpointEnabled() && pack !== undefined && unpack !== undefined;
+  const useFixpoint =
+    loopFixpointEnabled() && opts?.fixpoint !== false && pack !== undefined && unpack !== undefined;
   let fpHead: Abs | undefined;
   let fpConverged = false;
   const advanceFixpoint = (): boolean => {
@@ -995,7 +1002,7 @@ function whileSeqUnrolled(
     if (!step.changed) {
       noteLoopFixpointConverged();
       fpConverged = true;
-      unpack(fpHead);
+      // 收敛不把 post-body 状态回退成 head 摘要：出口 join 保留当前轮观测。
       return true;
     }
     fpHead = step.value;
