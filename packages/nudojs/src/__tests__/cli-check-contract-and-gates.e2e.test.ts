@@ -2160,13 +2160,15 @@ describe("-from 的现场文件路径必须到达 runCheck（CLI 闭环）", () 
     expect(countOf(codes.join("\n"), "nudo:contract-domain-exceeds")).toBe(0);
   }
   {
+    // 新语义：未指定 --from 时默认按目标所在 package 做静态调用点发现；
+    // infn.js 与 lib.js 同包 ⇒ 仍命中被调方的跨文件域超限（不再需要显式 --from）。
     const dir = fixture();
     const r = runCliTsx(["check", "lib.js", "--json"], { cwd: dir });
-    expect(r.status).toBe(0);
+    expect(r.status).toBe(1);
     const json = JSON.parse(r.stdout) as CheckJsonLike;
-    expect(json.ok).toBe(true);
+    expect(json.ok).toBe(false);
     const codes = json.issues.map((i) => i.code);
-    expect(countOf(codes.join("\n"), "nudo:contract-domain-exceeds")).toBe(0);
+    expect(countOf(codes.join("\n"), "nudo:contract-domain-exceeds")).toBe(1);
   }
   {
     const dir = fixture();

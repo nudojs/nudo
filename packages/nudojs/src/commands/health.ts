@@ -31,6 +31,7 @@ import {
 import { prepareHealthCache, storeHealthCache } from "./health-cache.ts";
 import {
   applyCapabilitiesOption,
+  collectDefaultExternalRecords,
   collectExternalRecords,
   emitJsonDoc,
   externalAbsCallRecords,
@@ -739,8 +740,9 @@ async function runHealth(
   //    **对机器消费者可见**（旧字段继续兼容，两份内容一致 ⇒ 不丢事实）。
   const pathErrorSink: PathError[] = [];
   const targetErrors: PathError[] = [];
-  const externalRecords = opts.from?.length
-    ? collectExternalRecords(opts.from, pathErrorSink)
+  const hasExplicitFrom = (opts.from?.length ?? 0) > 0;
+  const externalRecords = hasExplicitFrom
+    ? collectExternalRecords(opts.from ?? [], pathErrorSink)
     : undefined;
 
   const files: string[] = [];
@@ -818,10 +820,15 @@ async function runHealth(
     process.exitCode = 1;
     return;
   }
+  // 未指定 --from 时默认按目标 package 的静态调用点观察；显式 --from 优先
+  // （即使 0 条记录也不回退到包级静态面）。
+  const effectiveRecords = hasExplicitFrom
+    ? externalRecords
+    : collectDefaultExternalRecords(files);
   beginDepFingerprintEpoch();
   try {
     for (const filePath of files) {
-      reports.push(await healthFile(filePath, externalRecords));
+      reports.push(await healthFile(filePath, effectiveRecords));
     }
   } finally {
     endDepFingerprintEpoch();
@@ -990,7 +997,10 @@ export function registerHealthCommand(program: Command): void {
       "--capabilities <mode>",
       "Capability policy for untrusted source: strict (default) | trusted (legacy surface)",
     )
-    .option("--from <paths...>", "Usage-site files for freeze-drift detection")
+    .option(
+      "--from <paths...>",
+      "Explicit execution-mode usage-site files; omitted = static package-wide discovery",
+    )
     .option("--json", "Output as JSON")
     .action(
       async (

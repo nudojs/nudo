@@ -48,6 +48,7 @@ import {
 import { shouldEmitGha } from "../check-ci-flags.ts";
 import {
   attachTargetErrors,
+  collectDefaultExternalRecords,
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
@@ -176,6 +177,8 @@ function withPathErrorCount<T extends object>(envelope: T, count: number): T {
 export type CheckWatchOptions = {
   /** --from 使用点路径：**每轮重采**调用点证据（928） */
   from?: string[];
+  /** 默认包级静态调用点发现的目标（--from 省略时每轮重算） */
+  defaultTargets?: readonly string[];
   /** 人类面（每轮独立探针；机器面无探针） */
   humanMode: boolean;
   /** 与非 watch 面共用的门禁/观察选项 */
@@ -250,7 +253,7 @@ export function startCheckWatch(
       roundFromErrors = [];
       roundFrom = opts.from?.length
         ? collectExternalRecords(opts.from, roundFromErrors)
-        : undefined;
+        : collectDefaultExternalRecords(opts.defaultTargets ?? []);
       if (roundFromErrors.length > 0) reportPathErrors(roundFromErrors);
     },
   );
@@ -696,13 +699,21 @@ export async function runCheckCommand(
           }
         }
         const fromErrors: PathError[] = [];
+        const hasExplicitFrom = (opts.from?.length ?? 0) > 0;
         // watch 模式不在启动时采 --from（928）：启动快照会被后续每轮沿用 ⇒
         // 被依赖方拿陈旧输入（同一轮两个文件对同一次调用给出相反裁决）。
         // watch 分支每轮重采（startCheckWatch）。
         const externalRecords =
-          opts.from?.length && !opts.watch
-            ? collectExternalRecords(opts.from, opts.json || humanSummary ? fromErrors : undefined)
+          hasExplicitFrom && !opts.watch
+            ? collectExternalRecords(opts.from ?? [], opts.json || humanSummary ? fromErrors : undefined)
             : undefined;
+        // 未指定 --from 时默认按目标所在 package 做静态调用点发现；显式 --from
+        // （即使零记录）优先，不回退到包级静态面。
+        const defaultRecords =
+          !hasExplicitFrom && !opts.watch
+            ? collectDefaultExternalRecords(targets)
+            : undefined;
+        const effectiveRecords = hasExplicitFrom ? externalRecords : defaultRecords;
         if (humanSummary && fromErrors.length > 0) reportPathErrors(fromErrors);
         const allPathErrors = [...targetErrors, ...fromErrors];
         const ignoreThrows = parseIgnoreThrows(opts.ignoreThrows);
@@ -775,7 +786,7 @@ export async function runCheckCommand(
           summary?: boolean;
           lint?: boolean;
         } = {
-          from: externalRecords,
+          from: effectiveRecords,
           // Bug 643：`--from` 的**路径**与执行态记录是两条通道，不可混用——
           // 这里传的是 CLI 的 `--from` 路径数组（`string[]`），
           // `externalRecords` 才是塌缩后的执行态记录。
@@ -865,7 +876,9 @@ export async function runCheckCommand(
           // （rt.ts + body-fn.ts：48776 vs 48776）。目标之间复位分析会话，
           // 让每个目标从与单跑相同的空缓存出发；单目标 / watch 不复位
           // （watch 跨轮复用是其增量语义）。
-          const fastCached = fastPlan?.cached;
+          // 包级静态调用点证据是本轮新输入；旧快缓存报告未必含它 ⇒ 有任何默认
+          // 记录时退回完整 runCheck（与显式 --from 不走缓存同口径）。
+          const fastCached = defaultRecords !== undefined ? undefined : fastPlan?.cached;
           await withDepFingerprintEpoch(async () => {
             for (let i = 0; i < targets.length; i++) {
               const target = targets[i]!;
@@ -964,7 +977,12 @@ export async function runCheckCommand(
         if (opts.watch) {
           // watch 每轮独立探针（单文件轮即终轮）——指纹不跨轮残留
           // --from 调用点证据每轮重采（928，见 startCheckWatch）
-          startCheckWatch(paths, { from: opts.from, humanMode, shared });
+          startCheckWatch(paths, {
+            from: opts.from,
+            defaultTargets: targets,
+            humanMode,
+            shared,
+          });
           return;
         }
         // GitLab Code Quality 只接受一份 JSON 数组报告：多 target 仿

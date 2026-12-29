@@ -66,6 +66,19 @@ function inWatchScope(filePath: string): boolean {
 }
 
 /**
+ * **package-wide 默认调用点发现**的范围闸门：与 watch 扫描相同——
+ * 产品默认安全排除 + 用户的 root/legacy `include` / `exclude`，且不应用
+ * `analysis.mode`（usage-site 文件不必带 export/directive）。显式 CLI 目标
+ * 与 `--from` 仍走各自的显式路径语义。
+ */
+function inPackageScope(filePath: string): boolean {
+  return inWatchScope(filePath);
+}
+
+/** 太通用的 VCS/缓存目录：package 发现不进入。 */
+const EXTRA_SKIP_DIR_NAMES: ReadonlySet<string> = new Set([".git", ".nudo"]);
+
+/**
  * dirent 判定（**跟随符号链接**）：文件 / 目录 / 都不是。
  *
  * `Dirent.isFile()` / `isDirectory()` 对**符号链接**恒为 false ⇒ 旧实现把
@@ -123,9 +136,14 @@ function entryKind(entry: Dirent, fullPath: string): "file" | "dir" | undefined 
  */
 export function collectNudoFiles(
   dir: string,
-  opts?: { scope?: "target" | "watch" },
+  opts?: { scope?: "target" | "watch" | "package" },
 ): string[] {
-  const inScope = opts?.scope === "watch" ? inWatchScope : inCliTargetScope;
+  const inScope =
+    opts?.scope === "watch"
+      ? inWatchScope
+      : opts?.scope === "package"
+        ? inPackageScope
+        : inCliTargetScope;
   const seenDirs = new Set<string>([normalizeRealPath(dir)]);
   return collectNudoFilesIn(dir, inScope, seenDirs);
 }
@@ -167,8 +185,13 @@ function collectNudoFilesIn(
     const fullPath = join(dir, entry.name);
     const kind = kinds.get(entry.name);
     if (kind === "dir") {
-      // 产品默认安全排除（node_modules / dist / coverage）——不再进入
-      if (DEFAULT_EXCLUDED_DIR_NAMES.has(entry.name)) continue;
+      // 产品默认安全排除（node_modules / dist / coverage）+ VCS/cache 目录 —— 不再进入
+      if (
+        DEFAULT_EXCLUDED_DIR_NAMES.has(entry.name) ||
+        EXTRA_SKIP_DIR_NAMES.has(entry.name)
+      ) {
+        continue;
+      }
       // 符号链接目录：按 realpath 防环（链接指回祖先 ⇒ 无限递归）
       const real = normalizeRealPath(fullPath);
       if (seenDirs.has(real)) continue;

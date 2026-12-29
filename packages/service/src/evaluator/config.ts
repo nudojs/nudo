@@ -25,6 +25,13 @@ export type NudoCacheConfig = {
 export type NudoConfig = {
   env?: string[];
   mocks?: Record<string, string>;
+  /**
+   * Package-level automatic analysis/call-site scope. Preferred over the
+   * legacy `analysis.include` / `analysis.exclude`; explicit CLI targets and
+   * `--from` still bypass this scope.
+   */
+  include?: string[] | string;
+  exclude?: string[] | string;
   contract?: {
     /** 侧车 ambient 绑定总开关（check/LSP 执法与 contract 打印共用） */
     autoBind?: boolean;
@@ -162,6 +169,8 @@ function describeValue(raw: unknown): string {
 const NUDO_CONFIG_KEYS = new Set([
   "env",
   "mocks",
+  "include",
+  "exclude",
   "contract",
   "analysis",
   "cache",
@@ -282,11 +291,14 @@ export function analysisConfig(config: NudoConfig | null | undefined): AnalysisC
     typeof budgetRaw === "number" && Number.isFinite(budgetRaw) && budgetRaw >= 1
       ? Math.min(Math.floor(budgetRaw), 64)
       : 3;
+  const includeRaw = config?.include !== undefined ? config.include : raw?.include;
+  const excludeRaw = config?.exclude !== undefined ? config.exclude : raw?.exclude;
   return {
+    // Root keys win when present; legacy analysis.* remains accepted as fallback.
     // include 空数组 = 不过滤（与「省略」同义）
-    include: toStringArray(raw?.include, []),
+    include: toStringArray(includeRaw, []),
     // exclude 空数组回落默认安全列表，避免误关 node_modules 保护
-    exclude: toStringArray(raw?.exclude, DEFAULT_ANALYSIS_EXCLUDE),
+    exclude: toStringArray(excludeRaw, DEFAULT_ANALYSIS_EXCLUDE),
     mode,
     diagnostics,
     callSiteBudget,

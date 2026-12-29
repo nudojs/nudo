@@ -50,4 +50,30 @@ describe("analysisConfig A1/A8 default", () => {
     const a = analysisConfig({ analysis: { exclude: [] } });
     expect(a.exclude).toEqual(GOLDEN_DEFAULT.exclude);
   });
+
+  it("prefers root include/exclude over legacy analysis scope", () => {
+    const a = analysisConfig({
+      include: ["src/**"],
+      exclude: ["**/build/**"],
+      analysis: { include: ["legacy/**"], exclude: ["**/*.skip.js"] },
+    });
+    expect(a.include).toEqual(["src/**"]);
+    expect(a.exclude).toEqual(["**/build/**"]);
+  });
+
+  it("accepts legacy analysis include/exclude when root keys are absent", () => {
+    const a = analysisConfig({
+      analysis: { include: ["src/**"], exclude: ["**/*.skip.js"] },
+    });
+    expect(a.include).toEqual(["src/**"]);
+    expect(a.exclude).toEqual(["**/*.skip.js"]);
+  });
+
+  it("root empty include overrides legacy include (no path filter)", () => {
+    const a = analysisConfig({
+      include: [],
+      analysis: { include: ["legacy/**"] },
+    });
+    expect(a.include).toEqual([]);
+  });
 });

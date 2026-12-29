@@ -68,6 +68,11 @@ export {
 } from "./callsite-records.ts";
 
 export {
+  collectPackageStaticCallRecords,
+  packageRootOf,
+} from "./static-callsites.ts";
+
+export {
   collectStaticImports,
   analyzeExportsFromSource,
   collectDependencySpecs,

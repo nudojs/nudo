@@ -34,6 +34,7 @@ import { formatSyntaxErrorBlock, syntaxErrorInfo } from "./check-report.ts";
 import {
   applyCapabilitiesOption,
   attachTargetErrors,
+  collectDefaultExternalRecords,
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
@@ -548,7 +549,10 @@ export function registerTestCommand(program: Command): void {
       "--capabilities <mode>",
       "Capability policy for untrusted source: strict (default) | trusted (legacy surface)",
     )
-    .option("--from <paths...>", "Usage-site files whose calls become synthesized cases")
+    .option(
+      "--from <paths...>",
+      "Explicit execution-mode usage-site files; omitted = static package-wide discovery",
+    )
     .option("--freeze [mode]", "Solidify call-site witnesses as @nudo:case (mode: update | add; add is the default when the value is omitted)")
     .option("--dry-run", "With --freeze: print a unified diff instead of writing")
     .option("--exit-on-diff", "With --freeze --dry-run: exit 1 when the diff is non-empty")
@@ -645,9 +649,10 @@ export function registerTestCommand(program: Command): void {
           if (targets.length === 0) return;
         }
         const fromErrors: PathError[] = [];
-        const externalRecords = opts.from?.length
-          ? collectExternalRecords(opts.from, opts.json ? fromErrors : undefined)
-          : undefined;
+        const hasExplicitFrom = (opts.from?.length ?? 0) > 0;
+        const externalRecords = hasExplicitFrom
+          ? collectExternalRecords(opts.from ?? [], opts.json ? fromErrors : undefined)
+          : collectDefaultExternalRecords(targets);
         const allPathErrors = [...targetErrors, ...fromErrors];
         // 多目标 --json（非 watch）：逐文件收集 CaseJsonEnvelope，最后统一输出
         // CaseJsonMulti 信封；单目标保持裸 CaseJson 以兼容既有消费方。
@@ -752,7 +757,12 @@ export function registerTestCommand(program: Command): void {
         // `nudo.cache.sign` 预检（B3 信任面）：test 报告缓存只在正常分析形态
         // 启用（--from / --freeze / --abs 不走缓存）；签名开但 NUDO_CACHE_KEY
         // 缺席 ⇒ 拒绝运行（安全旋钮不静默降级）。
-        if (opts.abs !== true && freeze === undefined && opts.from === undefined) {
+        if (
+          opts.abs !== true &&
+          freeze === undefined &&
+          opts.from === undefined &&
+          externalRecords === undefined
+        ) {
           const signErr = diskCacheSignConfigError(targets);
           if (signErr) {
             usageError(opts.json, signErr);
@@ -817,7 +827,7 @@ export function registerTestCommand(program: Command): void {
               roundFromErrors = [];
               roundFrom = opts.from?.length
                 ? collectExternalRecords(opts.from, roundFromErrors)
-                : undefined;
+                : collectDefaultExternalRecords(targets);
               if (roundFromErrors.length > 0) reportPathErrors(roundFromErrors);
             },
           );

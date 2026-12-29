@@ -23,9 +23,9 @@ Nudo 从 `package.json` 的 `nudo` 键读取项目配置 —— 没有 `nudo.jso
       "profile": "near-strict",
       "ignoreThrows": ["TypeError"]
     },
+    "exclude": ["**/node_modules/**", "**/dist/**", "**/coverage/**", "**/build/**"],
     "analysis": {
-      "mode": "exports",
-      "exclude": ["**/node_modules/**", "**/dist/**", "**/coverage/**"]
+      "mode": "exports"
     },
     "sessionCache": {
       "maxEvalRuns": 64
@@ -71,12 +71,21 @@ Nudo 从 `package.json` 的 `nudo` 键读取项目配置 —— 没有 `nudo.jso
 
 路径型 env 文件与内置 env 见 [`@nudo:env`](../concepts/directives.md)。
 
+## `nudo.include` / `nudo.exclude` —— 包级范围
+
+这两个根级键定义默认包级静态调用点发现（未指定 `--from` 时）以及 IDE / vite-plugin / watch 分析的自动发现范围。优先于旧的 `analysis.include` / `analysis.exclude`；两者同时存在时 root 生效。显式 CLI 路径与 `--from` 仍绕过该范围。
+
+| 键 | 取值 | 默认 | 含义 |
+|---|---|---|---|
+| `include` | string[]（glob 或路径） | `[]`（不过滤） | 包级路径白名单。带 `*` / `?` 的是 glob（编译器与锚定规则同 `exclude`）；不含通配符的是**路径**（精确文件或目录子树，绝不做子串搜索）。调用点发现不应用 `analysis.mode`，测试/脚本文件无需 `export` 或 `@nudo:` 指令。 |
+| `exclude` | string[]（glob） | `["**/node_modules/**", "**/dist/**", "**/coverage/**"]` | 包级路径黑名单。自定义模式追加到内置安全排除之上；空数组回落到安全列表，`node_modules`/`dist`/`coverage` 始终排除。用于排除非标准构建产物目录（`build/**`、`lib/**`、生成目录）与 fixture 目录。 |
+
 ## `nudo.analysis` —— 范围与噪声档（IDE / watch）
 
 | 键 | 取值 | 默认 | 含义 |
 |---|---|---|---|
-| `analysis.include` | string[]（glob 或路径） | `[]`（不过滤） | IDE / vite-plugin / watch 扫描分析的路径过滤。带 `*` / `?` 的模式是 glob（编译器与锚定规则同 `analysis.exclude`）；不含通配符的模式是**路径**：命中该文件本身，若它指向目录则命中其下所有文件（`src` → `src/**`）。字面量绝不做子串搜索 —— `include: ["src"]` 不会带进 `src-other/x.js`。 |
-| `analysis.exclude` | string[]（glob） | `["**/node_modules/**", "**/dist/**", "**/coverage/**"]` | IDE 分析排除的路径。显式空数组回落到该默认安全列表 —— `node_modules` 保护不会被误关。 |
+| `analysis.include` | string[]（glob 或路径） | `[]`（不过滤） | **旧版回退**（`nudo.include` 的兼容键）。路径/glob 语义相同；仅当 root 键缺席时生效。 |
+| `analysis.exclude` | string[]（glob） | `["**/node_modules/**", "**/dist/**", "**/coverage/**"]` | **旧版回退**（`nudo.exclude` 的兼容键）。glob 语义相同；仅当 root 键缺席时生效。 |
 | `analysis.mode` | `"directives"` \| `"exports"` \| `"all"` | `"exports"` | IDE / 构建分析哪些文件：`exports` = 含 `export` / 侧车 / `@nudo:` 指令的文件；`directives` = 仅注解文件；`all` = 所有目标路径。点名路径的 CLI 命令（`nudo check src/lib.js`）不受 mode 影响，始终分析该文件。 |
 | `analysis.diagnostics` | `"off"` \| `"errors"` \| `"default"` \| `"verbose"` | `mode` 为 `"directives"` 时 `"errors"`，否则 `"default"` | IDE 诊断噪声档。 |
 | `analysis.evalMissingSlot` | `"off"` \| `"warning"` | `"off"` | C0.5：求值真实命中已知形状缺字段时发 `nudo:missing-slot` **warning**。是观察不是义务 —— 见[限制](../concepts/limits.md)。 |

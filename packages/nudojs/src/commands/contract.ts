@@ -17,6 +17,7 @@ import {
 import { isNudoTargetPathWithToolchain, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
 import { DIAG } from "@nudojs/core/internal";
 import {
+  collectDefaultExternalRecords,
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
@@ -406,7 +407,10 @@ export function registerContractCommand(program: Command): void {
       "With --emit, --draft --write, --from-dts --write or --accept --write: print a unified diff instead of writing",
     )
     .option("--exit-on-diff", "With --emit + --dry-run: exit 1 when the sidecar would change")
-    .option("--from <paths...>", "Usage-site files feeding domain evidence")
+    .option(
+      "--from <paths...>",
+      "Explicit execution-mode usage-site files; omitted = static package-wide discovery",
+    )
     // 族 20 · Bug 1147：帮助文本与**实现**对齐 —— `--json` 是**四形态**通用
     // （print / `--draft` / `--emit` / `--from-dts`）且**顶层恒为数组**；
     // 元素形状按形态不同。
@@ -1223,6 +1227,12 @@ export function registerContractCommand(program: Command): void {
           return;
         }
         if (jsonMode && allPathErrors.length > 0) process.exitCode = 1;
+        // 未指定 --from 时默认按目标所在 package 的静态调用点观察；显式 --from
+        // 优先（即使 0 条记录也不回退）。--coverage / --lint 等早退模式不触发。
+        const effectiveRecords =
+          (opts.from?.length ?? 0) > 0
+            ? externalRecords
+            : collectDefaultExternalRecords(roots);
         // --json：跨文件聚合层（Bug 658）——每个 root 一项，循环后**一次**打印
         const jsonEntries: ContractJsonEntry[] = [];
         // BUG-047：`--fn` 是**过滤器** ⇒ 三个分支面逐 root 零命中时只记账不报错；
@@ -1238,7 +1248,7 @@ export function registerContractCommand(program: Command): void {
                 write: opts.write === true,
                 dryRun: opts.dryRun === true,
                 json: jsonMode,
-                records: externalRecords,
+                records: effectiveRecords,
                 fnMatch,
               });
             } else if (opts.emit) {
@@ -1247,7 +1257,7 @@ export function registerContractCommand(program: Command): void {
                 all: opts.all === true,
                 dryRun: opts.dryRun === true,
                 exitOnDiff: opts.exitOnDiff === true,
-                records: externalRecords,
+                records: effectiveRecords,
                 fnMatch,
                 // 族 20 · Bug 667（片 C）：emit 分支的 JSON 信封由
                 // `contract-emit.ts` 消费 `opts.json`（该字段由片 C 加进 opts 类型）
@@ -1258,7 +1268,7 @@ export function registerContractCommand(program: Command): void {
             } else {
               // Bug 101：打印面也转发通用过滤项（此前只传 json ⇒ --fn / --all
               // 被解析、被接受、然后被丢弃）。
-              await runContractPrint(t, externalRecords, {
+              await runContractPrint(t, effectiveRecords, {
                 json: jsonMode,
                 fnNames: opts.fn ?? [],
                 all: opts.all === true,

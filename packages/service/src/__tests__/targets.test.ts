@@ -100,6 +100,31 @@ describe("collectNudoFiles target enumeration", () => {
     expect(collectNudoFiles(dir, { scope: "watch" })).toEqual([
       join(dir, "src", "a.js"),
     ]);
+    expect(collectNudoFiles(dir, { scope: "package" })).toEqual([
+      join(dir, "src", "a.js"),
+    ]);
+  });
+
+  it("package scope honors root include/exclude before legacy analysis scope", () => {
+    const dir = tmpProject("nudo-targets-root-scope-", {
+      "package.json": JSON.stringify({
+        name: "scope-root-fx",
+        private: true,
+        type: "module",
+        nudo: {
+          include: ["src/**"],
+          exclude: ["**/build/**"],
+          analysis: { include: ["legacy/**"] },
+        },
+      }),
+      "src/a.js": "export const a = 1;\n",
+      "legacy/b.js": "export const b = 1;\n",
+      "src/build/c.js": "export const c = 1;\n",
+      ".git/d.js": "export const d = 1;\n",
+    });
+    expect(collectNudoFiles(dir, { scope: "package" })).toEqual([
+      join(dir, "src", "a.js"),
+    ]);
   });
 
   it("follows file and directory symlinks while skipping broken links and cycles", () => {

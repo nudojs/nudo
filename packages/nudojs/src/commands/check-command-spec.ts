@@ -47,7 +47,7 @@ export function registerCheckCommandSpec(program: Command): Command {
     .option("--generalize", "With --abs: polymorphic signatures via symbolic execution")
     .option(
       "--from <paths...>",
-      "Usage-site files: inject call records for cross-file domain evidence",
+      "Explicit execution-mode usage-site files; omitted = static package-wide discovery",
     )
     .option(
       "--ignore-throws <names>",

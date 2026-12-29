@@ -34,6 +34,7 @@ import {
   collectNudoFiles,
   resolveTargetsCollect,
   collectTargets,
+  collectPackageStaticCallRecords,
   type CallRecord,
   type AnalysisResult,
   type PathError,
@@ -554,6 +555,23 @@ function probeCallsiteFile(
     return { ok: true };
   } catch (err) {
     return { ok: false, reason: `parse failed: ${(err as Error).message}` };
+  }
+}
+
+/**
+ * 默认包级调用点证据（不指定 `--from` 时）：
+ * 静态扫描目标所在 package 的 usage sites，不执行使用方文件。
+ * 无 package.json / 无静态可判定调用时返回 undefined（保持无外部证据基线）。
+ */
+export function collectDefaultExternalRecords(
+  targetPaths: readonly string[],
+): CallRecord[] | undefined {
+  try {
+    const records = collectPackageStaticCallRecords(targetPaths);
+    return records.length > 0 ? records : undefined;
+  } catch {
+    // 默认发现的任何失败都不得把主命令拖垮；显式 --from 仍走可观测的路径错误面。
+    return undefined;
   }
 }
 

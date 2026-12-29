@@ -70,3 +70,8 @@ export {
   filterDiagnosticsByLevel,
   diagnosticsLevelForFile,
 } from "./analysis-scope.ts";
+
+export {
+  collectPackageStaticCallRecords,
+  packageRootOf,
+} from "./static-callsites.ts";

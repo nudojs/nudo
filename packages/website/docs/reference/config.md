@@ -23,9 +23,9 @@ Keys are normalized leniently: invalid values fall back to the default (and `nud
       "profile": "near-strict",
       "ignoreThrows": ["TypeError"]
     },
+    "exclude": ["**/node_modules/**", "**/dist/**", "**/coverage/**", "**/build/**"],
     "analysis": {
-      "mode": "exports",
-      "exclude": ["**/node_modules/**", "**/dist/**", "**/coverage/**"]
+      "mode": "exports"
     },
     "sessionCache": {
       "maxEvalRuns": 64
@@ -71,12 +71,21 @@ The same explicit-beats-preset rule applies inside `package.json` alone (rule 3 
 
 See [`@nudo:env`](../concepts/directives.md) for path-based env files and the built-in envs.
 
+## `nudo.include` / `nudo.exclude` — package-wide scope
+
+These root keys define the automatic discovery scope for package-wide static usage-site collection (when `--from` is omitted), plus IDE / vite-plugin / watch analysis. They are preferred over the legacy `analysis.include` / `analysis.exclude` keys; if both are present, root wins. Explicit CLI paths and `--from` still bypass this scope.
+
+| Key | Values | Default | Meaning |
+|---|---|---|---|
+| `include` | string[] (globs or paths) | `[]` (no path filter) | Package-level path whitelist. A pattern with `*` / `?` is a glob (same compiler and anchoring as `exclude`); a pattern without a wildcard is a **path** (exact file or directory subtree, never a substring search). Usage-site discovery ignores `analysis.mode`, so test/script files need no `export` or `@nudo:` directive. |
+| `exclude` | string[] (globs) | `["**/node_modules/**", "**/dist/**", "**/coverage/**"]` | Package-level path blacklist. Custom patterns add to the built-in safety exclusions; an empty array falls back to the safety list, so `node_modules`/`dist`/`coverage` always stay excluded. Use this for non-standard build output directories (`build/**`, `lib/**`, generated folders) and fixture trees. |
+
 ## `nudo.analysis` — scope and noise (IDE / watch)
 
 | Key | Values | Default | Meaning |
 |---|---|---|---|
-| `analysis.include` | string[] (globs or paths) | `[]` (no path filter) | Path filter for IDE / vite-plugin / watch-scan analysis. A pattern with `*` / `?` is a glob (same compiler and anchoring as `analysis.exclude`); a pattern without a wildcard is a **path**: it matches that exact file, or every file under it when it names a directory (`src` → `src/**`). A literal is never a substring search — `include: ["src"]` does not pull in `src-other/x.js`. |
-| `analysis.exclude` | string[] (globs) | `["**/node_modules/**", "**/dist/**", "**/coverage/**"]` | Paths excluded from IDE analysis. An explicitly empty array falls back to this default safety list — the `node_modules` guard cannot be turned off by accident. |
+| `analysis.include` | string[] (globs or paths) | `[]` (no path filter) | **Legacy fallback** for `nudo.include`. Same path/glob semantics; used only when the root key is absent. |
+| `analysis.exclude` | string[] (globs) | `["**/node_modules/**", "**/dist/**", "**/coverage/**"]` | **Legacy fallback** for `nudo.exclude`. Same glob semantics; used only when the root key is absent. |
 | `analysis.mode` | `"directives"` \| `"exports"` \| `"all"` | `"exports"` | Which files the IDE / build analyzes: `exports` = files with `export` / sidecar / `@nudo:` directives; `directives` = only annotated files; `all` = every target path. Named-path CLI commands (`nudo check src/lib.js`) analyze the named file regardless of mode. |
 | `analysis.diagnostics` | `"off"` \| `"errors"` \| `"default"` \| `"verbose"` | `"errors"` when `mode` is `"directives"`, else `"default"` | Diagnostic noise level in the IDE. |
 | `analysis.evalMissingSlot` | `"off"` \| `"warning"` | `"off"` | C0.5: emit a `nudo:missing-slot` **warning** when evaluation actually hits a missing field on a known shape. Observation, never an obligation — see [Limits](../concepts/limits.md). |
