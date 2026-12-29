@@ -201,6 +201,66 @@ export const h = { opaque: true, deprecated: "use g" };
     // 调用点合成 case 的实参/结果直接展示（字面量精度，不强求约束式）
     expect(dbl!.params[0]!.display).toBe("21");
     expect(dbl!.returns).toBe("42");
+    expect(dbl!.clauses).toEqual([
+      { params: [{ name: "x", display: "21" }], returns: "42" },
+    ]);
+    expect(formatContractSurfaceLine(dbl!)).toBe(
+      "  double  [implicit]  (double(x: 21) => 42)",
+    );
+  });
+
+  it("implicit multi-call clauses keep argument/result correlation and fill defaulted args", async () => {
+    const root = makeFixture({
+      "order.js": `export function orderTotal(price, qty, coupon = 0) {
+  return price * qty - coupon;
+}
+
+orderTotal(12, 3);
+orderTotal(12, 3, 5);
+orderTotal(0.5, 4, 0);
+`,
+    });
+    const entries = await contractSurface(join(root, "order.js"));
+    const order = entries.find((e) => e.fn === "orderTotal");
+    expect(order).toBeDefined();
+    expect(order!.params.map((p) => `${p.name}: ${p.display}`)).toEqual([
+      "price: 12 | 0.5",
+      "qty: 3 | 4",
+      "coupon: 0 | 5",
+    ]);
+    expect(order!.returns).toBe("36 | 31 | 2");
+    expect(order!.clauses).toEqual([
+      {
+        params: [
+          { name: "price", display: "12" },
+          { name: "qty", display: "3" },
+          { name: "coupon", display: "0" },
+        ],
+        returns: "36",
+      },
+      {
+        params: [
+          { name: "price", display: "12" },
+          { name: "qty", display: "3" },
+          { name: "coupon", display: "5" },
+        ],
+        returns: "31",
+      },
+      {
+        params: [
+          { name: "price", display: "0.5" },
+          { name: "qty", display: "4" },
+          { name: "coupon", display: "0" },
+        ],
+        returns: "2",
+      },
+    ]);
+    expect(formatContractSurfaceLine(order!)).toBe(
+      "  orderTotal  [implicit]  " +
+        "(orderTotal(price: 12, qty: 3, coupon: 0) => 36) | " +
+        "(orderTotal(price: 12, qty: 3, coupon: 5) => 31) | " +
+        "(orderTotal(price: 0.5, qty: 4, coupon: 0) => 2)",
+    );
   });
 
   it("autoBind:false (opts override) skips the sidecar → implicit", async () => {

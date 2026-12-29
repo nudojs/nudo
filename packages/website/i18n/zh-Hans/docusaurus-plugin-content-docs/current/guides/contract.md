@@ -30,7 +30,7 @@ npx nudojs contract --registry <paths…> [--out <file>] [--json]
 | `generated` | 调用点域固化进 `@generated` | 使用变化时用 `--emit` 刷新 |
 | `implicit` | 仅推断 —— 展示用 | 草稿候选 |
 
-打印示例 —— 尚无任何契约时，`contract` 以 implicit 层展示它观察到的域（`lineTotal  [implicit]  (qty: 3 | 2, price: 4.5 | 10) → 13.5 | 20`）。侧车被接受后，同一命令打印 `[handwritten]` 与已接受的绑定。
+打印示例 —— 尚无任何契约时，`contract` 以 implicit 层展示它观察到的相关调用点子句（`lineTotal  [implicit]  (lineTotal(qty: 3, price: 4.5) => 13.5) | (lineTotal(qty: 2, price: 10) => 20)`）。侧车被接受后，同一命令打印 `[handwritten]` 与已接受的绑定。
 
 ```bash
 npx nudojs contract src/lib.js

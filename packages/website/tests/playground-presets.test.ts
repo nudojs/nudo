@@ -160,6 +160,56 @@ describe("flagship presets keep their documented behaviour", () => {
         { name: "last", display: '"Lovelace" | "Hopper"' },
       ],
       returns: '"A. Lovelace" | "G. Hopper"',
+      clauses: [
+        {
+          params: [
+            { name: "first", display: '"Ada"' },
+            { name: "last", display: '"Lovelace"' },
+          ],
+          returns: '"A. Lovelace"',
+        },
+        {
+          params: [
+            { name: "first", display: '"Grace"' },
+            { name: "last", display: '"Hopper"' },
+          ],
+          returns: '"G. Hopper"',
+        },
+      ],
     });
+  });
+
+  it("basic-subtract: implicit contract keeps per-call clauses and defaulted coupon", async () => {
+    const preset = byId("basic-subtract");
+    if (preset.mode !== "single") throw new Error("preset mode changed");
+    setPlaygroundSidecar(null, "");
+    const surface = await runPlaygroundContractSurface(preset.code);
+    const order = surface.find((e) => e.fn === "orderTotal");
+    expect(order?.clauses).toEqual([
+      {
+        params: [
+          { name: "price", display: "12" },
+          { name: "qty", display: "3" },
+          { name: "coupon", display: "0" },
+        ],
+        returns: "36",
+      },
+      {
+        params: [
+          { name: "price", display: "12" },
+          { name: "qty", display: "3" },
+          { name: "coupon", display: "5" },
+        ],
+        returns: "31",
+      },
+      {
+        params: [
+          { name: "price", display: "0.5" },
+          { name: "qty", display: "4" },
+          { name: "coupon", display: "0" },
+        ],
+        returns: "2",
+      },
+    ]);
   });
 });

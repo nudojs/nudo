@@ -880,7 +880,7 @@ addOne(2);
           file: uri("lib.js"),
           from: [uri("main.js")],
         });
-        expect(withFrom.content[0].text).toContain("(x: 2) → 3");
+        expect(withFrom.content[0].text).toContain("(addOne(x: 2) => 3)");
         // 对照组：不给 from ⇒ 宽一整级
         const without = await req("nudo/contract")({ file: uri("lib.js") });
         expect(without.content[0].text).toContain("(x: any) → number | string");

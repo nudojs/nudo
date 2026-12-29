@@ -124,6 +124,10 @@ interface ContractEntryView {
   tier: 'handwritten' | 'generated' | 'implicit';
   params: Array<{ name: string; display: string }>;
   returns?: string;
+  clauses?: Array<{
+    params: Array<{ name: string; display: string }>;
+    returns: string;
+  }>;
   local?: boolean;
 }
 
@@ -144,8 +148,36 @@ function contractViewOf(entry: ContractSurfaceEntry, index: number): ContractEnt
     tier: entry.source,
     params: entry.params.map((param) => ({ name: param.name, display: param.display })),
     returns: entry.returns,
+    ...(entry.clauses && entry.clauses.length > 0
+      ? {
+          clauses: entry.clauses.map((clause) => ({
+            params: clause.params.map((param) => ({
+              name: param.name,
+              display: param.display,
+            })),
+            returns: clause.returns,
+          })),
+        }
+      : {}),
     local: entry.kind === 'local',
   };
+}
+
+function formatClauseText(
+  name: string,
+  clauses: Array<{
+    params: Array<{ name: string; display: string }>;
+    returns: string;
+  }>,
+): string {
+  return clauses
+    .map(
+      (clause) =>
+        `(${name}(${clause.params
+          .map((param) => `${param.name}: ${param.display}`)
+          .join(', ')}) => ${clause.returns})`,
+    )
+    .join(' | ');
 }
 
 function contractsFromReport(report: CheckReport): ContractEntryView[] {
@@ -876,8 +908,11 @@ export default function PlaygroundApp() {
         <span className={`cs-tier cs-tier-${entry.tier}`}>{entry.tier}</span>
       </div>
       <code className="cs-contract-sig">
-        {`(${entry.params.map((param) => `${param.name}: ${param.display}`).join(', ')})`}
-        {entry.returns !== undefined ? ` → ${entry.returns}` : ''}
+        {entry.clauses && entry.clauses.length > 0
+          ? formatClauseText(entry.name, entry.clauses)
+          : `${`(${entry.params.map((param) => `${param.name}: ${param.display}`).join(', ')})`}${
+              entry.returns !== undefined ? ` → ${entry.returns}` : ''
+            }`}
       </code>
     </div>
   );
@@ -1235,6 +1270,9 @@ export default function PlaygroundApp() {
                         tier: 'implicit',
                         params: callsiteResult.implicitContract.params,
                         returns: callsiteResult.implicitContract.returns,
+                        ...(callsiteResult.implicitContract.clauses
+                          ? { clauses: callsiteResult.implicitContract.clauses }
+                          : {}),
                       })}
                       <div className="cs-contract-note">
                         <Translate

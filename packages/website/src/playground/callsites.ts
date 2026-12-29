@@ -8,6 +8,7 @@ import {
   type Abs,
   type AbsModuleExports,
 } from '@nudojs/core';
+import { implicitCallClausesOf } from '@nudojs/service/emit';
 import type { CallsiteResult, ImplicitContractDisplay } from './types';
 
 /** Lines in the usage-site file where `name` is invoked — a record on one of
@@ -99,9 +100,24 @@ function displayDomain(absList: Abs[]): string {
 function buildImplicitContract(
   records: CallsiteResult['records'],
   paramNames: string[],
+  fnName: string,
+  libCode: string,
+  libFile: ReturnType<typeof parse>,
 ): ImplicitContractDisplay | null {
   const external = records.filter((r) => !r.internal);
   if (external.length === 0) return null;
+  const clauses = implicitCallClausesOf(
+    {
+      name: fnName,
+      paramNames,
+      cases: external.map((r) => ({
+        source: 'callsite' as const,
+        argAbs: r.args,
+        abs: r.result,
+      })),
+    },
+    { source: libCode, file: libFile },
+  );
   return {
     params: paramNames.map((name, i) => {
       const args = external
@@ -110,6 +126,17 @@ function buildImplicitContract(
       return { name, display: args.length > 0 ? displayDomain(args) : 'any' };
     }),
     returns: displayDomain(external.map((r) => r.result)) || undefined,
+    ...(clauses.length > 0
+      ? {
+          clauses: clauses.map((clause) => ({
+            params: clause.params.map((param) => ({
+              name: param.name,
+              display: formatShape(param.abs),
+            })),
+            returns: formatShape(clause.returns),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -131,9 +158,11 @@ export function discoverCallsites(
     error: null,
   };
 
+  let libFile: ReturnType<typeof parse>;
   let libProgram: any;
   try {
-    libProgram = parse(libCode).program;
+    libFile = parse(libCode);
+    libProgram = libFile.program;
   } catch (e) {
     result.error = `library parse error: ${e instanceof Error ? e.message : String(e)}`;
     return result;
@@ -206,6 +235,9 @@ export function discoverCallsites(
   result.implicitContract = buildImplicitContract(
     result.records,
     extractParamNames(libProgram, exportName, paramCount),
+    exportName,
+    libCode,
+    libFile!,
   );
 
   // Signature synthesis: entry-only (all params unknown) vs the injection of

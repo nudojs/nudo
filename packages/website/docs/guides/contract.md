@@ -30,7 +30,7 @@ npx nudojs contract --registry <paths…> [--out <file>] [--json]
 | `generated` | Call-site domains frozen into `@generated` | Refresh with `--emit` when usage changes |
 | `implicit` | Inference only — display | Draft candidates |
 
-Print example — before any contract exists, `contract` shows the implicit tier with the domains it managed to observe (`lineTotal  [implicit]  (qty: 3 | 2, price: 4.5 | 10) → 13.5 | 20`). After a sidecar is accepted, the same command prints `[handwritten]` with the accepted bindings.
+Print example — before any contract exists, `contract` shows the implicit tier with the correlated call-site clauses it managed to observe (`lineTotal  [implicit]  (lineTotal(qty: 3, price: 4.5) => 13.5) | (lineTotal(qty: 2, price: 10) => 20)`). After a sidecar is accepted, the same command prints `[handwritten]` with the accepted bindings.
 
 ```bash
 npx nudojs contract src/lib.js

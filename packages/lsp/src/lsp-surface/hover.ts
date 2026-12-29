@@ -23,6 +23,7 @@ import {
   formatShape,
   formalParamSignatureNames,
   generalizeFromAst,
+  joinAbs,
   contractTierOf,
   pTrue,
   ptypeof,
@@ -45,6 +46,11 @@ import {
   type LoadModule,
 } from "@nudojs/service";
 import { formatEntryParamShape, formatThrowsAbs } from "@nudojs/core/internal";
+import {
+  formatImplicitCallClauses,
+  implicitCallClausesOf,
+  implicitParamAbsOf,
+} from "@nudojs/service/emit";
 import type { RunTranspiledOptions } from "@nudojs/core/exec";
 import { flowFactsAt, type FlowFacts } from "./facts.ts";
 import { narrowByDiscriminant } from "./narrowing.ts";
@@ -142,7 +148,7 @@ export function formatHoverMarkdown(hover: HoverInfo): string {
       formatContractTierLine(hover.contractSource, hover.contractActive ?? true),
     );
   }
-  if (hover.contractSource === "implicit" && hover.implicitSignature) {
+  if (hover.implicitSignature) {
     lines.push("```nudo", hover.implicitSignature, "```");
   } else if (hover.signature) {
     lines.push("```nudo", hover.signature, "```");
@@ -218,38 +224,34 @@ function throwsDisplayOf(
 
 /**
  * implicit 契约的观察签名（与 `nudo contract` 的 `[implicit]` 行同源）：
- * 用 call-site / directive 见证的实参域与结果域，而不是门禁入口域的
- * `any` + `throws`。仅当函数有非 `entry@` 见证时产出——没有调用证据的
- * 导出仍由 check 签名面兜底（unconstrained 入口显示 any）。
+ * 每个调用点贡献一条相关子句 `(fn(p: a, ...) => r)`，再做子句并。
+ * 不再把参数/返回各自摊平成边缘 union（那会丢掉「哪组实参产出哪个结果」）。
+ * 仅当函数有 callsite 见证时产出——没有调用证据时由 check 签名面兜底。
  */
 function implicitObservedSignatureOf(
   result: AnalysisResult | undefined,
   fnName: string,
+  source: string,
+  file: File | undefined,
 ): string | undefined {
   if (!result) return undefined;
   const fn = result.functions.find((f) => f.name === fnName);
   if (!fn) return undefined;
-  const evidence = fn.cases.filter(
-    (c) => c.source === "callsite" || c.source === "directive",
-  );
-  if (evidence.length === 0) return undefined;
-  const params = fn.paramNames.map((name, i) => {
-    const seen: string[] = [];
-    for (const c of evidence) {
-      const arg = c.argAbs[i];
-      if (!arg) continue;
-      const text = formatShape(arg);
-      if (!seen.includes(text)) seen.push(text);
-    }
-    return `${name}: ${seen.length > 0 ? seen.join(" | ") : "any"}`;
+  const clauses = implicitCallClausesOf(fn, {
+    source,
+    ...(file !== undefined ? { file } : {}),
   });
-  const returns: string[] = [];
-  for (const c of evidence) {
-    const text = formatShape(c.abs);
-    if (!returns.includes(text)) returns.push(text);
-  }
-  if (returns.length === 0) return undefined;
-  return `${fnName}(${params.join(", ")}) => ${returns.join(" | ")}`;
+  if (clauses.length === 0) return undefined;
+  return formatImplicitCallClauses(
+    fnName,
+    clauses.map((clause) => ({
+      params: clause.params.map((param) => ({
+        name: param.name,
+        display: formatShape(param.abs),
+      })),
+      returns: formatShape(clause.returns),
+    })),
+  );
 }
 
 /**
@@ -542,13 +544,16 @@ export function getHoverAtPosition(
         // checkSignatureLine 同源函数——补全面也走它，避免同一次会话里
         // hover / check / 补全三面给出不同签名。
         gSig = checkSignatureLine(gPath, gSource, gName, opts, reuse, g);
-        if (
-          fnDeclPos &&
-          tier?.source === "implicit" &&
-          gPath === filePath &&
-          reuse?.result
-        ) {
-          gImplicitSig = implicitObservedSignatureOf(reuse.result, fnName);
+        const allowImplicitObserved =
+          tier?.source === "implicit" ||
+          (tier === undefined && g.contractSource === undefined);
+        if (allowImplicitObserved && gPath === filePath && reuse?.result) {
+          gImplicitSig = implicitObservedSignatureOf(
+            reuse.result,
+            fnName,
+            source,
+            file,
+          );
         }
       }
     } catch {
@@ -584,13 +589,12 @@ export function getHoverAtPosition(
   const attachIntension = (info: HoverInfo | null): HoverInfo | null => {
     if (!gDisplay) return withTier(info);
     const sigField = fnDeclPos && gSig ? { signature: gSig } : {};
-    const implicitSigField =
-      fnDeclPos && gImplicitSig ? { implicitSignature: gImplicitSig } : {};
+    const implicitSigField = gImplicitSig ? { implicitSignature: gImplicitSig } : {};
     if (!info) {
       // 函数名 hover：signature（check 同口径）是 IDE 渲染面；
       // abs/absMultiline/intension 保留给 nudo.hover payload（无损面）
       return withTier({
-        typeText: gDisplay,
+        typeText: gImplicitSig ?? gDisplay,
         intension: gDisplay,
         abs: gAbs,
         absMultiline: gMulti,
@@ -600,6 +604,7 @@ export function getHoverAtPosition(
     }
     return withTier({
       ...info,
+      ...(gImplicitSig ? { typeText: gImplicitSig } : {}),
       intension: gDisplay,
       // 外延侧已有更准 Abs 时保留；否则用 symbolic 兜底
       abs: info.abs ?? gAbs,
@@ -694,6 +699,29 @@ export function getHoverAtPosition(
       encFn = findEnclosingFunction(file, line, column);
       if (encFn) {
         gEnc = tryGeneralizeEnclosing(encFn.name, file);
+        // 无显式契约（侧车 / @nudo:contract）时，形参类型从同一分析结果里的
+        // 调用点证据归集；守卫分支再按流事实窄化。显式契约仍走既有契约种子面。
+        if (gEnc && gEnc.contractSource === undefined && reuse?.result) {
+          const currentFn = encFn;
+          const fn = reuse.result.functions.find((f) => f.name === currentFn.name);
+          const observedParam = fn
+            ? implicitParamAbsOf(fn, ident, { source, file })
+            : undefined;
+          if (observedParam !== undefined) {
+            const facts = flowFactsAt(currentFn.node, file, ident, line, column);
+            const narrowed = narrowParamByFlowFacts(observedParam, ident, facts);
+            const value = narrowed ?? observedParam;
+            const typeText = `${ident}: ${formatShapeForIde(value, {
+              maxDepth: 4,
+              pretty: true,
+            })}`;
+            return {
+              typeText,
+              abs: typeText,
+              ...withIdentDetail(value, ident),
+            };
+          }
+        }
         // 侧车契约档（参数面 + 成员投影共用）：
         // 侧车源码 / AST 预解析（判别窄化的臂
         // 过滤与变量链接的引用解析共用）
@@ -946,12 +974,12 @@ export function getHoverAtPosition(
   // tier 可缺（nested / 非导出），gDisplay 有就给出
   if (gDisplay) {
     return withTier({
-      typeText: gDisplay,
+      typeText: gImplicitSig ?? gDisplay,
       intension: gDisplay,
       abs: gAbs,
       absMultiline: gMulti,
       ...(fnDeclPos && gSig ? { signature: gSig } : {}),
-      ...(fnDeclPos && gImplicitSig ? { implicitSignature: gImplicitSig } : {}),
+      ...(gImplicitSig ? { implicitSignature: gImplicitSig } : {}),
     });
   }
   return null;
@@ -977,9 +1005,6 @@ function narrowParamByFlowFacts(
   ident: string,
   facts: FlowFacts,
 ): Abs | undefined {
-  if (paramAbs.shape.k !== "any" && paramAbs.shape.k !== "unknown") {
-    return undefined;
-  }
   const guards = facts.typeNarrowings;
   if (guards.length === 0) return undefined;
   const typeOfs = new Set(
@@ -991,6 +1016,30 @@ function narrowParamByFlowFacts(
   const typeOf = [...typeOfs][0];
   const isArray = guards.some((g) => g.kind === "array");
   if (isArray && typeOf !== undefined && typeOf !== "object") return undefined;
+  if (typeOf !== undefined && !FLOW_TYPEOF_PRIMS.has(typeOf)) return undefined;
+
+  const matches = (value: Abs): boolean => {
+    if (isArray) {
+      return (
+        value.shape.k === "arr" ||
+        value.shape.k === "tuple" ||
+        (value.shape.k === "obj" && value.shape.view === "array")
+      );
+    }
+    return value.shape.k === "prim" && value.shape.type === typeOf;
+  };
+  if (paramAbs.shape.k === "sum") {
+    const members = paramAbs.shape.members.filter(matches);
+    if (members.length === 0) return undefined;
+    if (members.length === paramAbs.shape.members.length) return paramAbs;
+    return members.length === 1
+      ? members[0]!
+      : members.slice(1).reduce((a, b) => joinAbs(a, b), members[0]!);
+  }
+  if (matches(paramAbs)) return paramAbs;
+  if (paramAbs.shape.k !== "any" && paramAbs.shape.k !== "unknown") {
+    return undefined;
+  }
   const term: Term = paramAbs.term ?? { op: "var", id: ident };
   const basePred: Pred | undefined = paramAbs.pred;
   if (isArray) {
@@ -1001,7 +1050,7 @@ function narrowParamByFlowFacts(
       "path",
     );
   }
-  if (typeOf === undefined || !FLOW_TYPEOF_PRIMS.has(typeOf)) return undefined;
+  if (typeOf === undefined) return undefined;
   const guardPred = ptypeof(term, typeOf as TypeofName);
   return abs(
     { k: "prim", type: typeOf as PrimName },

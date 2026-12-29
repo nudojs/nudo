@@ -49,9 +49,16 @@ export interface DiscoveredCall {
   result: Abs;
 }
 
+export interface ImplicitContractClause {
+  params: Array<{ name: string; display: string }>;
+  returns: string;
+}
+
 export interface ImplicitContractDisplay {
   params: Array<{ name: string; display: string }>;
   returns?: string;
+  /** Correlated per-call clauses (including defaulted omitted arguments). */
+  clauses?: ImplicitContractClause[];
 }
 
 export interface CallsiteResult {

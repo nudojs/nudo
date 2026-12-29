@@ -397,7 +397,7 @@ export const decide = fn(
     expect(testExpr?.typeText).toBe("input: any");
   });
 
-  it("implicit export with call-site cases hovers observed contract domains, not any/throws", () => {
+  it("implicit export with call-site cases hovers correlated clauses and observed params", () => {
     const src = [
       "export function orderTotal(price, qty, coupon = 0) {",
       "  return price * qty - coupon;",
@@ -408,6 +408,10 @@ export const decide = fn(
       "orderTotal(0.5, 4, 0);",
     ].join("\n");
     const result = analyzeFile("/t/order-total.js", src);
+    const expected =
+      "(orderTotal(price: 12, qty: 3, coupon: 0) => 36) | " +
+      "(orderTotal(price: 12, qty: 3, coupon: 5) => 31) | " +
+      "(orderTotal(price: 0.5, qty: 4, coupon: 0) => 2)";
     const hover = getHoverAtPosition(
       "/t/order-total.js",
       src,
@@ -417,26 +421,72 @@ export const decide = fn(
       { identAbsMultiline: true },
       { result },
     );
-    expect(hover?.implicitSignature).toBe(
-      "orderTotal(price: 12 | 0.5, qty: 3 | 4, coupon: 5 | 0) => 36 | 31 | 2",
-    );
+    expect(hover?.implicitSignature).toBe(expected);
     const md = formatHoverMarkdown(hover!);
     expect(md).toContain("● contract / imp");
-    expect(md).toContain(
-      "orderTotal(price: 12 | 0.5, qty: 3 | 4, coupon: 5 | 0) => 36 | 31 | 2",
-    );
+    expect(md).toContain(expected);
+    expect(md).not.toContain("price: 12 | 0.5");
     expect(md).not.toContain("throws TypeError");
-    // 默认形参 hover 与 check 签名同口径（不再回落 any）
-    const couponDecl = getHoverAtPosition(
+
+    const line0 = src.split("\n")[0]!;
+    const paramHover = (needle: string, line = 0, col = line0.indexOf(needle)) =>
+      getHoverAtPosition(
+        "/t/order-total.js",
+        src,
+        line + 1,
+        col,
+        undefined,
+        { identAbsMultiline: true },
+        { result },
+      );
+    // 无侧车形参从包内调用点归集（默认参数位补上省略实参的默认值 0）
+    expect(paramHover("price")?.typeText).toBe("price: 12 | 0.5");
+    expect(paramHover("qty")?.typeText).toBe("qty: 3 | 4");
+    expect(paramHover("coupon")?.typeText).toBe("coupon: 0 | 5");
+    const bodyLine = src.split("\n")[1]!;
+    expect(
+      paramHover("price", 1, bodyLine.indexOf("price"))?.typeText,
+    ).toBe("price: 12 | 0.5");
+
+    // 调用点 callee 不再回落到泛化 A1/A2/A3 签名
+    const callHover = getHoverAtPosition(
       "/t/order-total.js",
       src,
-      1,
-      src.split("\n")[0]!.indexOf("coupon"),
+      5,
+      0,
       undefined,
       { identAbsMultiline: true },
       { result },
     );
-    expect(couponDecl?.typeText).toBe("coupon: number");
+    expect(callHover?.implicitSignature).toBe(expected);
+    expect(formatHoverMarkdown(callHover!)).not.toContain("A1");
+  });
+
+  it("local function without sidecar also infers correlated clauses from call sites", () => {
+    const src = [
+      "function orderTotal(price, qty, coupon = 0) {",
+      "  return price * qty - coupon;",
+      "}",
+      "",
+      "orderTotal(12, 3);",
+      "orderTotal(12, 3, 5);",
+      "orderTotal(0.5, 4, 0);",
+    ].join("\n");
+    const result = analyzeFile("/t/local-order.js", src);
+    const hover = getHoverAtPosition(
+      "/t/local-order.js",
+      src,
+      1,
+      10,
+      undefined,
+      { identAbsMultiline: true },
+      { result },
+    );
+    expect(hover?.implicitSignature).toBe(
+      "(orderTotal(price: 12, qty: 3, coupon: 0) => 36) | " +
+        "(orderTotal(price: 12, qty: 3, coupon: 5) => 31) | " +
+        "(orderTotal(price: 0.5, qty: 4, coupon: 0) => 2)",
+    );
   });
 
   it("implicit export without call-site evidence keeps check signature fallback", () => {

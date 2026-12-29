@@ -69,6 +69,12 @@ import {
   withServiceContractSession,
 } from "../contract-session.ts";
 import { collectLoadDepContents } from "../dep-contents.ts";
+import {
+  formatImplicitCallClauses,
+  implicitCallClausesOf,
+  type ImplicitClauseDisplay,
+} from "./implicit-call-clauses.ts";
+import { joinAbs } from "@nudojs/core";
 
 /** loadModule 闭包依赖内容：contract 缓存键维度（含 ambient 侧车 / ESM import）。
  *  truncated → 禁用磁盘复用（未入键 dep 变更不会 miss）。 */
@@ -97,6 +103,13 @@ export type ContractSurfaceEntry = {
   source: "handwritten" | "generated" | "implicit";
   params: Array<{ name: string; display: string }>;
   returns?: string;
+  /**
+   * Correlated call-site clauses for implicit entries (`fn(p: v, …) => r`).
+   * `params` / `returns` above remain the marginal union projection for JSON
+   * compatibility; human surfaces render `clauses` to preserve per-call
+   * argument/result correlation (including defaulted omitted args).
+   */
+  clauses?: ImplicitClauseDisplay[];
   /**
    * 侧车逃生标记（`{ skip: true }` / `{ opaque: true }` / `fn(..., { skip | opaque })`）：
    * 该函数体不参与转译求值（skip = 只跳过体；opaque = 整条声明替换）。
@@ -201,8 +214,14 @@ const NOT_FORMAL_MARK = "(not a formal parameter)";
 
 /** 单条 contract 打印行（CLI runContract 与 LSP agent 面共用） */
 export function formatContractSurfaceLine(e: ContractSurfaceEntry): string {
+  const implicitClauses =
+    e.source === "implicit" && e.clauses !== undefined && e.clauses.length > 0
+      ? e.clauses
+      : undefined;
   const params = `(${e.params.map((p) => `${p.name}: ${p.display}`).join(", ")})`;
-  let line = `  ${e.fn}  [${e.source}]  ${params}`;
+  let line = implicitClauses
+    ? `  ${e.fn}  [${e.source}]  ${formatImplicitCallClauses(e.fn, implicitClauses)}`
+    : `  ${e.fn}  [${e.source}]  ${params}`;
   // 逃生标记紧跟形参表（与 core 的 `() => skip → R` 同读法）：
   // `f  [handwritten]  (x: any)  [skip] → number()`
   if (e.escape !== undefined) line += `  [${e.escape}]`;
@@ -212,7 +231,7 @@ export function formatContractSurfaceLine(e: ContractSurfaceEntry): string {
         ? `  [deprecated: ${e.deprecation.reason}]`
         : "  [deprecated]";
   }
-  if (e.returns !== undefined) line += ` → ${e.returns}`;
+  if (implicitClauses === undefined && e.returns !== undefined) line += ` → ${e.returns}`;
   if (e.extraParams && e.extraParams.length > 0) {
     const extra = e.extraParams
       .map((p) => `${p.name}: ${p.display} ${NOT_FORMAL_MARK}`)
@@ -1266,23 +1285,54 @@ async function contractSurfaceInSession(
       continue;
     }
     // implicit：argAbs / combinedAbs（无损 Abs 源）；展示仍外延串。
-    const params = fn.paramNames.map((name, i) => {
-      const seen: string[] = [];
-      for (const c of fn.cases) {
-        const absArg = c.argAbs[i];
-        if (absArg) {
-          const s = absToImplicitDisplay(absArg);
-          if (!seen.includes(s)) seen.push(s);
-        }
-      }
-      return { name, display: seen.length > 0 ? seen.join(" | ") : "unknown" };
-    });
+    const clausesAbs = implicitCallClausesOf(
+      {
+        name: fn.name,
+        paramNames: fn.paramNames,
+        ...(fn.formals !== undefined ? { formals: fn.formals } : {}),
+        cases: fn.cases,
+      },
+      { source },
+    );
+    const clauses: ImplicitClauseDisplay[] = clausesAbs.map((c) => ({
+      params: c.params.map((p) => ({
+        name: p.name,
+        display: absToImplicitDisplay(p.abs),
+      })),
+      returns: absToImplicitDisplay(c.returns),
+    }));
+    let params: Array<{ name: string; display: string }>;
     let ret: string | undefined;
-    if (fn.combinedAbs) {
-      ret = absToImplicitDisplay(fn.combinedAbs);
-    } else if (fn.cases.length > 0) {
-      const last = fn.cases[fn.cases.length - 1]!;
-      ret = absToImplicitDisplay(last.abs);
+    if (clausesAbs.length > 0) {
+      params = fn.paramNames.map((name, i) => {
+        const values = clausesAbs
+          .map((c) => c.params[i]?.abs)
+          .filter((a): a is Abs => a !== undefined);
+        const joined = values.length > 1 ? values.slice(1).reduce((a, b) => joinAbs(a, b), values[0]!) : values[0];
+        return { name, display: joined ? absToImplicitDisplay(joined) : "unknown" };
+      });
+      const returnsAbs = clausesAbs
+        .map((c) => c.returns)
+        .reduce((a, b) => joinAbs(a, b));
+      ret = absToImplicitDisplay(returnsAbs);
+    } else {
+      params = fn.paramNames.map((name, i) => {
+        const seen: string[] = [];
+        for (const c of fn.cases) {
+          const absArg = c.argAbs[i];
+          if (absArg) {
+            const s = absToImplicitDisplay(absArg);
+            if (!seen.includes(s)) seen.push(s);
+          }
+        }
+        return { name, display: seen.length > 0 ? seen.join(" | ") : "unknown" };
+      });
+      if (fn.combinedAbs) {
+        ret = absToImplicitDisplay(fn.combinedAbs);
+      } else if (fn.cases.length > 0) {
+        const last = fn.cases[fn.cases.length - 1]!;
+        ret = absToImplicitDisplay(last.abs);
+      }
     }
     const identity = identityOf(fn.name);
     entries.push({
@@ -1292,6 +1342,7 @@ async function contractSurfaceInSession(
       source: "implicit",
       params,
       returns: ret,
+      ...(clauses.length > 0 ? { clauses } : {}),
     });
   }
 

@@ -16,6 +16,16 @@ export {
 } from "./contract-surface.ts";
 
 export {
+  formatImplicitCallClauses,
+  implicitCallClausesOf,
+  implicitParamAbsOf,
+  type ImplicitCallClause,
+  type ImplicitClauseDisplay,
+  type ImplicitClauseSource,
+  type ImplicitClauseOpts,
+} from "./implicit-call-clauses.ts";
+
+export {
   contractCoverage,
   type ContractCoverageEntry,
   type ContractCoverageReport,

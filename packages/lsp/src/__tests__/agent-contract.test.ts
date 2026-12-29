@@ -84,7 +84,9 @@ describe("nudo.contract agent tool", () => {
     writeFileSync(join(dir, "calls.js"), CALLS_JS);
 
     const r = await contractTool({ file: join(dir, "calls.js") });
-    expect(r.content[0].text).toContain("double  [implicit]  (x: 21) → 42");
+    expect(r.content[0].text).toContain(
+      "double  [implicit]  (double(x: 21) => 42)",
+    );
   });
 
   it("filters by functionName and reports unknown names", async () => {

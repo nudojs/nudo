@@ -33,7 +33,7 @@ signatures
 
 exports[`contract — default face golden > print surface: implicit contract line + exit 0 1`] = `
 "id.js
-  id  [implicit]  (x: 1) → 1
+  id  [implicit]  (id(x: 1) => 1)
 
 "
 `;
