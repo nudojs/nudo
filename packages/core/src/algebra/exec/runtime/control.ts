@@ -544,6 +544,15 @@ import { arrayFamilyElementDomain } from "./loop-widen.ts";
 import { applyInvariantsToPack } from "../../state/invariant-apply.ts";
 // 出口跟踪统一实现（快照 / join / 宽化 / 不变式）：$for / $whileSeq / $forOf 共用
 import { createLoopExitTracker } from "./loop-exit-join.ts";
+// 实验：循环抽象不动点摘要（NUDO_LOOP_FIXPOINT=0 关闭）
+import {
+  loopFixpointEnabled,
+  loopFixpointStep,
+  noteLoopFixpointActivation,
+  noteLoopFixpointBudgetExhausted,
+  noteLoopFixpointConverged,
+  noteLoopFixpointStep,
+} from "./loop-fixpoint.ts";
 
 /**
  * 有界 for：unroll ≤ maxIters，每步「可能退出」的态 join；
@@ -630,6 +639,28 @@ function forUnrolled(
   // 精确到达；它们若停在抽象预算，唯一的出口快照会被当成精确终态（i = 8
   // #exact，原生是 51 / 抛出）。
   let sawAbstractBreak = false;
+  const useFixpoint = loopFixpointEnabled() && pack !== undefined && unpack !== undefined;
+  let fpCounter: Abs | undefined;
+  let fpExt: Abs | undefined;
+  let fpConverged = false;
+  const advanceFixpoint = (nextCounter: Abs): boolean => {
+    if (fpCounter === undefined || fpExt === undefined || !pack || !unpack) return false;
+    noteLoopFixpointStep();
+    const cs = loopFixpointStep(fpCounter, nextCounter);
+    const es = loopFixpointStep(fpExt, pack());
+    if (!cs.changed && !es.changed) {
+      noteLoopFixpointConverged();
+      fpConverged = true;
+      state = fpCounter;
+      unpack(fpExt);
+      return true;
+    }
+    fpCounter = cs.value;
+    fpExt = es.value;
+    state = fpCounter;
+    unpack(fpExt);
+    return false;
+  };
   const observeExt = (s: Abs): void => {
     ext?.observe(s);
   };
@@ -667,6 +698,11 @@ function forUnrolled(
       leavePromiseForkArm();
       snapCounter();
       snapExt();
+      if (useFixpoint && fpCounter === undefined) {
+        fpCounter = state;
+        fpExt = pack!();
+        noteLoopFixpointActivation();
+      }
     }
 
     let afterBody: Abs;
@@ -751,6 +787,10 @@ function forUnrolled(
     // continue 臂进下一轮迭代头），循环继续走兄弟臂路径
     drainLeaves();
     const next = step(afterBody);
+    if (fpCounter !== undefined) {
+      if (advanceFixpoint(next)) break;
+      continue;
+    }
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
       state = afterBody;
@@ -813,6 +853,7 @@ function forUnrolled(
     }
   }
 
+  if (fpCounter !== undefined && !fpConverged) noteLoopFixpointBudgetExhausted();
   snapCounter();
   snapExt();
   if (concreteExhausted) {
@@ -944,6 +985,23 @@ function whileSeqUnrolled(
   // （只有它拦延展——理由见 forUnrolled 的同名注释）
   const vacuousTest = opts?.vacuousTest === true;
   let sawAbstractBreak = false;
+  const useFixpoint = loopFixpointEnabled() && pack !== undefined && unpack !== undefined;
+  let fpHead: Abs | undefined;
+  let fpConverged = false;
+  const advanceFixpoint = (): boolean => {
+    if (fpHead === undefined || !pack || !unpack) return false;
+    noteLoopFixpointStep();
+    const step = loopFixpointStep(fpHead, pack());
+    if (!step.changed) {
+      noteLoopFixpointConverged();
+      fpConverged = true;
+      unpack(fpHead);
+      return true;
+    }
+    fpHead = step.value;
+    unpack(fpHead);
+    return false;
+  };
   // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真。continue
   // 吸收后同样要过门（下一轮仍从 test 开始，边界判定不得跳过）。
   const boundaryGate = (i: number): void => {
@@ -997,6 +1055,10 @@ function whileSeqUnrolled(
       enterPromiseForkArm();
       leavePromiseForkArm();
       snapExit();
+      if (useFixpoint && fpHead === undefined) {
+        fpHead = pack!();
+        noteLoopFixpointActivation();
+      }
     }
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂——但
     // `while (c) { r(1); } r(2);` 的 post-loop settle 覆盖出口 → 确定 1|2）
@@ -1019,6 +1081,10 @@ function whileSeqUnrolled(
       if (isNudoContinue(e, opts?.label)) {
         // continue 同款打断（e.abstract 同口径；definite continue 忠实）
         if (e.abstract) tracker?.markInterrupted();
+        if (fpHead !== undefined) {
+          if (advanceFixpoint()) break;
+          continue;
+        }
         boundaryGate(i); // 体提前结束，副作用已在绑定
         continue;
       }
@@ -1049,6 +1115,10 @@ function whileSeqUnrolled(
     }
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子，循环继续走兄弟臂路径
     drainLeaves();
+    if (fpHead !== undefined) {
+      if (advanceFixpoint()) break;
+      continue;
+    }
     // 延展相的增长探针（同 $for）：本轮写了未知键 Map ⇒ 抽象态无界增长 ⇒
     // 停延展，出口整体宽化后走预算耗尽出口
     if (extended && unknownKeyMapWriteCount() !== writesBefore) {
@@ -1057,6 +1127,7 @@ function whileSeqUnrolled(
     }
     boundaryGate(i);
   }
+  if (fpHead !== undefined && !fpConverged) noteLoopFixpointBudgetExhausted();
   // 预算耗尽：最后一轮条件仍可能为真 → 当前态也是出口
   snapExit();
   if (concreteExhausted) {

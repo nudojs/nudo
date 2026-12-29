@@ -25,6 +25,7 @@ import { abs, confJoin, num, str, bool, unknown, never, litValue } from "../../a
 import { joinAbs, joinObjects } from "../../objects.ts";
 import { leqAbs } from "../../leq.ts";
 import { numericBounds } from "../../arithmetic.ts";
+import { absKey } from "../../key/abs-key.ts";
 import { oobUndef, currentInvariantSpecs } from "../../state/runtime-state.ts";
 import { applyInvariantsToPack } from "../../state/invariant-apply.ts";
 import { noteInferredInvariant } from "../../diagnostics/inferred-invariants.ts";
@@ -67,6 +68,9 @@ function sameLitValue(a: unknown, b: unknown): boolean {
 }
 
 function valueCovered(a: Abs, v: unknown): boolean {
+  // any/unknown 是语义顶：所有字面量都在其域内，不构成增长（否则 fixpoint
+  // head 从 any/unknown 起步会被误判为增长并 domainTop 成 prim 并集）。
+  if (a.shape.k === "any" || a.shape.k === "unknown") return true;
   if (a.shape.k === "sum") return a.shape.members.some((m) => valueCovered(m, v));
   const r = litValue(a);
   if (r.ok) return sameLitValue(r.value, v);
@@ -450,6 +454,26 @@ function collapseArrSums(v: Abs): Abs {
     return changed ? abs({ ...s, slots }, undefined, undefined, v.conf) : v;
   }
   return v;
+}
+
+/**
+ * 实验：单步 head-widening 的 join-widen。
+ * prev 为当前不动点摘要，next 为一次迭代后的状态：
+ * - next ⊑ prev ⇒ 后不动点，原样返回（changed=false）；
+ * - 否则按 diffGrowth 只宽化增长路径（domainTop / arrify），返回语义已变的摘要。
+ * changed 为 true 时调用方应以 value 作为下一轮迭代的 head 继续求不动点。
+ */
+export function widenAbsJoin(prev: Abs, next: Abs): { value: Abs; changed: boolean } {
+  const g: GrowthTree = diffGrowth(prev, next);
+  if (g === null) {
+    // 语义上无增长，但 join 可能带来表示精度（any | 0、arr(unknown) 的
+    // 元素并）——只在结构键确实变化时继续，表示收敛后停。
+    const joined = collapseArrSums(joinAbs(prev, next));
+    return { value: joined, changed: absKey(joined) !== absKey(prev) };
+  }
+  const joined = joinAbs(prev, next);
+  const widened = collapseArrSums(widenWithPath(normalizeForWiden(joined, g), g));
+  return { value: widened, changed: absKey(widened) !== absKey(prev) };
 }
 
 export interface LoopCarriedWidener {
