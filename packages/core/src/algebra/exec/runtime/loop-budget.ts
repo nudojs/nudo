@@ -15,3 +15,24 @@ export const MAX_CONCRETE_LOOP_ITERS = 1024;
 
 /** 具体循环硬上限截断的观测 label（→ truncatedFns / budget 面） */
 export const LOOP_TRUNCATION_LABEL = "#loop-iterations";
+
+/**
+ * 预算边界的统一裁决（$for / $whileSeq 共用）：
+ * - 不到边界或下一轮条件不 concrete-true：继续；
+ * - 恒真测试 + 体内抽象 break：终止是抽象的，留在抽象预算并整体宽化；
+ * - 仍具体真且未到硬上限：延展到 MAX_CONCRETE_LOOP_ITERS；
+ * - 硬上限仍具体真：按 concrete truncation 收口。
+ */
+export type LoopBoundaryAction = "continue" | "interrupt" | "extend" | "truncate";
+
+export function loopBoundaryAction(args: {
+  atBoundary: boolean;
+  testTrue: boolean;
+  vacuousTest: boolean;
+  sawAbstractBreak: boolean;
+  limit: number;
+}): LoopBoundaryAction {
+  if (!args.atBoundary || !args.testTrue) return "continue";
+  if (args.vacuousTest && args.sawAbstractBreak) return "interrupt";
+  return args.limit < MAX_CONCRETE_LOOP_ITERS ? "extend" : "truncate";
+}

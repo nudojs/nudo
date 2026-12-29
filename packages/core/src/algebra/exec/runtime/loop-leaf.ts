@@ -26,6 +26,7 @@
 import type { Abs } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
 import type { NudoLoopSignal } from "../../state/runtime-state.ts";
+import { runWithEvalRuntimeEvaluation } from "../../state/eval-runtime-guard.ts";
 
 /** 一条抽象臂循环信号：kind / 目标标签 / 退出瞬间的循环携带态 */
 export interface LoopLeaf {
@@ -43,6 +44,21 @@ interface LoopLeafFrame {
 
 /** 帧栈（循环体同步执行 ⇒ 简单栈即精确作用域） */
 const frames: LoopLeafFrame[] = [];
+
+/** 循环驱动统一入口：进入求值运行域 + 压 loop-leaf 帧，退出必弹帧。 */
+export function runWithLoopFrame<R>(
+  pack: (() => Abs) | undefined,
+  body: () => R,
+): R {
+  return runWithEvalRuntimeEvaluation(() => {
+    pushLoopLeafFrame(pack);
+    try {
+      return body();
+    } finally {
+      popLoopLeafFrame();
+    }
+  });
+}
 
 /** 循环驱动在跑体前压帧（capture = 该循环的 pack） */
 export function pushLoopLeafFrame(capture: (() => Abs) | undefined): void {
@@ -97,4 +113,46 @@ export function joinLeafStates(
     joined = joined ? joinAbs(joined, s) : s;
   }
   return joined;
+}
+
+export interface DrainLoopLeavesOpts {
+  label?: string | undefined;
+  pack?: (() => Abs) | undefined;
+  unpack?: ((s: Abs) => void) | undefined;
+  /** 把一个状态并入出口 join / 宽化观察器（无 pack 时可为空） */
+  observe?: ((s: Abs) => void) | undefined;
+  /** break 出口态的来源：
+   *  - leaf：臂退出瞬间的循环携带态（$for / $whileSeq）；
+   *  - repack：先执行 onBreak（IteratorClose），再重取 pack（$forOf）。 */
+  breakState?: "leaf" | "repack";
+  /** repack 形态在重取 pack 前执行（$forOf 的 IteratorClose / finalizer 重放） */
+  onBreak?: (() => void) | undefined;
+}
+
+/**
+ * 消费当前循环帧的抽象 break / continue 叶（三个循环驱动共享唯一实现）。
+ *
+ * - continue 叶：出口态并入下一轮迭代头（`unpack(joinAbs(pack(), cont))`）与出口 join；
+ * - break 叶：leaf 形态直接并入出口 join；repack 形态先 onBreak 再重取 pack；
+ * - 返回是否消费到 break 叶（恒真循环据此禁延展）。
+ */
+export function drainLoopLeaves(opts: DrainLoopLeavesOpts): boolean {
+  const leaves = takeLoopLeaves(opts.label);
+  if (leaves.length === 0) return false;
+  const cont = joinLeafStates(leaves, "continue");
+  if (cont) {
+    if (opts.pack && opts.unpack) opts.unpack(joinAbs(opts.pack(), cont));
+    opts.observe?.(cont);
+  }
+  const hasBreak = leaves.some((l) => l.kind === "break");
+  if (opts.breakState === "repack") {
+    if (!hasBreak) return false;
+    opts.onBreak?.();
+    const after = opts.pack?.();
+    if (after) opts.observe?.(after);
+    return true;
+  }
+  const brk = joinLeafStates(leaves, "break");
+  if (brk) opts.observe?.(brk);
+  return brk !== undefined || hasBreak;
 }

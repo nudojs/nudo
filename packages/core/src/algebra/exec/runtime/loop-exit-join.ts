@@ -25,7 +25,7 @@
  */
 import type { Abs } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
-import type { LoopCarriedWidener } from "./loop-widen.ts";
+import { makeLoopWidener, type LoopCarriedWidener } from "./loop-widen.ts";
 import { applyExitJoinInvariants, hasInvariantSpecs } from "../../state/invariant-apply.ts";
 
 export interface LoopExitJoinOpts {
@@ -63,4 +63,65 @@ export function applyLoopExitJoin(opts: LoopExitJoinOpts): void {
   unpack(
     applyExitJoinInvariants(exhausted && widen ? widen.widenFinal(prepared) : prepared),
   );
+}
+
+/** 三个循环驱动共用的出口状态跟踪器：统一快照、join、打断标记与出口收口。 */
+export interface LoopExitTracker {
+  /** 累计的出口 join（无快照 = undefined） */
+  readonly exitJoin: Abs | undefined;
+  /** 增长宽化器（pack 缺省 / 无宽化需求时为 undefined） */
+  readonly widen: LoopCarriedWidener | undefined;
+  /** 观察一个状态（并入增长检测 + 出口 join） */
+  observe(state: Abs): void;
+  /** 取一次 pack 快照并观察（无 pack = no-op） */
+  snapshot(): void;
+  /** 标注代表体被抽象打断（耗尽出口整体宽化） */
+  markInterrupted(): void;
+  /** 统一出口收口（applyLoopExitJoin） */
+  applyJoin(exhausted: boolean): void;
+  /** 仅宽化终态（$for 的计数器状态线程） */
+  widenFinal(final: Abs): Abs;
+}
+
+export interface LoopExitTrackerOpts {
+  /** 把当前绑定收成 Abs 状态（transpile 注入；缺省 = 无绑定快照） */
+  pack?: (() => Abs) | undefined;
+  /** 把 join 后的状态写回绑定 */
+  unpack?: ((s: Abs) => void) | undefined;
+  /** 容器宽化（$for 的 widenLoopJoin） */
+  joinWiden?: ((joined: Abs) => Abs) | undefined;
+  /** 无 pack 也创建宽化器（$for 计数器状态线程）；缺省 = 有 pack 才创建 */
+  widen?: boolean | undefined;
+}
+
+export function createLoopExitTracker(opts: LoopExitTrackerOpts): LoopExitTracker {
+  const { pack, unpack, joinWiden } = opts;
+  const widen = (opts.widen ?? pack !== undefined) ? makeLoopWidener() : undefined;
+  let exitJoin: Abs | undefined;
+  const observe = (state: Abs): void => {
+    widen?.observe(state);
+    exitJoin = exitJoin ? joinAbs(exitJoin, state) : state;
+  };
+  return {
+    get exitJoin(): Abs | undefined {
+      return exitJoin;
+    },
+    get widen(): LoopCarriedWidener | undefined {
+      return widen;
+    },
+    observe,
+    snapshot(): void {
+      if (!pack) return;
+      observe(pack());
+    },
+    markInterrupted(): void {
+      widen?.markInterrupted();
+    },
+    applyJoin(exhausted: boolean): void {
+      applyLoopExitJoin({ pack, unpack, exitJoin, widen, exhausted, joinWiden });
+    },
+    widenFinal(final: Abs): Abs {
+      return widen ? widen.widenFinal(final) : final;
+    },
+  };
 }

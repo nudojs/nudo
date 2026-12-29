@@ -11,7 +11,6 @@ import { activeEvalRuntimeBudgetCount, isEvalRuntimeAbort } from "../../state/ev
 import {
   enterEvalRuntimeEvaluation,
   exitEvalRuntimeEvaluation,
-  runWithEvalRuntimeEvaluation,
   runtimeStepBoundary,
 } from "../../state/eval-runtime-guard.ts";
 import type { Abs } from "../../abs.ts";
@@ -56,11 +55,9 @@ import {
 import { falseConstraint } from "../../arithmetic.ts";
 import { leqAbs } from "../../leq.ts";
 import {
-  joinLeafStates,
-  popLoopLeafFrame,
-  pushLoopLeafFrame,
+  drainLoopLeaves,
   recordAbstractLoopLeaf,
-  takeLoopLeaves,
+  runWithLoopFrame,
 } from "./loop-leaf.ts";
 
 // 退出栈（ALS）+ $try*
@@ -537,11 +534,16 @@ function $forkInner(test: Abs, consequent: () => Abs, alternate?: () => Abs): Ab
 }
 
 export { DEFAULT_MAX_LOOP_ITERS, MAX_CONCRETE_LOOP_ITERS, LOOP_TRUNCATION_LABEL } from "./loop-budget.ts";
-import { DEFAULT_MAX_LOOP_ITERS, MAX_CONCRETE_LOOP_ITERS, LOOP_TRUNCATION_LABEL } from "./loop-budget.ts";
-import { makeLoopWidener, arrayFamilyElementDomain } from "./loop-widen.ts";
+import {
+  DEFAULT_MAX_LOOP_ITERS,
+  MAX_CONCRETE_LOOP_ITERS,
+  LOOP_TRUNCATION_LABEL,
+  loopBoundaryAction,
+} from "./loop-budget.ts";
+import { arrayFamilyElementDomain } from "./loop-widen.ts";
 import { applyInvariantsToPack } from "../../state/invariant-apply.ts";
-// Bug 215：出口 join 的不变式实施收口（$whileSeq 的 applyExitJoin 闭包消费）
-import { applyLoopExitJoin } from "./loop-exit-join.ts";
+// 出口跟踪统一实现（快照 / join / 宽化 / 不变式）：$for / $whileSeq / $forOf 共用
+import { createLoopExitTracker } from "./loop-exit-join.ts";
 
 /**
  * 有界 for：unroll ≤ maxIters，每步「可能退出」的态 join；
@@ -573,16 +575,9 @@ export function $for(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: ForLoopOpts,
 ): Abs {
-  return runWithEvalRuntimeEvaluation(() => {
-    // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
-    // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
-    pushLoopLeafFrame(opts?.pack);
-    try {
-      return forUnrolled(init, test, step, body, maxIters, opts);
-    } finally {
-      popLoopLeafFrame();
-    }
-  });
+  // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
+  // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
+  return runWithLoopFrame(opts?.pack, () => forUnrolled(init, test, step, body, maxIters, opts));
 }
 
 function forUnrolled(
@@ -594,25 +589,21 @@ function forUnrolled(
   opts?: ForLoopOpts,
 ): Abs {
   let state = init;
-  let exitJoin: Abs | undefined;
-  let extJoin: Abs | undefined;
   const pack = opts?.pack;
   const unpack = opts?.unpack;
   // 循环携带绑定宽化器（Bug 48，与 $forOf 同一机制）：计数器
   // （state 线程）与外层绑定（extJoin 打包）各一个——抽象条件预算耗尽的
   // 有界快照 join（{0..8}，conf exact）对任意迭代次数欠近似；增长槽位
   // 宽化到无上界域（sound），join-幂等绑定不动
-  const counterWiden = makeLoopWidener();
-  const extWiden = pack ? makeLoopWidener() : undefined;
+  const counter = createLoopExitTracker({ widen: true });
+  const ext = pack
+    ? createLoopExitTracker({ pack, unpack, joinWiden: widenLoopJoin })
+    : undefined;
   const snapCounter = (): void => {
-    counterWiden.observe(state);
-    exitJoin = exitJoin ? joinAbs(exitJoin, state) : state;
+    counter.observe(state);
   };
   const snapExt = (): void => {
-    if (!pack) return;
-    const p = pack();
-    extWiden?.observe(p);
-    extJoin = extJoin ? joinAbs(extJoin, p) : p;
+    ext?.snapshot();
   };
   const applyExtJoin = (widened: boolean): void => {
     // Bug 215 + 出口宽化统一收口（loop-exit-join.ts）：$for 经 joinWiden
@@ -620,14 +611,7 @@ function forUnrolled(
     // 预强化，与 $whileSeq / $forOf 同一入口（剩余分歧见该文件头注释）。
     // 原守卫 `!extJoin` 分支不可达：本闭包的全部调用点均先 snapExt()
     //（pack 在 ⇒ extJoin 已置）。
-    applyLoopExitJoin({
-      pack,
-      unpack,
-      exitJoin: extJoin,
-      widen: extWiden,
-      exhausted: widened,
-      joinWiden: widenLoopJoin,
-    });
+    ext?.applyJoin(widened);
   };
 
   // 具体延展（两段预算）：maxIters 是**抽象**展开预算；预算边界上条件仍
@@ -646,21 +630,20 @@ function forUnrolled(
   // 精确到达；它们若停在抽象预算，唯一的出口快照会被当成精确终态（i = 8
   // #exact，原生是 51 / 抛出）。
   let sawAbstractBreak = false;
-  const drainLoopLeaves = (): void => {
-    const leaves = takeLoopLeaves(opts?.label);
-    if (leaves.length === 0) return;
-    const cont = joinLeafStates(leaves, "continue");
-    if (cont) {
-      if (pack && unpack) unpack(joinAbs(pack(), cont));
-      extWiden?.observe(cont);
-      extJoin = extJoin ? joinAbs(extJoin, cont) : cont;
+  const observeExt = (s: Abs): void => {
+    ext?.observe(s);
+  };
+  const drainLeaves = (): void => {
+    if (
+      drainLoopLeaves({
+        label: opts?.label,
+        pack,
+        unpack,
+        observe: observeExt,
+      })
+    ) {
+      sawAbstractBreak = true;
     }
-    const brk = joinLeafStates(leaves, "break");
-    if (brk) {
-      extWiden?.observe(brk);
-      extJoin = extJoin ? joinAbs(extJoin, brk) : brk;
-    }
-    if (brk !== undefined || leaves.some((l) => l.kind === "break")) sawAbstractBreak = true;
   };
   let limit = maxIters;
   let extended = false;
@@ -672,7 +655,7 @@ function forUnrolled(
       snapCounter();
       snapExt();
       applyExtJoin(false);
-      return exitJoin ?? state;
+      return counter.exitJoin ?? state;
     }
 
     const abstractTest = !isDefinitelyTrue(t);
@@ -696,7 +679,7 @@ function forUnrolled(
     } catch (e) {
       // §2.4 方案 B：本迭代已记录的抽象臂循环信号先收口（body 以确定
       // break/continue/return 提前结束时，之前那几轮的臂端态同样有效）
-      if (!isNudoThrow(e)) drainLoopLeaves();
+      if (!isNudoThrow(e)) drainLeaves();
       // break 吸收 → 本轮为最终态后退出；continue 吸收 → 体提前完成，
       // 用 pack 收集已发生的绑定写（continue 前语句的副作用保留）
       if (isNudoBreak(e, opts?.label)) {
@@ -706,14 +689,15 @@ function forUnrolled(
         snapCounter();
         snapExt();
         if (e.abstract) {
-          counterWiden.markInterrupted();
-          extWiden?.markInterrupted();
+          counter.markInterrupted();
+          ext?.markInterrupted();
         }
         applyExtJoin(e.abstract);
-        return exitJoin !== undefined
+        const joined = counter.exitJoin;
+        return joined !== undefined
           ? e.abstract
-            ? counterWiden.widenFinal(exitJoin)
-            : exitJoin
+            ? counter.widenFinal(joined)
+            : joined
           : state;
       }
       if (isNudoContinue(e, opts?.label)) {
@@ -725,7 +709,7 @@ function forUnrolled(
         // 无共享槽（未插桩的调用）时以 state 近似（旧口径）。
         // 抽象 continue 臂丢失本迭代外层绑定效应 → 标记打断（耗尽出口
         // 宽化）；definite continue 忠实
-        if (e.abstract) extWiden?.markInterrupted();
+        if (e.abstract) ext?.markInterrupted();
         afterBody = state;
         const lv = opts?.loopVar?.();
         if (lv !== undefined) afterBody = lv;
@@ -747,10 +731,12 @@ function forUnrolled(
           notePromiseForkExit(currentPromiseSettleArm());
           snapCounter();
           snapExt();
-          counterWiden.markInterrupted();
-          extWiden?.markInterrupted();
+          counter.markInterrupted();
+          ext?.markInterrupted();
           applyExtJoin(true);
-          return exitJoin !== undefined ? counterWiden.widenFinal(exitJoin) : state;
+          return counter.exitJoin !== undefined
+            ? counter.widenFinal(counter.exitJoin)
+            : state;
         }
         throw e;
       } else {
@@ -763,7 +749,7 @@ function forUnrolled(
     }
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子（break 臂进出口 join、
     // continue 臂进下一轮迭代头），循环继续走兄弟臂路径
-    drainLoopLeaves();
+    drainLeaves();
     const next = step(afterBody);
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
@@ -786,7 +772,7 @@ function forUnrolled(
         snapCounter();
         snapExt();
         applyExtJoin(false);
-        return exitJoin ?? next;
+        return counter.exitJoin ?? next;
       }
     }
     state = next;
@@ -797,24 +783,31 @@ function forUnrolled(
     // 路径还可能继续迭代、其后对循环携带绑定的效应不可观测 ⇒ 出口整体宽化
     // （同抽象臂打断的 markInterrupted 口径），走预算耗尽出口。
     if (extended && unknownKeyMapWriteCount() !== writesBefore) {
-      counterWiden.markInterrupted();
-      extWiden?.markInterrupted();
+      counter.markInterrupted();
+      ext?.markInterrupted();
       break;
     }
 
     // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真
-    if (i + 1 === limit && isDefinitelyTrue(test(state))) {
-      // 恒真测试 + 体的抽象 break 臂：终止是抽象的 ⇒ 与 `while (抽象条件)`
-      // 同口径停在抽象迭代预算。出口 join 已逐轮并入各 break 臂的出口态，
-      // 延展只是把同一组出口重演到硬上限；兄弟臂路径其后仍可能迭代，预算
-      // 窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
-      if (vacuousTest && sawAbstractBreak) {
-        counterWiden.markInterrupted();
-        extWiden?.markInterrupted();
-      } else if (limit < MAX_CONCRETE_LOOP_ITERS) {
+    if (i + 1 === limit) {
+      const action = loopBoundaryAction({
+        atBoundary: true,
+        testTrue: isDefinitelyTrue(test(state)),
+        vacuousTest,
+        sawAbstractBreak,
+        limit,
+      });
+      if (action === "interrupt") {
+        // 恒真测试 + 体的抽象 break 臂：终止是抽象的 ⇒ 与 `while (抽象条件)`
+        // 同口径停在抽象迭代预算。出口 join 已逐轮并入各 break 臂的出口态，
+        // 延展只是把同一组出口重演到硬上限；兄弟臂路径其后仍可能迭代，预算
+        // 窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
+        counter.markInterrupted();
+        ext?.markInterrupted();
+      } else if (action === "extend") {
         limit = MAX_CONCRETE_LOOP_ITERS;
         extended = true;
-      } else {
+      } else if (action === "truncate") {
         concreteExhausted = true;
       }
     }
@@ -827,23 +820,20 @@ function forUnrolled(
     // N5：确定性死循环截断——悬挂路径真实存在（条件恒真不退出），除非
     // 截断点之前已 settle，结果带 unsettled（post-loop settle 不可达）
     notePromiseExecutorHang();
-    if (extJoin && pack && unpack) unpack(confPartialPacked(widenLoopJoin(joinAbs(extJoin, pack()))));
-    return confPartial(exitJoin ?? state);
+    const extJoined = ext?.exitJoin;
+    if (extJoined && pack && unpack) {
+      unpack(confPartialPacked(widenLoopJoin(joinAbs(extJoined, pack()))));
+    }
+    return confPartial(counter.exitJoin ?? state);
   }
   // 抽象预算耗尽（条件非 definitely-false 仍有剩余迭代空间）：容器型外层
   // 绑定按「长度未知」widen（sum-of-tuples(不同长度) → arr）——否则第二次
   // 循环/后续读以具体下标越过已知长度，得到假 undefined 并误报 may-throw
   //（DP 表双循环 `d[i][1] = d[i-1][1] + 1` 的 never 折叠，issue #98）；
   // 增长计数器/累加器宽化到无上界域（Bug 48，sound 超集）
-  applyLoopExitJoin({
-    pack,
-    unpack,
-    exitJoin: extJoin,
-    widen: extWiden,
-    exhausted: true,
-    joinWiden: widenLoopJoin,
-  });
-  return exitJoin !== undefined ? counterWiden.widenFinal(exitJoin) : state;
+  ext?.applyJoin(true);
+  const joined = counter.exitJoin;
+  return joined !== undefined ? counter.widenFinal(joined) : state;
 }
 
 /**
@@ -919,14 +909,9 @@ export function $whileSeq(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: WhileSeqOpts,
 ): void {
-  runWithEvalRuntimeEvaluation(() => {
-    // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
-    pushLoopLeafFrame(opts?.pack);
-    try {
-      whileSeqUnrolled(test, body, maxIters, opts);
-    } finally {
-      popLoopLeafFrame();
-    }
+  // §2.4 方案 B：同 $for——体跑在 loop-leaf 帧内
+  runWithLoopFrame(opts?.pack, () => {
+    whileSeqUnrolled(test, body, maxIters, opts);
   });
 }
 
@@ -938,21 +923,17 @@ function whileSeqUnrolled(
 ): void {
   const pack = opts?.pack;
   const unpack = opts?.unpack;
-  let exitJoin: Abs | undefined;
   // 循环携带绑定宽化器（Bug 48，与 $forOf 同一机制）：抽象条件
   // 预算耗尽的出口 join 是有界快照并集（{0..8}，conf exact）——常步长
   // 计数器对任意迭代次数欠近似；增长槽位宽化到无上界域（sound）
-  const widen = pack ? makeLoopWidener() : undefined;
+  const tracker = pack ? createLoopExitTracker({ pack, unpack }) : undefined;
   const snapExit = (): void => {
-    if (!pack) return;
-    const s = pack();
-    widen?.observe(s);
-    exitJoin = exitJoin ? joinAbs(exitJoin, s) : s;
+    tracker?.snapshot();
   };
   const applyExitJoin = (exhausted: boolean): void => {
     // Bug 215 + 出口宽化统一收口（loop-exit-join.ts）；$whileSeq 仅预算
     // 耗尽出口宽化（定假出口 / definite break 忠实语义不宽化）。
-    applyLoopExitJoin({ pack, unpack, exitJoin, widen, exhausted });
+    tracker?.applyJoin(exhausted);
   };
   // 具体延展：与 $for 同口径（见其注释）——预算边界条件仍具体真时延展到
   // 硬上限；硬上限仍具体真 → 截断观测 + 绑定 conf 降级。
@@ -966,35 +947,38 @@ function whileSeqUnrolled(
   // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真。continue
   // 吸收后同样要过门（下一轮仍从 test 开始，边界判定不得跳过）。
   const boundaryGate = (i: number): void => {
-    if (i + 1 !== limit || !isDefinitelyTrue(test())) return;
-    // 恒真测试 + 抽象 break 臂：终止是抽象的 ⇒ 与 `while (抽象条件)` 同口径
-    // 停在抽象迭代预算（出口 join 已含各 break 臂的出口态）；兄弟臂路径其后
-    // 仍可能迭代、预算窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
-    if (vacuousTest && sawAbstractBreak) {
-      widen?.markInterrupted();
-    } else if (limit < MAX_CONCRETE_LOOP_ITERS) {
+    if (i + 1 !== limit) return;
+    const action = loopBoundaryAction({
+      atBoundary: true,
+      testTrue: isDefinitelyTrue(test()),
+      vacuousTest,
+      sawAbstractBreak,
+      limit,
+    });
+    if (action === "interrupt") {
+      // 恒真测试 + 抽象 break 臂：终止是抽象的 ⇒ 与 `while (抽象条件)` 同口径
+      // 停在抽象迭代预算（出口 join 已含各 break 臂的出口态）；兄弟臂路径其后
+      // 仍可能迭代、预算窗口之后才开始增长的槽位不可观测 ⇒ 出口整体宽化。
+      tracker?.markInterrupted();
+    } else if (action === "extend") {
       limit = MAX_CONCRETE_LOOP_ITERS;
       extended = true;
-    } else {
+    } else if (action === "truncate") {
       concreteExhausted = true;
     }
   };
   // §2.4 方案 B：抽象臂循环信号消费（与 $for 同口径）
-  const drainLoopLeaves = (): void => {
-    const leaves = takeLoopLeaves(opts?.label);
-    if (leaves.length === 0) return;
-    const cont = joinLeafStates(leaves, "continue");
-    if (cont) {
-      if (pack && unpack) unpack(joinAbs(pack(), cont));
-      widen?.observe(cont);
-      exitJoin = exitJoin ? joinAbs(exitJoin, cont) : cont;
+  const drainLeaves = (): void => {
+    if (
+      drainLoopLeaves({
+        label: opts?.label,
+        pack,
+        unpack,
+        observe: tracker?.observe,
+      })
+    ) {
+      sawAbstractBreak = true;
     }
-    const brk = joinLeafStates(leaves, "break");
-    if (brk) {
-      widen?.observe(brk);
-      exitJoin = exitJoin ? joinAbs(exitJoin, brk) : brk;
-    }
-    if (brk !== undefined || leaves.some((l) => l.kind === "break")) sawAbstractBreak = true;
   };
   for (let i = 0; i < limit; i++) {
     if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
@@ -1023,18 +1007,18 @@ function whileSeqUnrolled(
       body();
     } catch (e) {
       // §2.4 方案 B：本迭代已记录的抽象臂循环信号先收口
-      if (!isNudoThrow(e)) drainLoopLeaves();
+      if (!isNudoThrow(e)) drainLeaves();
       if (isNudoBreak(e, opts?.label)) {
         // break 打断体（抽象 fork 的 break 臂冒泡，本迭代剩余语句丢失）——
         // 「先跑任意次再 break」的累加器域不可观测，出口整体宽化；
         // definite 分支的 break 是忠实语义（e.abstract=false），不宽化
-        if (e.abstract) widen?.markInterrupted();
+        if (e.abstract) tracker?.markInterrupted();
         applyExitJoin(e.abstract);
         return;
       }
       if (isNudoContinue(e, opts?.label)) {
         // continue 同款打断（e.abstract 同口径；definite continue 忠实）
-        if (e.abstract) widen?.markInterrupted();
+        if (e.abstract) tracker?.markInterrupted();
         boundaryGate(i); // 体提前结束，副作用已在绑定
         continue;
       }
@@ -1052,7 +1036,7 @@ function whileSeqUnrolled(
           retExits.push(e.absValue);
           // N5：return 截断本臂延续（同 runForkArm 收 token 口径）
           notePromiseForkExit(currentPromiseSettleArm());
-          widen?.markInterrupted();
+          tracker?.markInterrupted();
           applyExitJoin(true);
           return;
         }
@@ -1064,11 +1048,11 @@ function whileSeqUnrolled(
       if (abstractIter) leavePromiseForkArm();
     }
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子，循环继续走兄弟臂路径
-    drainLoopLeaves();
+    drainLeaves();
     // 延展相的增长探针（同 $for）：本轮写了未知键 Map ⇒ 抽象态无界增长 ⇒
     // 停延展，出口整体宽化后走预算耗尽出口
     if (extended && unknownKeyMapWriteCount() !== writesBefore) {
-      widen?.markInterrupted();
+      tracker?.markInterrupted();
       break;
     }
     boundaryGate(i);
@@ -1079,7 +1063,8 @@ function whileSeqUnrolled(
     noteLoopTruncation(LOOP_TRUNCATION_LABEL);
     // N5：确定性死循环截断（同 $for）——悬挂路径需 unsettled
     notePromiseExecutorHang();
-    if (exitJoin && pack && unpack) unpack(confPartialPacked(joinAbs(exitJoin, pack())));
+    const joined = tracker?.exitJoin;
+    if (joined && pack && unpack) unpack(confPartialPacked(joinAbs(joined, pack())));
     return;
   }
   // 抽象预算耗尽：增长计数器宽化到无上界域（Bug 48；稳定不动点原样）

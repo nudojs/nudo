@@ -36,18 +36,12 @@ import {
   undef,
 } from "../../../state/runtime-state.ts";
 import { anyMemberResult } from "../../member-diag.ts";
-import { makeLoopWidener } from "../loop-widen.ts";
 import { genReturnAtOf } from "../gen-return-at.ts";
-import { applyLoopExitJoin } from "../loop-exit-join.ts";
-import {
-  joinLeafStates,
-  popLoopLeafFrame,
-  pushLoopLeafFrame,
-  takeLoopLeaves,
-} from "../loop-leaf.ts";
+import { createLoopExitTracker } from "../loop-exit-join.ts";
+import { drainLoopLeaves, runWithLoopFrame } from "../loop-leaf.ts";
 import { noteLoopTruncation } from "../../../call-budget.ts";
 import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
-import { runWithEvalRuntimeEvaluation, runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
+import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 import { markLiveContainer } from "./obj.ts";
 import { markDomainShared } from "../../../len-sharing.ts";
 import { genElementsOf } from "./elems.ts";
@@ -219,15 +213,10 @@ export function $forOf(
   maxIters: number = DEFAULT_MAX_LOOP_ITERS,
   opts?: ForOfLoopOpts,
 ): void {
-  runWithEvalRuntimeEvaluation(() => {
-    // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
-    // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
-    pushLoopLeafFrame(opts?.pack);
-    try {
-      forOfUnrolled(iterable, body, maxIters, opts);
-    } finally {
-      popLoopLeafFrame();
-    }
+  // §2.4 方案 B：抽象臂 break / continue 的带状态侧信道——体跑在帧内，
+  // 出帧即把未消费叶子转发给外层循环（标签指向外层的情形）。
+  runWithLoopFrame(opts?.pack, () => {
+    forOfUnrolled(iterable, body, maxIters, opts);
   });
 }
 
@@ -245,18 +234,14 @@ function forOfUnrolled(
   // {0 次, 1 次} 两个打包态——常步长累加器（n++ / n += 2）跨迭代增长，
   // 1 次代表不能覆盖任意迭代次数（原生 xs.length 任意）；增长槽位宽化
   // 到无上界域（sound），join-幂等绑定不动（行为不变）
-  const widen = pack ? makeLoopWidener() : undefined;
-  let exitJoin: Abs | undefined;
+  const tracker = pack ? createLoopExitTracker({ pack, unpack }) : undefined;
   const snapExit = (): void => {
-    if (!pack) return;
-    const s = pack();
-    widen?.observe(s);
-    exitJoin = exitJoin ? joinAbs(exitJoin, s) : s;
+    tracker?.snapshot();
   };
   const applyExitJoin = (): void => {
     // Bug 215 + 出口宽化统一收口（loop-exit-join.ts）；$forOf 出口恒宽化
     // （exhausted 固定 true，与旧 `widen ? widenFinal(joined) : joined` 等价）。
-    applyLoopExitJoin({ pack, unpack, exitJoin, widen, exhausted: true });
+    tracker?.applyJoin(true);
   };
   // §2.4 方案 B：抽象臂循环信号消费——break 臂的臂端态并入**出口 join**
   // （该路径不再进下一轮），continue 臂的臂端态并入**下一轮迭代头**
@@ -265,31 +250,6 @@ function forOfUnrolled(
   // 作用必须计入出口态；生成器按已消费下标回到挂起点重放 finalizer）——出口
   // 态取**close 之后**的绑定包（close 对出口绑定的写不得被 pre-close 快照顶掉）。
   let iterIndex = 0;
-  const drainLoopLeaves = (): void => {
-    const leaves = takeLoopLeaves(opts?.label);
-    if (leaves.length === 0) return;
-    const cont = joinLeafStates(leaves, "continue");
-    if (cont) {
-      if (pack && unpack) unpack(joinAbs(pack(), cont));
-      widen?.observe(cont);
-      exitJoin = exitJoin ? joinAbs(exitJoin, cont) : cont;
-    }
-    // break：即使本循环没有 loop-carried 绑定（转译侧无 pack）也必须
-    // IteratorClose——`return()` 的副作用写的是闭包绑定，不经 pack 也可见。
-    let hasBreak = false;
-    for (const l of leaves) {
-      if (l.kind === "break") {
-        hasBreak = true;
-        break;
-      }
-    }
-    if (!hasBreak) return;
-    if (!closeGeneratorAt(iterIndex + 1)) iteratorClose(closeTarget);
-    if (!pack) return;
-    const after = pack();
-    widen?.observe(after);
-    exitJoin = exitJoin ? joinAbs(exitJoin, after) : after;
-  };
 
   const shape = iterable.shape;
   // for await：异步可迭代性校验 + 元素域。仅异步可迭代接收者（只有
@@ -385,6 +345,21 @@ function forOfUnrolled(
     const fn = genReturnAtOf(closeTarget);
     if (fn === undefined) return false;
     return fn(consumed, undef()) !== undefined;
+  };
+  // §2.4 方案 B：抽象臂循环信号消费（与 $for / $whileSeq 同一实现）。
+  // break 是 abrupt completion ⇒ 先走 IteratorClose / 生成器 finalizer 重放，
+  // 出口态取 **close 之后**的 pack 快照。
+  const drainLeaves = (): void => {
+    drainLoopLeaves({
+      label: opts?.label,
+      pack,
+      unpack,
+      observe: tracker?.observe,
+      breakState: "repack",
+      onBreak: () => {
+        if (!closeGeneratorAt(iterIndex + 1)) iteratorClose(closeTarget);
+      },
+    });
   };
   // Bug 198：Map/Set 的 for-of 必须是接收者的 **live 视图**——原生迭代器
   // 持有条目指针：迭代期间新增的条目被访问、删除的条目被跳过
@@ -496,21 +471,21 @@ function forOfUnrolled(
       );
     } catch (e) {
       // §2.4 方案 B：本迭代已记录的抽象臂循环信号先收口
-      if (!isNudoThrow(e)) drainLoopLeaves();
+      if (!isNudoThrow(e)) drainLeaves();
       if (isNudoBreak(e, opts?.label)) {
         // Bug 199：break 是 abrupt completion ⇒ IteratorClose（调 return()）
         // ABS-13：生成器按已消费下标回到挂起点重放 finalizer（否则已排空）
         if (!closeGeneratorAt(i + 1)) iteratorClose(closeTarget);
         // break 打断代表体（fork 的 break 臂冒泡，后续语句丢失）——完整
         // 迭代效应不可观测，「先跑任意次再 break」的累加器域必须整体宽化
-        if (conditional && e.abstract) widen?.markInterrupted();
+        if (conditional && e.abstract) tracker?.markInterrupted();
         applyExitJoin();
         return;
       }
       if (isNudoContinue(e, opts?.label)) {
         // continue 同款：本迭代剩余语句丢失（单代表迭代后循环即结束）
         // ——循环**未**退出 ⇒ 不 IteratorClose（原生同：continue 不关闭迭代器）
-        if (conditional && e.abstract) widen?.markInterrupted();
+        if (conditional && e.abstract) tracker?.markInterrupted();
         continue; // 下一个元素；已发生副作用保留（尾段代表迭代后 live 视图即耗尽）
       }
       // 其余 abrupt completion（return / throw / 指向外层标签的 break 或
@@ -523,7 +498,7 @@ function forOfUnrolled(
     }
     // §2.4 方案 B：体正常完成 ⇒ 消费本轮抽象臂叶子（break 臂进出口 join、
     // continue 臂进下一轮迭代头），循环继续走兄弟臂路径
-    drainLoopLeaves();
+    drainLeaves();
     if (unbounded) {
       // N5：出口臂（本迭代后退出——代表迭代之后的元素路径直达循环后）
       enterPromiseForkArm();
