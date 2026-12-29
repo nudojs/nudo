@@ -352,7 +352,7 @@ BUG-024 ESM 类表达式    census=[C.m]            indexed=[C,C.m]          +[C
 | 改动 | 文件 |
 |---|---|
 | 精度修复 ① | `core/src/algebra/scan/semantic-index.ts::objectPropertyKeys`：`ObjectMethod` 恒被 `isFunctionValue` 认作函数值 ⇒ 增加 `kind === "get" / "set"` 排除，与 `memberTableOf` 及 service `analyzer-ast.ts` 的 `prop.kind !== "method"` 同口径（BUG-996） |
-| 精度修复 ② | 同文件 `visit()` 引入 `topLevel = frame.uid === root.uid` 门控，套在 `FunctionDeclaration` / `AssignmentExpression` / `ExportNamedDeclaration` / `ExportDefaultDeclaration` / `VariableDeclarator` / `ClassDeclaration|ClassExpression` 六处入口登记上。绑定表（`symbols` / `refs` / `spans` / `calls`）仍遍历整棵 AST，不受影响（BUG-1149 / 1159） |
+| 精度修复 ② | 同文件 `visit()` 引入 `topLevel = frame.uid === root.uid` 门控，套在 `FunctionDeclaration` / `AssignmentExpression` / `ExportNamedDeclaration` / `ExportDefaultDeclaration` / `VariableDeclarator` / `ClassDeclaration\|ClassExpression` 六处入口登记上。绑定表（`symbols` / `refs` / `spans` / `calls`）仍遍历整棵 AST，不受影响（BUG-1149 / 1159） |
 | 默认切换 | `entry-face-shadow.ts` 的 `entryFaceEnabled` 由 `false` → `true`；`setSemanticIndexEntryFace(false)` 保留为开关式 fallback（§7，阶段 3 删） |
 | 开关职责分离 | 原 `semanticIndexFaceEnabled()`（shadow ∥ entryFace）改名为 `semanticIndexShadowActive()`（**只** shadow）：索引面默认开启后，service 只读快照不得随之开启，否则每次 `analyzeFile` 都多建一次索引。新增 `semanticIndexEntryFaceSegment()`（`idx1` / `idx0`） |
 | 缓存键纪律 | `semanticIndexEntryFaceSegment()` 进入 core `checkMemoKey`、service `analysisFileCacheKey` 的 `auxKey` 与 `analyzer-orchestrate-uncached.ts` 的函数级 `fnCacheKey` ⇒ 两档结论互不回放，切片 2 的「不得热切换」限制解除 |

@@ -34,7 +34,7 @@
 | 块注释 | JSDoc `/** … */` 有效（续行 `*` 前缀剥掉）；字符串/模板/块注释**正文**里的同形文本不是指令 |
 | 多行实参 | `@nudo:case` 实参跨行（平衡括号）；续行 ` * ` 前缀剥掉 |
 | `=> expected` | 允许续行 `=>`；不吞下一个 `@nudo:` 标签 |
-| env 名 token | `\w+` 或 path-like（`./x` / `../x` / `/x` / `*.ts|js|mjs|cjs|tsx|jsx`） |
+| env 名 token | `\w+` 或 path-like（`./x` / `../x` / `/x` / `*.ts\|js\|mjs\|cjs\|tsx\|jsx`） |
 
 ## 3. 抽取单源（F1）
 

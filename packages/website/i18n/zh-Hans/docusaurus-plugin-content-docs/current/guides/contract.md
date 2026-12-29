@@ -59,7 +59,7 @@ npx nudojs contract --draft --write src/lib.js --fn lineTotal
 
 人工审阅把 `number()` 收紧为 `number().gt(0)` 等。只有被接受的侧车才是 L1。
 
-[Playground 草稿故事](/playground) · 示例：[`docs/examples/contract-draft/`](https://github.com/nudojs/nudo/tree/main/docs/examples/contract-draft)
+[在 Playground 查看契约表面](/playground) · 示例：[`docs/examples/contract-draft/`](https://github.com/nudojs/nudo/tree/main/docs/examples/contract-draft)
 
 ## 完整一圈：草稿 → 收紧 → 接受 → 门禁
 

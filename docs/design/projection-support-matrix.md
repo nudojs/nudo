@@ -84,7 +84,7 @@
 
 | 输入 / 路径 | 权威与行为 | 失败关闭 |
 |---|---|---|
-| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts` | 同 JS 输入：Abs + `SemanticIndex` + contract → 最小合法 `.d.ts`（不读 TS 类型注解、不加载 `typescript`、无 tsc 权威 / 有效性闸门） | TS 专有导出（`interface` / `type` / `enum` / `namespace` / 类型再导出 / `export default interface|type`）不发布，stderr 与 `--json` 的 `unpublishedExports` 点名；投影诊断 fail-closed |
+| TS 族输入 `.ts` / `.tsx` / `.mts` / `.cts` | 同 JS 输入：Abs + `SemanticIndex` + contract → 最小合法 `.d.ts`（不读 TS 类型注解、不加载 `typescript`、无 tsc 权威 / 有效性闸门） | TS 专有导出（`interface` / `type` / `enum` / `namespace` / 类型再导出 / `export default interface\|type`）不发布，stderr 与 `--json` 的 `unpublishedExports` 点名；投影诊断 fail-closed |
 | JS 族输入 `.js` / `.mjs` / `.cjs` | Abs + `SemanticIndex` → 最小合法 `.d.ts`（与 TS 输入同一投影路径；不加载 `typescript`） | 未支持的 TS 专有导出逐一点名（`unpublishedExports`）；不提供运行时自编译闸门 |
 | 包契约输入 `*.nudo.js` / `*.nudo.mjs`（P2.2/P2.7/P2.13） | 契约导出经共享 `constraintToEntryAbs` → dts face：`fn`（optional/rest/overloads/bind·ref/readonly/index/tuple/eff/brand 既有降级）、`klass` → `declare class`（constructor/实例/静态/`@deprecated`，方法 `This` 解析为类名）、普通对象袋递归为对象类型、值约束 `const`、escape marker（含 `deprecated` → `@deprecated`）、default/re-export 扁平化 → `.d.ts`；`--out` stem 去 `.nudo` | 任意非约束值/非法对象袋/非法导出名 `nudo:contract-not-projectable`；加载/语法/非法 marker/非法 `klass` 形态 `nudo:contract-load`；诊断非空不输出/不落盘；类值不走 `klass` 不猜测为 class |
 

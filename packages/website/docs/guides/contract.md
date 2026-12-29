@@ -59,7 +59,7 @@ Every slot in a draft carries an **evidence tag** saying where the constraint ca
 
 Human review tightens `number()` → `number().gt(0)` etc. Only the accepted sidecar is L1.
 
-[Playground draft story](/playground) · worked sample: [`docs/examples/contract-draft/`](https://github.com/nudojs/nudo/tree/main/docs/examples/contract-draft)
+[Try the contract surface in the Playground](/playground) · worked sample: [`docs/examples/contract-draft/`](https://github.com/nudojs/nudo/tree/main/docs/examples/contract-draft)
 
 ## A full lap: draft → tighten → accept → gate
 

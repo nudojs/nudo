@@ -28,10 +28,11 @@ const read = (rel) => readFileSync(join(root, rel), "utf8");
 
 // ─── table helpers ───────────────────────────────────────────────────────────
 
-const escCell = (s) => {
+export const escCell = (s) => {
   // MDX treats bare `{…}` as expressions and `<…>` as JSX. Keep inline `code`
   // spans intact; HTML-escape those metacharacters everywhere else.
-  const raw = String(s ?? "").replaceAll("|", "\\|").replaceAll("\n", " ").trim();
+  // A summary may already carry `\|` from PUBLIC_API.md; avoid double-escaping.
+  const raw = String(s ?? "").replace(/(?<!\\)\|/g, "\\|").replaceAll("\n", " ").trim();
   const parts = raw.split(/(`[^`]*`)/g);
   return parts
     .map((p) => (p.startsWith("`") && p.endsWith("`") && p.length > 1
@@ -54,6 +55,28 @@ function tableRow(cells) {
   return `| ${cells
     .map((c) => (c !== null && typeof c === "object" && typeof c.raw === "string" ? c.raw : escCell(c)))
     .join(" | ")} |`;
+}
+
+/** Split a Markdown table row on unescaped `|` and unescape `\|` inside cells. */
+export function splitTableRow(line) {
+  let s = line.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const cells = [];
+  let cell = "";
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === "\\" && s[i + 1] === "|") {
+      cell += "|";
+      i++;
+    } else if (s[i] === "|") {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += s[i];
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
 }
 
 function symbolTable(lang, rows) {
@@ -89,7 +112,7 @@ function notice(lang) {
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** First sentence of a JSDoc block (tags stripped). Handles `??` / `?.` / `...`. */
-function jsdocFirstSentence(block) {
+export function jsdocFirstSentence(block) {
   const body = block.replace(/^\/\*\*/, "").replace(/\*\/\s*$/, "");
   const lines = body
     .split("\n")
@@ -97,8 +120,16 @@ function jsdocFirstSentence(block) {
     .filter((l) => l && !l.startsWith("@"));
   const text = lines.join(" ").replace(/\s+/g, " ").trim();
   if (!text) return null;
+  // Sentence terminators inside inline code (e.g. `hit.optional ? ...`) are
+  // code text, not sentence ends. Mask code spans before splitting so the
+  // generated table never gets an unclosed backtick.
+  const codeSpans = [];
+  const masked = text.replace(/(`+)([\s\S]*?)\1/g, (match) => {
+    const index = codeSpans.push(match) - 1;
+    return `\u0000CODE${index}\u0000`;
+  });
   // Protect operators that are not sentence ends, then split on [.。!?] + space/end.
-  const protectedText = text
+  const protectedText = masked
     .replaceAll("??", "\u0000QQ\u0000")
     .replaceAll("?.", "\u0000QD\u0000")
     .replaceAll("...", "\u0000DOTS\u0000");
@@ -107,7 +138,8 @@ function jsdocFirstSentence(block) {
   return raw
     .replaceAll("\u0000QQ\u0000", "??")
     .replaceAll("\u0000QD\u0000", "?.")
-    .replaceAll("\u0000DOTS\u0000", "...");
+    .replaceAll("\u0000DOTS\u0000", "...")
+    .replace(/\u0000CODE(\d+)\u0000/g, (_, index) => codeSpans[Number(index)]);
 }
 
 function jsdocBefore(src, index) {
@@ -378,7 +410,7 @@ function parseCorePublicApi() {
       continue;
     }
     if (!line.trim().startsWith("|")) continue;
-    const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+    const cells = splitTableRow(line);
     if (cells.length < 3) continue;
     if (/^[-:]+$/.test(cells[0].replaceAll(" ", ""))) continue;
     if (/^\*?\*?Symbol/i.test(cells[0])) continue;
@@ -482,7 +514,7 @@ function buildLspRows() {
   if (start !== -1 && stop !== -1) {
     for (const line of md.slice(start, stop).split("\n")) {
       if (!line.trim().startsWith("|")) continue;
-      const cells = line.split("|").slice(1, -1).map((c) => c.trim());
+      const cells = splitTableRow(line);
       if (cells.length < 2) continue;
       if (/^[-:]+$/.test(cells[0].replaceAll(" ", ""))) continue;
       const name = cells[0].replace(/`/g, "").trim();

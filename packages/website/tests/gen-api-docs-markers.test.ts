@@ -12,7 +12,13 @@ const GEN_API_DOCS = join(repoRoot, "scripts/gen-api-docs.mjs");
 
 type InjectFn = (path: string, block: string) => string;
 
-const { inject } = (await import(GEN_API_DOCS)) as unknown as { inject: InjectFn };
+const { inject, escCell, splitTableRow, jsdocFirstSentence } =
+  (await import(GEN_API_DOCS)) as unknown as {
+    inject: InjectFn;
+    escCell: (value: unknown) => string;
+    splitTableRow: (line: string) => string[];
+    jsdocFirstSentence: (block: string) => string | null;
+  };
 
 const BEGIN = "<!-- NUDO-API-SKELETON:BEGIN -->";
 const END = "<!-- NUDO-API-SKELETON:END -->";
@@ -33,6 +39,36 @@ function makeFile(content: string): string {
   writeFileSync(p, content);
   return p;
 }
+
+describe("Markdown table helpers — escaped pipes & JSDoc sentences", () => {
+  it("keeps an escaped pipe inside one PUBLIC_API cell and unescapes it", () => {
+    expect(
+      splitTableRow(
+        "| `numLit`, `strLit` | value | tagged (`{ok:true,value}\\|{ok:false}`) | **public** |",
+      ),
+    ).toEqual([
+      "`numLit`, `strLit`",
+      "value",
+      "tagged (`{ok:true,value}|{ok:false}`)",
+      "**public**",
+    ]);
+  });
+
+  it("escapes table pipes without double-escaping existing escapes", () => {
+    expect(escCell("a | b")).toBe("a \\| b");
+    expect(escCell("a \\| b")).toBe("a \\| b");
+  });
+
+  it("does not end a JSDoc sentence at a question mark inside inline code", () => {
+    const block = `/**
+ * Contract param optionality drops the \`undefined\` arm before slot rendering
+ * (\`hit.optional ? dropUndefinedArm(hit.abs) : hit.abs\`).
+ */`;
+    expect(jsdocFirstSentence(block)).toBe(
+      "Contract param optionality drops the `undefined` arm before slot rendering (`hit.optional ? dropUndefinedArm(hit.abs) : hit.abs`).",
+    );
+  });
+});
 
 describe("inject — valid markers", () => {
   it("replaces block between well-ordered pair and preserves outside prose", () => {
