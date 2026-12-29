@@ -73,6 +73,8 @@ export function analysisFileCacheKey(
   alsoSynthesizeCases?: AlsoSynthesizeCases,
   /** 软失效条目复核：依赖指纹绕过 depGraphFiles 命中，真正重读当前内容 */
   forceFreshDeps?: boolean,
+  /** Package public-entry boundary fingerprint (manifest + public names). */
+  publicSurfaceFingerprint?: string,
 ): { filePath: string; source: string; auxKey: string; noCache?: boolean } {
   let cases = "-";
   if (activeCases && activeCases.size > 0) {
@@ -151,7 +153,7 @@ export function analysisFileCacheKey(
     // 与默认互斥面（limitations §3.2.1）分开缓存；名单收敛成排序去重串，
     // 同一名单不同顺序/重复不产生不同键
     auxKey:
-      `${cases}\0${ext}\0${cfg}\0${lm}\0${envSeg}\0${envPreloadSeg}\0${abSeg}\0${depSeg}\0cm=${caseMode}` +
+      `${cases}\0${ext}\0${cfg}\0${lm}\0${envSeg}\0${envPreloadSeg}\0${abSeg}\0${depSeg}\0pub=${publicSurfaceFingerprint ?? "-"}\0cm=${caseMode}` +
       (alsoSynthesizeCases === undefined
         ? ""
         : alsoSynthesizeCases === true || !Array.isArray(alsoSynthesizeCases)

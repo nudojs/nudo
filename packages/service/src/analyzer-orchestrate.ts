@@ -46,6 +46,7 @@ import type { CallRecord } from "./evaluator/call-record.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
 import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { analyzeFileUncached } from "./analyzer-orchestrate-uncached.ts";
+import { packagePublicSurfaceOf } from "./package-public.ts";
 
 export { collectEnvNames, collectCallRecords, expandTestCallbacks } from "./analyzer-orchestrate-calls.ts";
 export {
@@ -314,6 +315,7 @@ export function analyzeFile(
     // 宿主软失效（dirty set）后先重算一次真实依赖指纹：内容等价（例如只改
     // 注释/空白，稳定键未变）仍可命中旧结果；真实变更则键变而 miss。
     const revalidate = isAnalysisFileCacheStale(filePath);
+    const publicSurfaceFingerprint = packagePublicSurfaceOf(filePath, source)?.fingerprint;
     const k = analysisFileCacheKey(
       filePath,
       source,
@@ -327,6 +329,7 @@ export function analyzeFile(
       // --both-paths 是独立观察面：合成 case 进台账 ⇒ 与默认互斥面分开缓存
       alsoSynthesizeCases,
       revalidate,
+      publicSurfaceFingerprint,
     );
     // Cancelled/budget-aborted analysis must not be served from or written to
     // the memo: the conservative unknown result is not a definitive answer.

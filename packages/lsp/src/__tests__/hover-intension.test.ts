@@ -489,6 +489,45 @@ export const decide = fn(
     );
   });
 
+  it("package public export without explicit contract does not hover internal call-site clauses", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nudo-public-hover-"));
+    try {
+      writeFileSync(
+        join(dir, "package.json"),
+        JSON.stringify({
+          name: "public-hover-fixture",
+          type: "module",
+          exports: { ".": "./index.js" },
+          nudo: { contracts: { ".": "./index.nudo.js" } },
+        }),
+      );
+      const file = join(dir, "index.js");
+      const src = [
+        "export function orderTotal(price, qty, coupon = 0) {",
+        "  return price * qty - coupon;",
+        "}",
+        "orderTotal(12, 3);",
+        "orderTotal(0.5, 4, 0);",
+      ].join("\n");
+      writeFileSync(file, src);
+      const result = analyzeFile(file, src, undefined, undefined, undefined, "none");
+      const hover = getHoverAtPosition(
+        file,
+        src,
+        1,
+        16,
+        undefined,
+        { identAbsMultiline: true },
+        { result },
+      );
+      expect(hover?.implicitSignature).toBeUndefined();
+      expect(formatHoverMarkdown(hover!)).not.toContain("orderTotal(price: 12");
+      expect(formatHoverMarkdown(hover!)).toContain("orderTotal(price: any, qty: any, coupon: number)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("implicit export without call-site evidence keeps check signature fallback", () => {
     const src = `export function pure(x) {\n  return x;\n}\n`;
     const result = analyzeFile("/t/pure.js", src);

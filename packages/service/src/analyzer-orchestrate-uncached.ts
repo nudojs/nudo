@@ -49,7 +49,11 @@ import {
   type CallRecord,
 } from "./evaluator/call-record.ts";
 import { findProjectConfig, contractConfig, analysisConfig } from "./evaluator/config.ts";
-import { withServiceContractSessionSync } from "./contract-session.ts";
+import {
+  resolveServiceContractWithDiags,
+  withServiceContractSessionSync,
+} from "./contract-session.ts";
+import { packagePublicSurfaceOf } from "./package-public.ts";
 import { withBundlerConfigEnv } from "./bundler-config-context.ts";
 import { pathEnvPreloadFingerprint, absolutizeEnvSpec } from "./evaluator/env-loader.ts";
 import {
@@ -366,6 +370,71 @@ export function analyzeFileUncachedInner(
   );
   const analysisCfg = analysisConfig(projectConfig?.config);
   const callSiteBudget = analysisCfg.callSiteBudget;
+  const packagePublicSurface = packagePublicSurfaceOf(filePath, source);
+  const packagePublicNames = packagePublicSurface?.publicNames ?? new Set<string>();
+  const exportedFnNames = localNamedExports(source, filePath);
+  const topLevelFns = collectTopLevelFunctions(ast);
+  // Package public boundary: a public export without an explicit contract
+  // (sidecar / @nudo:contract) must not inherit a type face from internal
+  // call-site aggregation. Resolve explicit contracts once per public name.
+  const publicUncontracted = new Set<string>();
+  let publicContractLoadFailed = false;
+  if (packagePublicNames.size > 0) {
+    const autoBindCfg = contractConfig(projectConfig?.config).autoBind;
+    const contractOpts = {
+      loadModule: loadModule ?? defaultLoadModule,
+      fromFile: filePath,
+      ...(autoBindCfg === false ? { autoBind: false as const } : {}),
+      ...(projectConfig?.projectDir ? { projectDir: projectConfig.projectDir } : {}),
+    };
+    const callableNames = new Set<string>([
+      ...functions.map((f) => f.name),
+      ...topLevelFns.map((f) => f.name),
+    ]);
+    for (const name of packagePublicNames) {
+      if (!exportedFnNames.has(name) || !callableNames.has(name)) continue;
+      let eff;
+      let loadFailed = false;
+      try {
+        const resolved = resolveServiceContractWithDiags(source, name, contractOpts);
+        eff = resolved.eff;
+        loadFailed = resolved.diags.some(
+          (d) =>
+            d.code === DIAG.contractLoad ||
+            d.code === DIAG.contractCycle ||
+            d.code === DIAG.contractParamMismatch,
+        );
+      } catch {
+        eff = undefined;
+      }
+      if (loadFailed) publicContractLoadFailed = true;
+      if (!eff) publicUncontracted.add(name);
+    }
+  }
+  const emitPublicUncontractedDiagnostics = (
+    locs: ReadonlyMap<string, SourceLocation>,
+  ): void => {
+    if (publicUncontracted.size === 0 || publicContractLoadFailed) return;
+    const loadFailure = diagnostics.some(
+      (d) =>
+        d.code === DIAG.contractLoad ||
+        d.code === DIAG.contractCycle ||
+        d.code === DIAG.contractParamMismatch,
+    );
+    if (loadFailure) return;
+    for (const name of publicUncontracted) {
+      const loc = locs.get(name);
+      if (!loc) continue;
+      diagnostics.push({
+        range: { start: loc.start, end: loc.end },
+        severity: "error",
+        message:
+          `package public export '${name}' has no explicit contract (sidecar fn() / @nudo:contract); ` +
+          "internal call-site inference is disabled for package public entries",
+        code: DIAG.contractPublicUncontracted,
+      });
+    }
+  };
 
   const callRecords: CallRecord[] = [];
   // Environment 绑定 Abs（BindingInfo.abs）；nodeAbsMap 另走 absBinds
@@ -594,6 +663,16 @@ export function analyzeFileUncachedInner(
     for (const issue of evalRuntimeAbortDiagnostics([...abortRecords.values()], filePath)) {
       diagnostics.push(issue);
     }
+    if (publicUncontracted.size > 0) {
+      const locs = new Map<string, SourceLocation>();
+      for (const t of topLevelFns) {
+        if (!locs.has(t.name)) locs.set(t.name, locFromNode(t.node));
+      }
+      for (const f of functions) {
+        if (!locs.has(f.name)) locs.set(f.name, locFromNode(f.node));
+      }
+      emitPublicUncontractedDiagnostics(locs);
+    }
     return {
       functions: [],
       diagnostics,
@@ -681,7 +760,6 @@ export function analyzeFileUncachedInner(
   // 共用同一份结果：带 @nudo: 指令的函数此前走指令路径时**丢掉了**
   // noDeclaration 分类（类方法作用域名 "C.m" 落到 dts 投影上 → 产出
   // `export declare function C.m(...)` 这种非法 TS，#494）。
-  const topLevelFns = collectTopLevelFunctions(ast);
   const noDeclByNode = new Map<Node, boolean>();
   const noDeclByName = new Map<string, boolean>();
   for (const t of topLevelFns) {
@@ -710,7 +788,7 @@ export function analyzeFileUncachedInner(
   // 本地命名导出集合（**入口面口径** = 导出函数）：hover 的 throws 段与 check
   // 的 L2 throws 都只对导出函数生效（hover：tier ⇔ 本地 named export）⇒
   // 函数级 throws 证据只补给导出函数（非导出函数没有入口面）。
-  const exportedFnNames = localNamedExports(source, filePath);
+  caseEnv.publicUncontracted = publicUncontracted;
 
   // JS 输入才走 tsc 的 `void` 推断（见 FunctionAnalysis.returnsNoValue）：TS 输入
   // 的 nudo 推断是 legacy 通道，产物逐字节不变。
@@ -804,7 +882,7 @@ export function analyzeFileUncachedInner(
     const fp = fnFpMap?.get(fn.name);
     // analysis 配置维度进 fn 键：evalMissingSlot / budget 等变更必须 miss
     // （整文件键已含，fn 键不加会陈旧命中 C0.5 诊断；maxForks 截断同理）
-    const analysisFnKey = `m=${analysisCfg.mode}|e=${analysisCfg.evalMissingSlot}|b=${analysisCfg.callSiteBudget}|f=${analysisCfg.maxForks}`;
+    const analysisFnKey = `m=${analysisCfg.mode}|e=${analysisCfg.evalMissingSlot}|b=${analysisCfg.callSiteBudget}|f=${analysisCfg.maxForks}|pub=${packagePublicSurface?.fingerprint ?? "-"}`;
     // --both-paths（`nudo test` 教学对比面）：对**带 @nudo:case 的函数**也走
     // 合成路径——directive case 与 call@/entry@ 同轮同报（默认互斥见
     // limitations §3.2.1）。pointWitnessOnly 的 domainOnly 语义不动（点观测
@@ -1086,6 +1164,7 @@ export function analyzeFileUncachedInner(
 
   // 带 @nudo:case 的指令函数：同样走跨文件注入证据执法（盲区补齐）
   for (const fn of functions) {
+    if (publicUncontracted.has(fn.name)) continue;
     if (fn.directives.some((d) => d.kind === "case")) {
       reportInjectedDomainExceeds(fn.name, fn.node, locFromNode(fn.node));
     }
@@ -1106,6 +1185,7 @@ export function analyzeFileUncachedInner(
     // 归属本文件（或无模块信息的本地记录）后再走路由（`callRecordRoutesTo`：
     // 名字路 / 导出名路 / 默认导出路 / 别名路 / 单导出模块路——与契约执法、
     // entry-only 结算同一份判据）。
+    const isPublicUncontracted = publicUncontracted.has(candidate.name);
     const singleExportHit = singleExportFn !== null && candidate.node === singleExportFn;
     const routes = { defaultExportName, singleExportHit };
     const nameRoutes = (r: CallRecord): boolean => callRecordRoutesTo(r, candidate.name, routes);
@@ -1133,19 +1213,21 @@ export function analyzeFileUncachedInner(
     // 注入会产出误导 case；本地与注入记录一致跳过，全部被跳过的
     // candidate 自然落入下方 entry@ 回退。resultAbs=never 但 throws≠never
     // 是真实的抛出调用（argAbs + throws 都有信息），保留。
-    const records = dedupeCallRecords(
-      [
-        ...callRecords.filter(matchingLocal),
-        ...(externalCallRecords ?? []).filter(matchingExternal),
-      ].filter((r) => !isLeakedCallRecord(r)),
-    );
+    const records = isPublicUncontracted
+      ? []
+      : dedupeCallRecords(
+          [
+            ...callRecords.filter(matchingLocal),
+            ...(externalCallRecords ?? []).filter(matchingExternal),
+          ].filter((r) => !isLeakedCallRecord(r)),
+        );
     // BUG-035（证据范围）：只要**外部记录**（`--from` 使用现场调用）参与了本
     // 函数的域合成，就在分析结果上打标 —— 侧车把这条事实落进生成段的
     // `// evidence:` 行 ⇒ 之后本函数「今天没证据」时**不得**按「证据消失」
     // 删段（跨文件证据本轮可能压根没采集）。判据取**去重前**的匹配集：
     // 一条外部记录即便与本地记录载荷相同而被去重，也照旧打标（保守方向 =
     // 多保留，绝不误删）。
-    if ((externalCallRecords ?? []).filter(matchingExternal).length > 0) {
+    if (!isPublicUncontracted && (externalCallRecords ?? []).filter(matchingExternal).length > 0) {
       candidate.analysis.externalEvidence = true;
     }
     // T10b：跨文件注入的调用点域证据 ⊄ 手写契约 → nudo:contract-domain-exceeds
@@ -1154,7 +1236,7 @@ export function analyzeFileUncachedInner(
     const hasCaseDirective = functions.some(
       (fn) => fn.name === candidate.name && fn.directives.some((d) => d.kind === "case"),
     );
-    if (!hasCaseDirective) {
+    if (!hasCaseDirective && !isPublicUncontracted) {
       reportInjectedDomainExceeds(candidate.name, candidate.node, candidate.analysis.loc);
     }
     if (records.length > 0) {
@@ -1277,6 +1359,14 @@ export function analyzeFileUncachedInner(
       );
       if (hasRecords) bothPathsHint.push(fn.name);
     }
+  }
+
+  if (publicUncontracted.size > 0) {
+    const locs = new Map<string, SourceLocation>();
+    for (const fn of functionResults) {
+      if (!locs.has(fn.name)) locs.set(fn.name, fn.loc);
+    }
+    emitPublicUncontractedDiagnostics(locs);
   }
 
   return {

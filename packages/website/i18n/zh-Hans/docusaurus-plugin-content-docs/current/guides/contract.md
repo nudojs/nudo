@@ -372,7 +372,7 @@ export const findUser = fn({ id: number() }, any());
 
 ## 契约覆盖率（--coverage）
 
-`nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` 报告 `nudo contract` 暴露的导出可调用面（函数及类/对象方法）中，有多少具备显式契约层（`handwritten` 或 `generated`），多少仍是 `implicit`。本地辅助函数不计入。它复用同一契约面与侧车加载：坏侧车仍报 `nudo:contract-load` 并退出 `1`。
+`nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` 报告 `nudo contract` 暴露的导出可调用面（函数及类/对象方法）中，有多少具备显式契约层（`handwritten` 或 `generated`），多少仍是 `implicit`。本地辅助函数不计入。包公共入口（从 `package.json#nudo.contracts` / `exports.nudo` 可达）分类为 `public`；它们必须有显式契约，缺失时报 `nudo:contract-public-uncontracted`（error），不会归集内部调用点。它复用同一契约面与侧车加载：坏侧车仍报 `nudo:contract-load` 并退出 `1`。
 
 覆盖率是编写信号，不是质量证明：弱手写契约仍算已覆盖，`implicit` 条目只是观察而非义务。没有导出可调用条目的文件报告 `total: 0` 与 `100%`，让空表面显式可见。
 

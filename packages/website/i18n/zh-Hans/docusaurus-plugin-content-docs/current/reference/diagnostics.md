@@ -192,6 +192,12 @@ Context: [契约诊断](../guides/check.md#契约诊断) · [使用处（`--from
 
 Context: [固化生成段](../guides/contract.md#固化生成段) · [契约诊断](../guides/check.md#契约诊断)
 
+### `nudo:contract-public-uncontracted` {#nudo-contract-public-uncontracted}
+
+包公共导出（从 `package.json#nudo.contracts` / `exports.nudo` 声明的子路径可达）没有显式契约（侧车 `*.nudo.js` 或 `@nudo:contract`）。**Error** —— 包公共边界禁止用内部调用点归集定义它的类型面；该导出不会合成或展示 `call@` 见证与调用点子句。修复：为导出补充侧车绑定或 `@nudo:contract`，不要把包内调用点当作公共契约。
+
+Context: [契约诊断](../guides/check.md#契约诊断) · [包契约协议](https://github.com/nudojs/nudo/blob/main/docs/design/package-contract-protocol.md)
+
 ### `nudo:contract-entry-only` {#nudo-contract-entry-only}
 
 导出函数**无契约根**（无手写/生成侧车或 `@nudo:contract`）且**无调用点域**（仅合成 `entry@`、参数为 `any`）。**Info** —— 覆盖/契约缺口，不是门禁失败。修复：补契约（`*.nudo.js` / `@nudo:contract`），或从使用现场触达该导出（`nudo check --from`）。

@@ -33,6 +33,16 @@
 - 加载路径：`loadModule` → 受控 `execNudoModule`（真 parser 改写 import/export，注入构建器）；**不**走用户 `node_modules` 的 Node require。
 - 执行边界：本地 auto-bind 不加载 `node_modules` 下侧车；依赖包契约按 [package-contract-protocol.md](./package-contract-protocol.md) 仅通过显式 `nudo.contracts` / `exports.nudo` 的受限运行时加载（P2.0 已启用受限声明子集运行时；未声明 `node_modules/**/*.nudo.js` 仍不加载）。`package.json#nudo.contract.autoBind`（默认 `true`）可整体关闭，并透传到 `check` 与 LSP 执法路径。
 
+### 包公共入口边界（package public boundary）
+
+当包在 `package.json#nudo.contracts` 或 `exports` 的 `"nudo"` 条件中声明了包契约子路径时，分析层启用包公共入口边界（未声明包契约的 legacy 包维持既有模块导出语义）：
+
+- 通过包 `exports` / `main` / `module` 解析这些子路径对应的实现入口文件；re-export / barrel 链会追踪到真正定义导出的模块。
+- 契约面 `kind` 区分三层：`local`（模块私有）、`export`（模块导出，但不在包公共入口可达面）、`public`（包公共入口可达导出）。
+- **包公共导出必须由显式契约定义**（`*.nudo.js` 侧车或 `@nudo:contract`；`generated` 侧车段也算已落盘的显式契约）。缺失时分析器报 `nudo:contract-public-uncontracted`（error），且禁止把包内调用点归集进其隐式面：不合成 `call@` 见证、不在 `contractSurface` / hover 展示调用点子句；仅保留入口 `entry@` 观测。
+- 有显式契约的包公共导出仍保留调用点证据，用于 `nudo:contract-domain-exceeds` 等契约执法；该证据不会替代显式契约。
+- 包公共入口分类随 `package.json` 边界指纹进入分析缓存键；manifest 变化会使分析缓存失效。
+
 ### 产品命令面（契约）
 
 | 动作 | 行为 |

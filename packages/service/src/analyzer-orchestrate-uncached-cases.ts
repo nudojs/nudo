@@ -167,6 +167,11 @@ export type UncachedCaseEnv = {
    */
   externalCallRecords?: CallRecord[];
   /**
+   * Package public exports without an explicit contract. Internal call-site
+   * evidence must not synthesize `call@` witnesses for these names.
+   */
+  publicUncontracted?: ReadonlySet<string>;
+  /**
    * 本文件有效契约解析的会话状态（Bug 921 / M4 S5）。
    *
    * case 级 `nudo:may-throw` 的免除口径要与 check 面同口径 ⇒ 需要本函数的
@@ -683,6 +688,7 @@ function settleEntryOnlyCandidates(env: UncachedCaseEnv): void {
   // 导出名单**按需**构建一次（settle 每轮都跑，别 per-candidate 重建）
   let exportNames: Set<string> | undefined;
   for (const [name, entry] of [...registry.entries()]) {
+    if (env.publicUncontracted?.has(name)) continue;
     // BUG-022 增量判据：自上次结算以来没有新记录 ⇒ 域不变，跳过。
     // 候选**不再在首次命中时逐出注册表**（那会把域钉在「首次结算时已知的
     // 记录」= 当前记录前缀上 ⇒ 结论随声明顺序变化）。没有这条判据，保留候选
@@ -1687,6 +1693,7 @@ export function evaluateCaseDirectives(
  * 同一调用点的重复见证。外部现场文件不改 ⇒ 名字稳定 ✔。
  */
 function synthesizeFrozenCallSiteCases(env: UncachedCaseEnv, fn: CaseDirectiveTarget): void {
+  if (env.publicUncontracted?.has(fn.name)) return;
   const { analysis, caseDirectives } = fn;
   const filePath = env.filePath;
   if (caseDirectives.length === 0) return;
@@ -2182,7 +2189,13 @@ export function evaluateEntryCase(env: UncachedCaseEnv, candidate: SynthCandidat
         // 「没有契约根且没有调用点域」，与带见证的事实不符）。
         // --both-paths（hasDirectiveCases）同口径：带 @nudo:case 的函数走合成
         // 路径时，entry@ 只是回退观测，不是「entry-only」。
-        if (!eff && !env.sidecarLoadFailed && !domainOnly && !candidate.hasDirectiveCases) {
+        if (
+          !eff &&
+          !env.sidecarLoadFailed &&
+          !domainOnly &&
+          !candidate.hasDirectiveCases &&
+          !env.publicUncontracted?.has(candidate.analysis.name)
+        ) {
           diagnostics.push({
             range: {
               start: candidate.analysis.loc.start,

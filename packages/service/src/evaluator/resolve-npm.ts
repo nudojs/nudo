@@ -499,6 +499,47 @@ function resolveHashImport(
 }
 
 /**
+ * Resolve the implementation entry file for a public package subpath from the
+ * package's own manifest (`exports` / `main` / `module`). Used by the package
+ * public-contract boundary to map `nudo.contracts` / `exports.nudo` subpaths
+ * back to the source modules that define their public exports.
+ */
+export function resolvePackageSubpathEntry(
+  pkgDir: string,
+  subpath: string,
+  mode?: NpmLoadMode,
+): string | null {
+  const pkgJsonPath = join(pkgDir, "package.json");
+  let pkg: Record<string, unknown>;
+  try {
+    pkg = JSON.parse(readFileSync(pkgJsonPath, "utf-8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  const internal = subpath === "." ? "." : subpath.replace(/^\.\//, "");
+  const exportsField = pkg.exports;
+  if (exportsField !== undefined && exportsField !== null) {
+    const entry = findExportsEntry(exportsField, internal);
+    if (!entry) return null;
+    const tryTarget = makeTryTarget(pkgDir, entry.substitution);
+    for (const m of modeOrder(mode)) {
+      const rel = pickExport(entry.target, JS_CONDITIONS[m], tryTarget);
+      if (typeof rel === "string") return rel;
+      if (rel === null) return null;
+    }
+    return null;
+  }
+  if (internal === ".") {
+    const main = typeof pkg.main === "string" ? pkg.main : undefined;
+    const hit = tryInsidePkg(pkgDir, main ?? ".", tryPkgFileLegacy);
+    if (hit) return hit;
+    const mod = typeof pkg.module === "string" ? pkg.module : undefined;
+    return mod ? tryInsidePkg(pkgDir, mod, tryPkgFileLegacy) : null;
+  }
+  return tryInsidePkg(pkgDir, internal, tryPkgFileEsm);
+}
+
+/**
  * A3：裸包可执行入口（.js/.cjs/.mjs）。有源码就走 eval 执行，而不是 harvest stub
  * （ms/debug 等纯 JS 包的返回面由此从 unknown 变成真实折叠）。
  *

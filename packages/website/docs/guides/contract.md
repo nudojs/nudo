@@ -375,7 +375,7 @@ After reviewing the draft, promote it explicitly: `nudo contract --accept <draft
 
 ## Contract coverage (--coverage)
 
-`nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` reports how many exported callable surface entries (functions plus class/object methods surfaced by `nudo contract`) have an explicit contract tier (`handwritten` or `generated`) versus remain `implicit`. Local helpers are excluded. It reuses the same contract surface and sidecar loading as `nudo contract`; broken sidecars still surface `nudo:contract-load` and exit `1`.
+`nudo contract --coverage <paths…> [--min-coverage <percent>] [--json]` reports how many exported callable surface entries (functions plus class/object methods surfaced by `nudo contract`) have an explicit contract tier (`handwritten` or `generated`) versus remain `implicit`. Local helpers are excluded. Package public entries (reachable from `package.json#nudo.contracts` / `exports.nudo`) are classified as `public`; they must carry an explicit contract and report `nudo:contract-public-uncontracted` (error) instead of aggregating internal call sites when missing. It reuses the same contract surface and sidecar loading as `nudo contract`; broken sidecars still surface `nudo:contract-load` and exit `1`.
 
 Coverage is an authoring signal, not a quality proof: a weak handwritten contract counts as covered, and `implicit` entries are observations, not obligations. A file with no exported callable entries reports `total: 0` and `100%` so the empty surface is explicit.
 

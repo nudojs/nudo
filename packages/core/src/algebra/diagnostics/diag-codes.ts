@@ -124,6 +124,7 @@ export const DIAG = {
   contractJsonPayloadInvalid: "nudo:contract-json-payload-invalid",
   contractSignature: "nudo:contract-signature",
   contractMissing: "nudo:contract-missing",
+  contractPublicUncontracted: "nudo:contract-public-uncontracted",
   contractDeprecated: "nudo:contract-deprecated",
   contractMultiDeclarator: "nudo:contract-multi-declarator",
   contractNameClash: "nudo:contract-name-clash",
@@ -214,6 +215,7 @@ export const CHECK_FACE_DIAG_CODES: readonly DiagCode[] = [
   DIAG.contractDomainExceeds,
   DIAG.readonlyWrite,
   DIAG.contractEntryOnly,
+  DIAG.contractPublicUncontracted,
   DIAG.contractSetterOnly,
   // 引擎内部异常的最低限度可观测面（makeSameFileFaceResolver 的
   // `#face-resolve-error:` 标签映射，check.ts）：agent 面不得吞掉引擎 bug

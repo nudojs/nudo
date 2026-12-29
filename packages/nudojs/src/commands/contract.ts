@@ -146,7 +146,7 @@ async function runContractPrint(
     const candidates = [
       ...new Set(
         entries
-          .map((e) => e.identity ?? (e.kind === "export" ? e.fn : undefined))
+          .map((e) => e.identity ?? (e.kind !== "local" ? e.fn : undefined))
           .filter((n): n is string => n !== undefined),
       ),
     ].sort();
@@ -186,6 +186,8 @@ async function runContractPrint(
           file: rel,
           entries: shown.map((e) => ({
             fn: e.fn,
+            ...(e.kind === "public" ? { kind: e.kind } : {}),
+            ...(e.uncontracted === true ? { uncontracted: true } : {}),
             signature: formatContractSurfaceLine(e),
             // 逃生标记（`skip` / `opaque`）与人类面同一来源：人类面是行内徽章
             ...(e.escape !== undefined ? { escape: e.escape } : {}),

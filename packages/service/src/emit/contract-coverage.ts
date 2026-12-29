@@ -56,7 +56,7 @@ export async function contractCoverage(
   let implicit = 0;
 
   for (const entry of surface) {
-    if (entry.kind !== "export") continue;
+    if (entry.kind === "local") continue;
     if (entry.source === "handwritten") handwritten += 1;
     else if (entry.source === "generated") generated += 1;
     else implicit += 1;

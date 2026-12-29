@@ -69,6 +69,7 @@ import {
   withServiceContractSession,
 } from "../contract-session.ts";
 import { collectLoadDepContents } from "../dep-contents.ts";
+import { packagePublicSurfaceOf } from "../package-public.ts";
 import {
   formatImplicitCallClauses,
   implicitCallClausesOf,
@@ -98,11 +99,23 @@ export type ContractSurfaceEntry = {
    * `available exports`，按提示改名继续失败。
    */
   identity?: string;
-  /** 本文件 named export（自动绑定边界口径：localNamedExports） */
-  kind: "export" | "local";
+  /**
+   * Export boundary:
+   * - `local`: module-private helper;
+   * - `export`: module named export not exposed by a package public entry;
+   * - `public`: reachable from a package public entry declared by
+   *   `package.json#nudo.contracts` / `exports.nudo`.
+   */
+  kind: "public" | "export" | "local";
   source: "handwritten" | "generated" | "implicit";
   params: Array<{ name: string; display: string }>;
   returns?: string;
+  /**
+   * Package public export without an explicit contract (sidecar /
+   * `@nudo:contract`). Its implicit face intentionally does not aggregate
+   * internal call-site evidence.
+   */
+  uncontracted?: true;
   /**
    * Correlated call-site clauses for implicit entries (`fn(p: v, …) => r`).
    * `params` / `returns` above remain the marginal union projection for JSON
@@ -241,6 +254,9 @@ export function formatContractSurfaceLine(e: ContractSurfaceEntry): string {
     line += `  | contract: ${extra}`;
   }
   if (e.kind === "local") line += "  (local)";
+  else if (e.kind === "public") {
+    line += e.uncontracted === true ? "  (public, uncontracted)" : "  (public)";
+  }
   // BUG-081：无解 / 不可判定的合取必须在**人读面**上有痕迹（此前只在 check
   // 面报，契约面印成有效契约 ⇒ 同一事实两个结论）。
   if (e.conflict !== undefined) {
@@ -321,7 +337,7 @@ function formalSlotsOf(fn: {
 function effectiveEntry(
   fn: { name: string; paramNames: string[]; formals?: FormalParam[] },
   eff: EffectiveContract,
-  kind: "export" | "local",
+  kind: "public" | "export" | "local",
   identity?: string,
 ): ContractSurfaceEntry {
   const slots = formalSlotsOf(fn);
@@ -1125,7 +1141,10 @@ async function contractSurfaceInSession(
   const autoBind = opts.autoBind ?? contractConfig(proj?.config).autoBind;
   const loadModule = opts.loadModule ?? defaultLoadModule;
   const exported = localNamedExports(source);
-  const kindOf = (fnName: string): "export" | "local" => (exported.has(fnName) ? "export" : "local");
+  const publicSurface = packagePublicSurfaceOf(abs, source);
+  const publicNames = publicSurface?.publicNames ?? new Set<string>();
+  const kindOf = (fnName: string): "public" | "export" | "local" =>
+    publicNames.has(fnName) ? "public" : exported.has(fnName) ? "export" : "local";
   // BUG-048：本地名 → 导出名（`export { shout as yell }` ⇒ 条目要能按 `yell` 被
   // `--fn` 选中；候选表也只列导出名）。同名直出 / default 导出 ⇒ undefined。
   const identityCache = new Map<string, string | undefined>();
@@ -1290,20 +1309,30 @@ async function contractSurfaceInSession(
         freshTable.fns[fn.name] = null;
       }
     }
+    const kind = kindOf(fn.name);
     if (eff) {
-      entries.push(effectiveEntry(fn, eff, kindOf(fn.name), identityOf(fn.name)));
+      entries.push(effectiveEntry(fn, eff, kind, identityOf(fn.name)));
       continue;
     }
+    const isPublicUncontracted = kind === "public";
+    // Package public entries must be defined by an explicit contract. When one
+    // is missing, do not project internal call-site observations into its
+    // implicit face; keep only the entry observation (if any).
+    const implicitCases = isPublicUncontracted
+      ? fn.cases.filter((c) => c.name.startsWith("entry@"))
+      : fn.cases;
     // implicit：argAbs / combinedAbs（无损 Abs 源）；展示仍外延串。
-    const clausesAbs = implicitCallClausesOf(
-      {
-        name: fn.name,
-        paramNames: fn.paramNames,
-        ...(fn.formals !== undefined ? { formals: fn.formals } : {}),
-        cases: fn.cases,
-      },
-      { source },
-    );
+    const clausesAbs = isPublicUncontracted
+      ? []
+      : implicitCallClausesOf(
+          {
+            name: fn.name,
+            paramNames: fn.paramNames,
+            ...(fn.formals !== undefined ? { formals: fn.formals } : {}),
+            cases: fn.cases,
+          },
+          { source },
+        );
     const clauses: ImplicitClauseDisplay[] = clausesAbs.map((c) => ({
       params: c.params.map((p) => ({
         name: p.name,
@@ -1328,7 +1357,7 @@ async function contractSurfaceInSession(
     } else {
       params = fn.paramNames.map((name, i) => {
         const seen: string[] = [];
-        for (const c of fn.cases) {
+        for (const c of implicitCases) {
           const absArg = c.argAbs[i];
           if (absArg) {
             const s = absToImplicitDisplay(absArg);
@@ -1337,10 +1366,14 @@ async function contractSurfaceInSession(
         }
         return { name, display: seen.length > 0 ? seen.join(" | ") : "unknown" };
       });
-      if (fn.combinedAbs) {
+      if (isPublicUncontracted) {
+        const entryCase = implicitCases[0];
+        if (entryCase) ret = absToImplicitDisplay(entryCase.abs);
+        else if (fn.combinedAbs) ret = absToImplicitDisplay(fn.combinedAbs);
+      } else if (fn.combinedAbs) {
         ret = absToImplicitDisplay(fn.combinedAbs);
-      } else if (fn.cases.length > 0) {
-        const last = fn.cases[fn.cases.length - 1]!;
+      } else if (implicitCases.length > 0) {
+        const last = implicitCases[implicitCases.length - 1]!;
         ret = absToImplicitDisplay(last.abs);
       }
     }
@@ -1348,10 +1381,11 @@ async function contractSurfaceInSession(
     entries.push({
       fn: fn.name,
       ...(identity !== undefined ? { identity } : {}),
-      kind: kindOf(fn.name),
+      kind,
       source: "implicit",
       params,
       returns: ret,
+      ...(isPublicUncontracted ? { uncontracted: true as const } : {}),
       ...(clauses.length > 0 ? { clauses } : {}),
     });
   }

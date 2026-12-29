@@ -60,7 +60,14 @@
 - `exports.nudo` 仅作为未在 `nudo.contracts` 声明的子路径回退；不改变 Node/其他工具对 `exports` 的常规解析。
 - 非 `.nudo.js` 目标文件不视为合法包契约产物。
 
-### 2.3 契约文件命名
+### 2.3 包公共导出边界（package public boundary）
+
+- 声明了 `nudo.contracts` 或 `exports` `"nudo"` 条件后，对应公共子路径的实现入口（由包 `exports` / `main` / `module` 解析）及其 re-export 可达导出属于包公共入口（contract surface `kind: "public"`）；未声明的模块导出是 `export`，非导出声明是 `local`。
+- 包公共导出必须由显式契约定义（侧车 `*.nudo.js` 或 `@nudo:contract`）。缺少显式契约时报告 `nudo:contract-public-uncontracted` error，并禁止使用内部调用点归集作为其类型面（不合成 `call@` 见证、不展示调用点子句）。
+- 有显式契约的公共导出仍消费调用点证据做契约执法（如 `nudo:contract-domain-exceeds`），但调用点证据不是公共契约本身。
+- 未声明 `nudo.contracts` / `exports.nudo` 的 legacy 包不启用该边界，保持既有模块导出 / implicit 行为。
+
+### 2.4 契约文件命名
 
 - 发布包使用 `*.nudo.js`（ESM 语法由 Nudo sidecar 加载器解析，不依赖宿主 Node 直接执行）。
 - TS 源码项目中的本地源侧车仍可使用 `*.nudo.ts`；它不进入 npm 发布契约产物。

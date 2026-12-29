@@ -187,7 +187,7 @@ export async function runContractApiDocs(
       const entries = await contractSurface(root, { diagnostics: surfaceDiagnostics });
       files.push({
         file: rel,
-        entries: entries.filter((entry) => entry.kind === "export").map(toDocsEntry),
+        entries: entries.filter((entry) => entry.kind !== "local").map(toDocsEntry),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

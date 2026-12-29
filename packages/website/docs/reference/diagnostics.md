@@ -192,6 +192,12 @@ Persisted `@generated` sidecar segment ≠ today's recomputed call-site domain o
 
 Context: [Emit generated segments](../guides/contract.md#emit-generated-segments) · [Contract diagnostics](../guides/check.md#contract-diagnostics)
 
+### `nudo:contract-public-uncontracted` {#nudo-contract-public-uncontracted}
+
+A package public export (reachable from a `package.json#nudo.contracts` / `exports.nudo` subpath) has no explicit contract (sidecar `*.nudo.js` or `@nudo:contract`). **Error** — the package public boundary forbids defining its type face from internal call-site aggregation. Internal `call@` witnesses and call-site clauses are not synthesized or displayed for this export. Fix: add a sidecar binding or `@nudo:contract` for the export; do not rely on internal call sites as its public contract.
+
+Context: [Contract diagnostics](../guides/check.md#contract-diagnostics) · [Package contract protocol](https://github.com/nudojs/nudo/blob/main/docs/design/package-contract-protocol.md)
+
 ### `nudo:contract-entry-only` {#nudo-contract-entry-only}
 
 Exported function has **no contract root** (no handwritten / generated sidecar or `@nudo:contract`) **and no call-site domain** (only synthesized `entry@` with `any` params). **Info** — coverage/contract gap, not a gate failure. Fix: add a contract (`*.nudo.js` / `@nudo:contract`) or exercise the export from usage sites (`nudo check --from`).

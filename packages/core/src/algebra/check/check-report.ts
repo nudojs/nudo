@@ -858,6 +858,16 @@ export function actionsForIssue(i: {
           ...(i.fn ? { hint: i.fn } : {}),
         },
       ];
+    case DIAG.contractPublicUncontracted:
+      return [
+        {
+          kind: "draft",
+          ...(i.file !== undefined ? { command: actionCommand("nudo contract --draft", i.file) } : {}),
+          label:
+            "add an explicit contract (sidecar fn() / @nudo:contract) for this package public export — internal call-site inference is not a public contract",
+          ...(i.fn ? { hint: i.fn } : {}),
+        },
+      ];
     case DIAG.contractAnalysisFailed:
       return [
         {

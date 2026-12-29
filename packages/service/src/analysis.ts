@@ -79,6 +79,11 @@ export {
 } from "./static-callsites.ts";
 
 export {
+  packagePublicSurfaceOf,
+  type PackagePublicSurface,
+} from "./package-public.ts";
+
+export {
   packageUsageFingerprint,
   packageUsageSnapshot,
   type PackageUsageFingerprintOpts,
