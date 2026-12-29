@@ -646,6 +646,7 @@ function forUnrolled(
   let fpCounter: Abs | undefined;
   let fpExt: Abs | undefined;
   let fpConverged = false;
+  const vacuousFixpoint = useFixpoint && vacuousTest;
   const advanceFixpoint = (nextCounter: Abs): boolean => {
     if (fpCounter === undefined || fpExt === undefined || !pack || !unpack) return false;
     noteLoopFixpointStep();
@@ -664,6 +665,25 @@ function forUnrolled(
     state = fpCounter;
     unpack(fpExt);
     return false;
+  };
+  /** 恒真循环没有抽象 test 轮：体内抽象 return/throw 被 $fork 收进
+   *  侧信道时，下一轮状态必须进入不动点摘要，否则会按具体计数器展开到
+   *  MAX_CONCRETE_LOOP_ITERS。只在观察到抽象出口增长时激活，纯具体恒真
+   *  循环（如 `while (true) { if (i === 500) return i; }`）保持精确。 */
+  const maybeActivateVacuousFixpoint = (
+    nextCounter: Abs,
+    exitsBefore: number,
+    throwsBefore: number,
+  ): boolean => {
+    if (!vacuousFixpoint || fpCounter !== undefined || sawAbstractBreak) return false;
+    const exitsNow = loopExitsAls.getStore()?.length ?? 0;
+    const throwsNow = throwExitsAls.getStore()?.length ?? 0;
+    if (exitsNow <= exitsBefore && throwsNow <= throwsBefore) return false;
+    fpCounter = nextCounter;
+    fpExt = pack!();
+    state = nextCounter;
+    noteLoopFixpointActivation();
+    return true;
   };
   const observeExt = (s: Abs): void => {
     ext?.observe(s);
@@ -712,6 +732,13 @@ function forUnrolled(
     let afterBody: Abs;
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂）
     if (abstractTest) enterPromiseForkArm();
+    // 恒真循环的抽象出口探针（体内 return/throw 被 $fork 收进侧信道）
+    let vacuousExitsBefore = 0;
+    let vacuousThrowsBefore = 0;
+    if (vacuousFixpoint && fpCounter === undefined) {
+      vacuousExitsBefore = loopExitsAls.getStore()?.length ?? 0;
+      vacuousThrowsBefore = throwExitsAls.getStore()?.length ?? 0;
+    }
     // 延展相的增长探针基线（循环体后按 unknownKeyMapWriteCount 的差值判定）
     const writesBefore = extended ? unknownKeyMapWriteCount() : 0;
     try {
@@ -795,6 +822,7 @@ function forUnrolled(
       if (advanceFixpoint(next)) break;
       continue;
     }
+    if (maybeActivateVacuousFixpoint(next, vacuousExitsBefore, vacuousThrowsBefore)) continue;
     // 抽象条件：本轮 body 完成后的绑定也是合法出口（下一轮 test 可能为假）
     if (abstractTest) {
       state = afterBody;
@@ -858,8 +886,15 @@ function forUnrolled(
   }
 
   if (fpCounter !== undefined && !fpConverged) noteLoopFixpointBudgetExhausted();
+  if (fpConverged && vacuousTest && !sawAbstractBreak) {
+    // 恒真循环无正常出口：不动点收敛只说明循环继续；后续语句/函数尾部
+    // 不可达。用 NudoReturn(never) 终止该路径（return exits 已在侧信道，
+    // 函数边界 join 时 never 为恒等元）。
+    throw new NudoReturn(never);
+  }
   snapCounter();
-  snapExt();
+  const finalExt = pack ? pack() : undefined;
+  if (finalExt) ext?.observe(finalExt);
   if (concreteExhausted) {
     noteLoopTruncation(LOOP_TRUNCATION_LABEL);
     // N5：确定性死循环截断——悬挂路径真实存在（条件恒真不退出），除非
@@ -867,7 +902,7 @@ function forUnrolled(
     notePromiseExecutorHang();
     const extJoined = ext?.exitJoin;
     if (extJoined && pack && unpack) {
-      unpack(confPartialPacked(widenLoopJoin(joinAbs(extJoined, pack()))));
+      unpack(confPartialPacked(widenLoopJoin(extJoined)));
     }
     return confPartial(counter.exitJoin ?? state);
   }
@@ -876,7 +911,7 @@ function forUnrolled(
   // 循环/后续读以具体下标越过已知长度，得到假 undefined 并误报 may-throw
   //（DP 表双循环 `d[i][1] = d[i-1][1] + 1` 的 never 折叠，issue #98）；
   // 增长计数器/累加器宽化到无上界域（Bug 48，sound 超集）
-  ext?.applyJoin(true);
+  ext?.applyJoin(true, finalExt, finalExt !== undefined);
   const joined = counter.exitJoin;
   return joined !== undefined ? counter.widenFinal(joined) : state;
 }
@@ -995,6 +1030,7 @@ function whileSeqUnrolled(
     loopFixpointEnabled() && opts?.fixpoint !== false && pack !== undefined && unpack !== undefined;
   let fpHead: Abs | undefined;
   let fpConverged = false;
+  const vacuousFixpoint = useFixpoint && vacuousTest;
   const advanceFixpoint = (): boolean => {
     if (fpHead === undefined || !pack || !unpack) return false;
     noteLoopFixpointStep();
@@ -1008,6 +1044,17 @@ function whileSeqUnrolled(
     fpHead = step.value;
     unpack(fpHead);
     return false;
+  };
+  /** 恒真循环的体内抽象 return/throw 触发不动点（同 $for 注释）：
+   *  以观察到的抽象出口增长为信号，纯具体恒真循环不激活。 */
+  const maybeActivateVacuousFixpoint = (exitsBefore: number, throwsBefore: number): boolean => {
+    if (!vacuousFixpoint || fpHead !== undefined || sawAbstractBreak) return false;
+    const exitsNow = loopExitsAls.getStore()?.length ?? 0;
+    const throwsNow = throwExitsAls.getStore()?.length ?? 0;
+    if (exitsNow <= exitsBefore && throwsNow <= throwsBefore) return false;
+    fpHead = pack!();
+    noteLoopFixpointActivation();
+    return true;
   };
   // 边界门：本轮结束后到达预算/硬上限，且下一轮条件仍具体真。continue
   // 吸收后同样要过门（下一轮仍从 test 开始，边界判定不得跳过）。
@@ -1062,7 +1109,7 @@ function whileSeqUnrolled(
       enterPromiseForkArm();
       leavePromiseForkArm();
       snapExit();
-      if (useFixpoint && fpHead === undefined) {
+      if (useFixpoint && fpHead === undefined && i > 0) {
         fpHead = pack!();
         noteLoopFixpointActivation();
       }
@@ -1070,6 +1117,13 @@ function whileSeqUnrolled(
     // N5：抽象条件迭代体 = 条件路径（体 settle 不得覆盖出口臂——但
     // `while (c) { r(1); } r(2);` 的 post-loop settle 覆盖出口 → 确定 1|2）
     if (abstractIter) enterPromiseForkArm();
+    // 恒真循环的抽象出口探针（体内 return/throw 被 $fork 收进侧信道）
+    let vacuousExitsBefore = 0;
+    let vacuousThrowsBefore = 0;
+    if (vacuousFixpoint && fpHead === undefined) {
+      vacuousExitsBefore = loopExitsAls.getStore()?.length ?? 0;
+      vacuousThrowsBefore = throwExitsAls.getStore()?.length ?? 0;
+    }
     // 延展相的增长探针基线（循环体后按 unknownKeyMapWriteCount 的差值判定）
     const writesBefore = extended ? unknownKeyMapWriteCount() : 0;
     try {
@@ -1092,6 +1146,7 @@ function whileSeqUnrolled(
           if (advanceFixpoint()) break;
           continue;
         }
+        if (maybeActivateVacuousFixpoint(vacuousExitsBefore, vacuousThrowsBefore)) continue;
         boundaryGate(i); // 体提前结束，副作用已在绑定
         continue;
       }
@@ -1126,6 +1181,7 @@ function whileSeqUnrolled(
       if (advanceFixpoint()) break;
       continue;
     }
+    if (maybeActivateVacuousFixpoint(vacuousExitsBefore, vacuousThrowsBefore)) continue;
     // 延展相的增长探针（同 $for）：本轮写了未知键 Map ⇒ 抽象态无界增长 ⇒
     // 停延展，出口整体宽化后走预算耗尽出口
     if (extended && unknownKeyMapWriteCount() !== writesBefore) {
@@ -1135,18 +1191,23 @@ function whileSeqUnrolled(
     boundaryGate(i);
   }
   if (fpHead !== undefined && !fpConverged) noteLoopFixpointBudgetExhausted();
+  if (fpConverged && vacuousTest && !sawAbstractBreak) {
+    // 恒真循环无正常出口：收敛后 post-loop 路径不可达（同 $for）。
+    throw new NudoReturn(never);
+  }
   // 预算耗尽：最后一轮条件仍可能为真 → 当前态也是出口
-  snapExit();
+  const finalExt = pack ? pack() : undefined;
+  if (finalExt) tracker?.observe(finalExt);
   if (concreteExhausted) {
     noteLoopTruncation(LOOP_TRUNCATION_LABEL);
     // N5：确定性死循环截断（同 $for）——悬挂路径需 unsettled
     notePromiseExecutorHang();
     const joined = tracker?.exitJoin;
-    if (joined && pack && unpack) unpack(confPartialPacked(joinAbs(joined, pack())));
+    if (joined && pack && unpack) unpack(confPartialPacked(joined));
     return;
   }
   // 抽象预算耗尽：增长计数器宽化到无上界域（Bug 48；稳定不动点原样）
-  applyExitJoin(true);
+  tracker?.applyJoin(true, finalExt, finalExt !== undefined);
 }
 
 /**

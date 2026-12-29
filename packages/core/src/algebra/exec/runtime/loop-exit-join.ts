@@ -42,10 +42,15 @@ export interface LoopExitJoinOpts {
   /** join 产物的容器宽化（$for 专属：widenLoopJoin，含 #176 预强化）；
    *  在 widenFinal 之前应用。缺省恒等（$whileSeq / $forOf）。 */
   joinWiden?: ((joined: Abs) => Abs) | undefined;
+  /** 调用方已取得的当前 pack 快照（可选）：提供时跳过再次 pack()。 */
+  current?: Abs | undefined;
+  /** current 已由 observe 并入 exitJoin：跳过重复 joinAbs（只做最终宽化/
+   *  invariant）。仅 current 与 exitJoin 均存在时有意义。 */
+  currentObserved?: boolean | undefined;
 }
 
 export function applyLoopExitJoin(opts: LoopExitJoinOpts): void {
-  const { pack, unpack, exitJoin, widen, exhausted, joinWiden } = opts;
+  const { pack, unpack, exitJoin, widen, exhausted, joinWiden, current, currentObserved } = opts;
   if (!pack || !unpack) return;
   // Bug 215：具体出口（无快照 join）也须实施 @nudo:invariant——否则
   // while / do-while / for-of 的公理被静默丢弃（$for 走 applyExtJoin 有
@@ -53,12 +58,12 @@ export function applyLoopExitJoin(opts: LoopExitJoinOpts): void {
   // 的既有缺陷）。
   if (!exitJoin) {
     if (!hasInvariantSpecs()) return;
-    const cur = pack();
+    const cur = current ?? pack();
     const strengthened = applyExitJoinInvariants(cur);
     if (strengthened !== cur) unpack(strengthened);
     return;
   }
-  const joined = joinAbs(exitJoin, pack());
+  const joined = currentObserved ? exitJoin : joinAbs(exitJoin, current ?? pack());
   const prepared = joinWiden ? joinWiden(joined) : joined;
   unpack(
     applyExitJoinInvariants(exhausted && widen ? widen.widenFinal(prepared) : prepared),
@@ -77,8 +82,8 @@ export interface LoopExitTracker {
   snapshot(): void;
   /** 标注代表体被抽象打断（耗尽出口整体宽化） */
   markInterrupted(): void;
-  /** 统一出口收口（applyLoopExitJoin） */
-  applyJoin(exhausted: boolean): void;
+  /** 统一出口收口（applyLoopExitJoin）；current 预取快照时跳过 pack。 */
+  applyJoin(exhausted: boolean, current?: Abs, currentObserved?: boolean): void;
   /** 仅宽化终态（$for 的计数器状态线程） */
   widenFinal(final: Abs): Abs;
 }
@@ -117,8 +122,17 @@ export function createLoopExitTracker(opts: LoopExitTrackerOpts): LoopExitTracke
     markInterrupted(): void {
       widen?.markInterrupted();
     },
-    applyJoin(exhausted: boolean): void {
-      applyLoopExitJoin({ pack, unpack, exitJoin, widen, exhausted, joinWiden });
+    applyJoin(exhausted: boolean, current?: Abs, currentObserved?: boolean): void {
+      applyLoopExitJoin({
+        pack,
+        unpack,
+        exitJoin,
+        widen,
+        exhausted,
+        joinWiden,
+        current,
+        currentObserved,
+      });
     },
     widenFinal(final: Abs): Abs {
       return widen ? widen.widenFinal(final) : final;

@@ -22,7 +22,7 @@ import { describe, it, expect } from "vitest";
 import { call, callLit, isNever, throwsError } from "./eval-helpers.ts";
 import { DEFAULT_MAX_LOOP_ITERS } from "../exec/runtime/loop-budget.ts";
 import { formatAbs } from "../format/format.ts";
-import { abs, anyAbs, str } from "../abs.ts";
+import { abs, anyAbs, num, str } from "../abs.ts";
 import { getEvalForkCount } from "../call-budget.ts";
 import { sigOf, issuesOf } from "./nudo-constraints.ts";
 
@@ -392,6 +392,51 @@ whileFind;
         ),
       ),
     ).toContain("number");
+  });
+});
+
+describe("恒真循环：体内抽象 return 由不动点摘要收口", () => {
+  it("while (true)：抽象 return 提前收敛，不展开到具体硬上限", () => {
+    const before = getEvalForkCount();
+    const r = call(
+      `export function f(n) { let i = 0; while (true) { i++; if (i === n) return i; } }`,
+      "f",
+      [num()],
+    );
+    const d = disp(r);
+    expect(d).toContain("number");
+    expect(d).not.toContain("unknown");
+    expect(getEvalForkCount() - before).toBeLessThanOrEqual(DEFAULT_MAX_LOOP_ITERS + 2);
+  });
+
+  it("for (;;) 同构：抽象 return 提前收敛", () => {
+    const before = getEvalForkCount();
+    const r = call(
+      `export function f(n) { let i = 0; for (;;) { i++; if (i === n) return i; } }`,
+      "f",
+      [num()],
+    );
+    expect(disp(r)).toContain("number");
+    expect(getEvalForkCount() - before).toBeLessThanOrEqual(DEFAULT_MAX_LOOP_ITERS + 2);
+  });
+
+  it("do…while (true) 同构（首轮恒真 + 后续 return 抽象）", () => {
+    const before = getEvalForkCount();
+    const r = call(
+      `export function f(n) { let i = 0; do { i++; if (i === n) return i; } while (true); }`,
+      "f",
+      [num()],
+    );
+    expect(disp(r)).toContain("number");
+    expect(getEvalForkCount() - before).toBeLessThanOrEqual(DEFAULT_MAX_LOOP_ITERS + 2);
+  });
+
+  it("纯具体恒真循环不激活不动点，保持精确返回", () => {
+    const r = callLit(
+      `export function f() { let i = 0; while (true) { i++; if (i === 50) return i; } }`,
+      "f",
+    );
+    expect(disp(r)).toBe("50");
   });
 });
 

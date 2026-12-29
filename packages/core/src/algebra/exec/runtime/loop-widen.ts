@@ -125,9 +125,10 @@ function diffGrowth(acc: Abs, next: Abs): GrowthTree {
   const ns = next.shape;
   if (as.k === "obj" && ns.k === "obj") {
     let any = false;
-    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
+    // 键是绑定名 / 对象键：`__proto__` 直赋或 spread 进普通对象会落原型 setter ⇒ null 原型表
     const slots: Record<string, GrowthTree> = Object.create(null);
-    for (const [k, slot] of Object.entries(ns.slots)) {
+    for (const k in ns.slots) {
+      const slot = ns.slots[k]!;
       const prev = as.slots[k];
       // 新键 = 增长；既有键递归
       const g = prev ? diffGrowth(prev.value, slot.value) : true;
@@ -384,13 +385,24 @@ function normalizeForWiden(v: Abs, g: GrowthTree): Abs {
   if (g === true || !("slots" in g)) return target;
   const ts = target.shape;
   if (ts.k !== "obj") return target;
-  // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
-  const slots: typeof ts.slots = Object.create(null);
-  for (const [k, slot] of Object.entries(ts.slots)) {
-    const gi = g.slots[k];
-    slots[k] = gi === undefined ? slot : { ...slot, value: normalizeForWiden(slot.value, gi) };
+  const rebased = target !== v;
+  let changed = rebased;
+  let cloned = false;
+  let slots = ts.slots;
+  for (const k in g.slots) {
+    const gi = g.slots[k]!;
+    const slot = ts.slots[k];
+    if (!slot) continue;
+    const nextValue = normalizeForWiden(slot.value, gi);
+    if (nextValue === slot.value) continue;
+    if (!cloned) {
+      slots = { ...ts.slots };
+      cloned = true;
+      changed = true;
+    }
+    slots[k] = { ...slot, value: nextValue };
   }
-  return abs({ ...ts, slots }, undefined, undefined, target.conf);
+  return changed ? abs({ ...ts, slots }, undefined, undefined, target.conf) : target;
 }
 
 /** 按增长树宽化：稳定路径原样保留（精度不变），增长路径取值域顶 */
@@ -399,18 +411,38 @@ function widenWithPath(v: Abs, g: GrowthTree): Abs {
   if (g === true) return domainTop(v);
   const s = v.shape;
   if ("slots" in g && s.k === "obj") {
-    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
-    const slots: typeof s.slots = Object.create(null);
-    for (const [k, slot] of Object.entries(s.slots)) {
-      const gi = g.slots[k];
-      slots[k] = gi === undefined ? slot : { ...slot, value: widenWithPath(slot.value, gi) };
+    let changed = false;
+    let slots = s.slots;
+    for (const k in g.slots) {
+      const gi = g.slots[k]!;
+      const slot = s.slots[k];
+      if (!slot) continue;
+      const nextValue = widenWithPath(slot.value, gi);
+      if (nextValue === slot.value) continue;
+      if (!changed) {
+        slots = { ...s.slots };
+        changed = true;
+      }
+      slots[k] = { ...slot, value: nextValue };
     }
-    return abs({ ...s, slots }, undefined, undefined, v.conf);
+    return changed ? abs({ ...s, slots }, undefined, undefined, v.conf) : v;
   }
   if ("els" in g && s.k === "tuple") {
     // 长度稳定、元素增长：保长度，元素域取顶
-    const elements = s.elements.map((e, i) => widenWithPath(e, g.els[i] ?? null));
-    return abs({ ...s, elements }, undefined, undefined, v.conf);
+    let changed = false;
+    let elements = s.elements;
+    for (let i = 0; i < g.els.length; i++) {
+      const e = s.elements[i];
+      if (e === undefined) continue;
+      const nextE = widenWithPath(e, g.els[i]!);
+      if (nextE === e) continue;
+      if (!changed) {
+        elements = [...s.elements];
+        changed = true;
+      }
+      elements[i] = nextE;
+    }
+    return changed ? abs({ ...s, elements }, undefined, undefined, v.conf) : v;
   }
   if ("el" in g) {
     // #156：长度增长路径的 base 可能是 tuple / tuple·arr 同族 sum（不同
@@ -444,11 +476,15 @@ function collapseArrSums(v: Abs): Abs {
   }
   if (s.k === "obj") {
     let changed = false;
-    // 键是绑定名 / 对象键：`__proto__` 直赋普通对象会落原型 setter ⇒ null 原型表
-    const slots: typeof s.slots = Object.create(null);
-    for (const [k, slot] of Object.entries(s.slots)) {
+    let slots = s.slots;
+    for (const k in s.slots) {
+      const slot = s.slots[k]!;
       const w = collapseArrSums(slot.value);
-      if (w !== slot.value) changed = true;
+      if (w === slot.value) continue;
+      if (!changed) {
+        slots = { ...s.slots };
+        changed = true;
+      }
       slots[k] = { ...slot, value: w };
     }
     return changed ? abs({ ...s, slots }, undefined, undefined, v.conf) : v;
@@ -483,6 +519,12 @@ function absCoveredBy(prev: Abs, next: Abs): boolean {
   switch (ps.k) {
     case "prim": {
       if (ps.type !== (ns as { type: string }).type) return false;
+      const pLit = litValue(prev).ok;
+      const pPlain = prev.pred === undefined || prev.pred.op === "true";
+      // 无约束 prim 是整域顶：类型相同的任意 next 值域均被覆盖。
+      // 字面量 prev 除外（单值不覆盖抽象 next）。
+      if (pPlain && !pLit) return true;
+      if (pLit) return false;
       if (ps.type === "number") {
         const pb = numericBounds(prev);
         if (!pb) return false;
@@ -506,27 +548,39 @@ function absCoveredBy(prev: Abs, next: Abs): boolean {
       const pObj = ps as { slots: Record<string, { value: Abs; optional?: boolean }>; open?: boolean };
       const nObj = ns as { slots: Record<string, { value: Abs; optional?: boolean }>; open?: boolean };
       if ((pObj.open === true) !== (nObj.open === true)) return false;
-      const pSlots = Object.entries(pObj.slots);
-      const nSlots = Object.entries(nObj.slots);
-      if (pSlots.length !== nSlots.length) return false;
-      for (const [k, slot] of nSlots) {
+      let pCount = 0;
+      let nCount = 0;
+      for (const _k in pObj.slots) pCount++;
+      for (const k in nObj.slots) {
+        nCount++;
         const p = pObj.slots[k];
+        const slot = nObj.slots[k]!;
         if (!p || Boolean(p.optional) !== Boolean(slot.optional)) return false;
         if (!absCoveredBy(p.value, slot.value)) return false;
       }
-      return true;
+      return pCount === nCount;
     }
     case "tuple": {
       const pTuple = ps as { elements: Abs[]; holes?: number[]; rest?: Abs };
       const nTuple = ns as { elements: Abs[]; holes?: number[]; rest?: Abs };
       if (pTuple.elements.length !== nTuple.elements.length) return false;
-      if (JSON.stringify(pTuple.holes ?? []) !== JSON.stringify(nTuple.holes ?? [])) return false;
+      const pHoles = pTuple.holes;
+      const nHoles = nTuple.holes;
+      if ((pHoles?.length ?? 0) !== (nHoles?.length ?? 0)) return false;
+      if (pHoles && nHoles) {
+        for (let i = 0; i < pHoles.length; i++) {
+          if (pHoles[i] !== nHoles[i]) return false;
+        }
+      }
       if (pTuple.rest === undefined || nTuple.rest === undefined) {
         if (pTuple.rest !== nTuple.rest) return false;
       } else if (!absCoveredBy(pTuple.rest, nTuple.rest)) {
         return false;
       }
-      return nTuple.elements.every((e, i) => absCoveredBy(pTuple.elements[i]!, e));
+      for (let i = 0; i < nTuple.elements.length; i++) {
+        if (!absCoveredBy(pTuple.elements[i]!, nTuple.elements[i]!)) return false;
+      }
+      return true;
     }
     default:
       return false;
@@ -541,16 +595,18 @@ function absCoveredBy(prev: Abs, next: Abs): boolean {
  * changed 为 true 时调用方应以 value 作为下一轮迭代的 head 继续求不动点。
  */
 export function widenAbsJoin(prev: Abs, next: Abs): { value: Abs; changed: boolean } {
-  if (absCoveredBy(prev, next)) return { value: prev, changed: false };
+  if (prev === next || absCoveredBy(prev, next)) return { value: prev, changed: false };
   const g: GrowthTree = diffGrowth(prev, next);
   if (g === null) {
     // 语义上无增长，但 join 可能带来表示精度（any | 0、arr(unknown) 的
     // 元素并）——只在结构键确实变化时继续，表示收敛后停。
     const joined = collapseArrSums(joinAbs(prev, next));
+    if (joined === prev) return { value: prev, changed: false };
     return { value: joined, changed: absKey(joined) !== absKey(prev) };
   }
   const joined = joinAbs(prev, next);
   const widened = collapseArrSums(widenWithPath(normalizeForWiden(joined, g), g));
+  if (widened === prev) return { value: prev, changed: false };
   return { value: widened, changed: absKey(widened) !== absKey(prev) };
 }
 
