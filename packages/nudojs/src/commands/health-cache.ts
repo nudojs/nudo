@@ -3,8 +3,8 @@
  *
  * 缓存可 JSON 化的 HealthReport 事实（不含 file 展示路径——命中时按当前
  * cwd 重新渲染；configShape 也在命中时按实时项目配置覆盖/清除）。键复用
- * `healthCacheKey`（源码/侧车/依赖/env/analysis 配置/能力档）。`--from`
- * 注入外部调用记录时调用方不查不写。
+ * `healthCacheKey`（源码/侧车/依赖/env/analysis 配置/能力档 + 默认包级
+ * 静态调用点指纹）。显式 `--from` 注入执行态调用记录时调用方不查不写。
  */
 import { dirname } from "node:path";
 import {
@@ -48,9 +48,9 @@ function isCachedHealthFile(value: unknown): value is CachedHealthFile {
 export async function prepareHealthCache(
   filePath: string,
   source: string,
-  opts: { hasRecords?: boolean } = {},
+  opts: { hasRecords?: boolean; packageCallsiteFingerprint?: string } = {},
 ): Promise<HealthCacheState> {
-  if (opts.hasRecords === true) {
+  if (opts.hasRecords === true && opts.packageCallsiteFingerprint === undefined) {
     return { disk: undefined, key: undefined, cached: undefined };
   }
   const proj = findProjectConfig(dirname(filePath));
@@ -79,6 +79,9 @@ export async function prepareHealthCache(
       maxForks: inputs.aCfg.maxForks,
       diagnostics: inputs.aCfg.diagnostics,
     },
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+      : {}),
   });
   const cached = disk.get<unknown>(key);
   return { disk, key, cached: isCachedHealthFile(cached) ? cached : undefined };

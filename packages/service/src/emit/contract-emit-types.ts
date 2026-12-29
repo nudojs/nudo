@@ -34,6 +34,8 @@ export type EmitContractOpts = {
    * 外部使用现场记录）的投影原料；缺省时仅用本文件调用点证据。
    */
   records?: CallRecord[];
+  /** Default package static callsite fingerprint (cache key dimension). */
+  packageCallsiteFingerprint?: string;
   /** 缓冲源（E5：agent/LSP 与 validate 同源）；缺省读盘 */
   source?: string;
   /** 模块装载器（buffer-aware 侧车可见）；缺省 defaultLoadModule */

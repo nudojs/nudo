@@ -17,7 +17,7 @@ import {
 import { isNudoTargetPathWithToolchain, USAGE_ERROR_CODE, type CallRecord } from "@nudojs/service";
 import { DIAG } from "@nudojs/core/internal";
 import {
-  collectDefaultExternalRecords,
+  collectDefaultExternalCallState,
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
@@ -87,14 +87,26 @@ export type FnMatchTracker = {
 async function runContractPrint(
   file: string,
   records?: CallRecord[],
-  opts?: { json?: boolean; fnNames?: string[]; all?: boolean; fnMatch?: FnMatchTracker },
+  opts?: {
+    json?: boolean;
+    fnNames?: string[];
+    all?: boolean;
+    fnMatch?: FnMatchTracker;
+    packageCallsiteFingerprint?: string;
+  },
 ): Promise<void> {
   const { contractSurface } = await import("@nudojs/service/emit");
   const filePath = resolve(file);
   const rel = relFromCwd(filePath) || filePath;
   // Bug 80：本次分析产生的装载诊断透出（不再被 contractSurface 取走丢弃）。
   const diagnostics: ContractFaceDiagnostic[] = [];
-  const entries = await contractSurface(filePath, { records, diagnostics });
+  const entries = await contractSurface(filePath, {
+    records,
+    diagnostics,
+    ...(opts?.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+      : {}),
+  });
   reportContractFaceDiagnostics(diagnostics);
 
   // Bug 101：`--fn` / `--all` 是 contract 的通用过滤项
@@ -1229,10 +1241,14 @@ export function registerContractCommand(program: Command): void {
         if (jsonMode && allPathErrors.length > 0) process.exitCode = 1;
         // 未指定 --from 时默认按目标所在 package 的静态调用点观察；显式 --from
         // 优先（即使 0 条记录也不回退）。--coverage / --lint 等早退模式不触发。
-        const effectiveRecords =
-          (opts.from?.length ?? 0) > 0
-            ? externalRecords
-            : collectDefaultExternalRecords(roots);
+        const hasExplicitFrom = (opts.from?.length ?? 0) > 0;
+        const defaultState = hasExplicitFrom
+          ? undefined
+          : collectDefaultExternalCallState(roots);
+        const effectiveRecords = hasExplicitFrom ? externalRecords : defaultState?.records;
+        const packageCallsiteFingerprint = hasExplicitFrom
+          ? undefined
+          : defaultState?.fingerprint;
         // --json：跨文件聚合层（Bug 658）——每个 root 一项，循环后**一次**打印
         const jsonEntries: ContractJsonEntry[] = [];
         // BUG-047：`--fn` 是**过滤器** ⇒ 三个分支面逐 root 零命中时只记账不报错；
@@ -1258,6 +1274,9 @@ export function registerContractCommand(program: Command): void {
                 dryRun: opts.dryRun === true,
                 exitOnDiff: opts.exitOnDiff === true,
                 records: effectiveRecords,
+                ...(packageCallsiteFingerprint !== undefined
+                  ? { packageCallsiteFingerprint }
+                  : {}),
                 fnMatch,
                 // 族 20 · Bug 667（片 C）：emit 分支的 JSON 信封由
                 // `contract-emit.ts` 消费 `opts.json`（该字段由片 C 加进 opts 类型）
@@ -1270,6 +1289,9 @@ export function registerContractCommand(program: Command): void {
               // 被解析、被接受、然后被丢弃）。
               await runContractPrint(t, effectiveRecords, {
                 json: jsonMode,
+                ...(packageCallsiteFingerprint !== undefined
+                  ? { packageCallsiteFingerprint }
+                  : {}),
                 fnNames: opts.fn ?? [],
                 all: opts.all === true,
                 fnMatch,

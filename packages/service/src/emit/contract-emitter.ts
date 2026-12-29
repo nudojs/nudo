@@ -185,6 +185,9 @@ export async function emitContract(
       ...(opts.all !== undefined ? { all: opts.all } : {}),
       ...(opts.fnNames !== undefined ? { fnNames: opts.fnNames } : {}),
       ...(opts.records !== undefined ? { records: opts.records } : {}),
+      ...(opts.packageCallsiteFingerprint !== undefined
+        ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+        : {}),
       ...(opts.source !== undefined ? { source: opts.source } : {}),
       ...(opts.loadModule !== undefined ? { loadModule: opts.loadModule } : {}),
     });

@@ -34,7 +34,7 @@ import {
   collectNudoFiles,
   resolveTargetsCollect,
   collectTargets,
-  collectPackageStaticCallRecords,
+  collectPackageStaticCallState,
   type CallRecord,
   type AnalysisResult,
   type PathError,
@@ -563,16 +563,31 @@ function probeCallsiteFile(
  * 静态扫描目标所在 package 的 usage sites，不执行使用方文件。
  * 无 package.json / 无静态可判定调用时返回 undefined（保持无外部证据基线）。
  */
+export type DefaultExternalCallState = {
+  records?: CallRecord[];
+  /** Package usage-site fingerprint for cache keys (undefined on collection failure). */
+  fingerprint?: string;
+};
+
+export function collectDefaultExternalCallState(
+  targetPaths: readonly string[],
+): DefaultExternalCallState {
+  try {
+    const state = collectPackageStaticCallState(targetPaths);
+    return {
+      ...(state.records.length > 0 ? { records: state.records } : {}),
+      fingerprint: state.fingerprint,
+    };
+  } catch {
+    // 默认发现的任何失败都不得把主命令拖垮；显式 --from 仍走可观测的路径错误面。
+    return {};
+  }
+}
+
 export function collectDefaultExternalRecords(
   targetPaths: readonly string[],
 ): CallRecord[] | undefined {
-  try {
-    const records = collectPackageStaticCallRecords(targetPaths);
-    return records.length > 0 ? records : undefined;
-  } catch {
-    // 默认发现的任何失败都不得把主命令拖垮；显式 --from 仍走可观测的路径错误面。
-    return undefined;
-  }
+  return collectDefaultExternalCallState(targetPaths).records;
 }
 
 /** --from 公共采集。`errorSink` 提供时路径错误进 sink（不设 exit），否则保持 usageError+exit。 */

@@ -44,6 +44,7 @@ export async function runContractEmit(
     dryRun: boolean;
     exitOnDiff: boolean;
     records?: CallRecord[];
+    packageCallsiteFingerprint?: string;
     /**
      * `--json` 面（族 20 · Bug 667）：**给已有 opts 类型加可选字段**
      * （不算新增导出 ⇒ 不动公开面）。action 的 emit 分支传 `json: true`
@@ -158,6 +159,9 @@ export async function runContractEmit(
     all: opts.all,
     dryRun: true,
     records: opts.records,
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+      : {}),
   });
   const sc = relFromCwd(result.sidecarPath) || result.sidecarPath;
   /**

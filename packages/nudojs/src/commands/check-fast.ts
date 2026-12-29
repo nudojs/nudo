@@ -45,6 +45,7 @@ import {
   type Dirent,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { packageUsageFingerprint } from "@nudojs/service/package-usage-fingerprint";
 import {
   CHECK_LOCATOR_VERSION,
   checkCacheFilePath,
@@ -772,6 +773,9 @@ export function planFastCachedCheck(rawArgs: readonly string[]): FastCheckOutcom
     { manifestPath: string; contractPath: string } | null
   >();
 
+  const packageCallsiteFingerprint = packageUsageFingerprint(targets, {
+    extraFiles: targets,
+  });
   const reports: CachedCheckJson[] = [];
   const cachedByPath = new Map<string, Record<string, unknown>>();
   let misses = 0;
@@ -827,6 +831,7 @@ export function planFastCachedCheck(rawArgs: readonly string[]): FastCheckOutcom
       maxForks: DEFAULT_MAX_FORKS,
       envNames: [],
       capabilityMode: DEFAULT_CAPABILITY,
+      packageCallsiteFingerprint,
     });
     const rawLocator = readUnsignedCacheEntry<unknown>(config.cacheRoot, locatorKey, abi);
     let locator: CheckLocatorEntry | undefined;

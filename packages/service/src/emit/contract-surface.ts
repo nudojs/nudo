@@ -200,6 +200,8 @@ export type ContractSurfaceOpts = {
   loadModule?: LoadModule;
   /** 跨文件调用记录（--from 采集）：implicit 展示的实参域原料 */
   records?: CallRecord[];
+  /** Default package static callsite fingerprint (cache key dimension). */
+  packageCallsiteFingerprint?: string;
   /** 打开 buffer 覆盖磁盘源码（E5：agent/LSP 与 hover 同口径） */
   source?: string;
   /**
@@ -1141,14 +1143,19 @@ async function contractSurfaceInSession(
   const analysis = await analyzeFileAsync(abs, source, undefined, opts.records, loadModule, "none");
 
   // B3：整文件 effectiveContract 表磁盘缓存（打印路径；不加速 analyze）
-  // buffer 源 / 注入 loadModule / callsites 时禁用磁盘缓存（键不含 buffer）
+  // buffer 源 / 注入 loadModule / 显式 --from（无指纹）时禁用磁盘缓存；
+  // 默认包级静态调用点证据按 usage-site 指纹入键，可安全复用。
   // openDiskCache：根目录 + 签名状态单源（nudo.cache.sign 误配置 ⇒ throw
   // DiskCacheSignError——CLI 面 contract/health 的 action 层预检先给分面
   // 错误形态，这里是库面兜底，不静默降级）
   let disk: DiskCache | undefined;
   let contractKey: string | undefined;
   let cachedTable: ContractTableJson | undefined;
-  if (!opts.loadModule && !opts.records && !fromBuffer) {
+  if (
+    !opts.loadModule &&
+    !fromBuffer &&
+    (!opts.records || opts.packageCallsiteFingerprint !== undefined)
+  ) {
     disk = openDiskCache({ config: proj?.config, projectDir: proj?.projectDir, namespace: "contract" });
     if (disk.enabled) {
       let sidecarSource: string | undefined;
@@ -1176,6 +1183,9 @@ async function contractSurfaceInSession(
           sidecarSource,
           depContents: dep.depContents,
           projectEnvNames: withBundlerConfigEnv(abs, proj?.config.env ?? []),
+          ...(opts.packageCallsiteFingerprint !== undefined
+            ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+            : {}),
         });
         cachedTable = disk.get<ContractTableJson>(contractKey);
         // 编码规则版本不符 → 整层 miss（旧表按新规则读会失真，不得当命中）

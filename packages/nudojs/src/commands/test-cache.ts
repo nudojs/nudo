@@ -8,7 +8,8 @@
  *
  * 边界：
  * - 仅 `nudo.cache` 开启时读写；
- * - `--from` / `--freeze` / `--abs` 不走缓存（外部证据/写回/观察面）；
+ * - 显式 `--from` / `--freeze` / `--abs` 不走缓存；未指定 `--from` 时的默认
+ *   包级静态调用点证据按包 usage-site 指纹入键，可安全复用缓存；
  * - 依赖指纹截断或 bare miss ⇒ 不读不写（fail-closed）；
  * - 损坏/版本不符/结构非法条目 ⇒ miss（fail-open 重算）；
  * - 继承 `nudo.cache.sign` 条目签名（`openDiskCache`）。
@@ -75,12 +76,18 @@ export async function prepareTestCache(
   source: string,
   opts: {
     from?: CallRecord[] | undefined;
+    /** Default package static callsite fingerprint (explicit --from leaves it undefined). */
+    packageCallsiteFingerprint?: string;
     hasFreeze?: boolean;
     abs?: boolean;
     alsoSynthesizeCases?: AlsoSynthesizeCases | undefined;
   },
 ): Promise<TestCacheState> {
-  if (opts.from !== undefined || opts.hasFreeze === true || opts.abs === true) {
+  if (
+    (opts.from !== undefined && opts.packageCallsiteFingerprint === undefined) ||
+    opts.hasFreeze === true ||
+    opts.abs === true
+  ) {
     return { disk: undefined, key: undefined, cached: undefined };
   }
   const proj = findProjectConfig(dirname(filePath));
@@ -111,6 +118,9 @@ export async function prepareTestCache(
     },
     ...(opts.alsoSynthesizeCases !== undefined
       ? { alsoSynthesizeCases: opts.alsoSynthesizeCases }
+      : {}),
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
       : {}),
   });
   const cached = disk.get<unknown>(key);

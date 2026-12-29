@@ -34,7 +34,7 @@ import { formatSyntaxErrorBlock, syntaxErrorInfo } from "./check-report.ts";
 import {
   applyCapabilitiesOption,
   attachTargetErrors,
-  collectDefaultExternalRecords,
+  collectDefaultExternalCallState,
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
@@ -265,6 +265,7 @@ async function runTest(
   file: string,
   opts: {
     from?: CallRecord[];
+    packageCallsiteFingerprint?: string;
     freeze?: EmitCasesOptions;
     json?: boolean;
     abs?: boolean;
@@ -319,6 +320,7 @@ async function runTest(
   }
   const cache = await prepareTestCache(filePath, source, {
     from: opts.from,
+    packageCallsiteFingerprint: opts.packageCallsiteFingerprint,
     hasFreeze: opts.freeze !== undefined,
     abs: opts.abs === true,
     ...(opts.alsoSynthesizeCases !== undefined
@@ -650,9 +652,15 @@ export function registerTestCommand(program: Command): void {
         }
         const fromErrors: PathError[] = [];
         const hasExplicitFrom = (opts.from?.length ?? 0) > 0;
+        const defaultState = hasExplicitFrom
+          ? undefined
+          : collectDefaultExternalCallState(targets);
         const externalRecords = hasExplicitFrom
           ? collectExternalRecords(opts.from ?? [], opts.json ? fromErrors : undefined)
-          : collectDefaultExternalRecords(targets);
+          : defaultState?.records;
+        const packageCallsiteFingerprint = hasExplicitFrom
+          ? undefined
+          : defaultState?.fingerprint;
         const allPathErrors = [...targetErrors, ...fromErrors];
         // 多目标 --json（非 watch）：逐文件收集 CaseJsonEnvelope，最后统一输出
         // CaseJsonMulti 信封；单目标保持裸 CaseJson 以兼容既有消费方。
@@ -760,8 +768,7 @@ export function registerTestCommand(program: Command): void {
         if (
           opts.abs !== true &&
           freeze === undefined &&
-          opts.from === undefined &&
-          externalRecords === undefined
+          opts.from === undefined
         ) {
           const signErr = diskCacheSignConfigError(targets);
           if (signErr) {
@@ -775,6 +782,9 @@ export function registerTestCommand(program: Command): void {
         const runOne = async (t: string): Promise<void> => {
           await runTest(t, {
             ...(externalRecords ? { from: externalRecords } : {}),
+            ...(packageCallsiteFingerprint !== undefined
+              ? { packageCallsiteFingerprint }
+              : {}),
             ...(freeze ? { freeze } : {}),
             json: opts.json,
             abs: opts.abs,
@@ -795,12 +805,16 @@ export function registerTestCommand(program: Command): void {
           // 裁决，且与同一磁盘状态下的全新非 watch 运行结论相反。改为
           // **每轮开跑前重采**（与 `nudo check --watch --from` 同口径）。
           let roundFrom: CallRecord[] | undefined = externalRecords;
+          let roundFingerprint: string | undefined = packageCallsiteFingerprint;
           let roundFromErrors: PathError[] = [];
           startWatch(
             paths,
             async (t: string): Promise<void> => {
               await runTest(t, {
                 ...(roundFrom ? { from: roundFrom } : {}),
+                ...(roundFingerprint !== undefined
+                  ? { packageCallsiteFingerprint: roundFingerprint }
+                  : {}),
                 ...(freeze ? { freeze } : {}),
                 json: opts.json,
                 abs: opts.abs,
@@ -825,9 +839,14 @@ export function registerTestCommand(program: Command): void {
             () => {
               envErrorSeen.clear();
               roundFromErrors = [];
-              roundFrom = opts.from?.length
-                ? collectExternalRecords(opts.from, roundFromErrors)
-                : collectDefaultExternalRecords(targets);
+              if (opts.from?.length) {
+                roundFrom = collectExternalRecords(opts.from, roundFromErrors);
+                roundFingerprint = undefined;
+              } else {
+                const state = collectDefaultExternalCallState(targets);
+                roundFrom = state.records;
+                roundFingerprint = state.fingerprint;
+              }
               if (roundFromErrors.length > 0) reportPathErrors(roundFromErrors);
             },
           );

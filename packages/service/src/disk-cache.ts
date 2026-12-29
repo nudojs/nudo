@@ -558,6 +558,11 @@ export function checkCacheKey(
       /** fork 预算（NUDO_MAX_FORKS / nudo.analysis.maxForks）——截断会 widen 结果 */
       maxForks?: number;
     };
+    /**
+     * Fingerprint of package-wide usage-site files for default static
+     * call-site discovery. Explicit `--from` evidence does not use cache.
+     */
+    packageCallsiteFingerprint?: string;
   },
 ): string {
   const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
@@ -612,6 +617,9 @@ export function checkCacheKey(
       envSeg,
       cfgSeg,
       capsSeg,
+      ...(opts.packageCallsiteFingerprint !== undefined
+        ? [`pkgcalls:${opts.packageCallsiteFingerprint}`]
+        : []),
     ].join("\0"),
   );
 }
@@ -640,6 +648,7 @@ export function testCacheKey(
       diagnostics?: string;
     };
     alsoSynthesizeCases?: boolean | readonly string[];
+    packageCallsiteFingerprint?: string;
   },
 ): string {
   const also =
@@ -656,6 +665,9 @@ export function testCacheKey(
     ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
     ...(opts.analysisCfg !== undefined
       ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
       : {}),
   });
   return sha256Hex(
@@ -685,6 +697,7 @@ export function healthCacheKey(
       maxForks?: number;
       diagnostics?: string;
     };
+    packageCallsiteFingerprint?: string;
   },
 ): string {
   const base = checkCacheKey(filePath, source, {
@@ -695,6 +708,9 @@ export function healthCacheKey(
     ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
     ...(opts.analysisCfg !== undefined
       ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
       : {}),
   });
   return sha256Hex(
@@ -727,6 +743,7 @@ export function contractEmitCacheKey(
     mode: "add" | "update";
     all?: boolean;
     fnNames?: readonly string[];
+    packageCallsiteFingerprint?: string;
   },
 ): string {
   const base = checkCacheKey(filePath, source, {
@@ -737,6 +754,9 @@ export function contractEmitCacheKey(
     ...(opts.projectEnvNames !== undefined ? { projectEnvNames: opts.projectEnvNames } : {}),
     ...(opts.analysisCfg !== undefined
       ? { analysisCfg: { ...opts.analysisCfg, entryThrows: "off", ignoreThrows: "" } }
+      : {}),
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
       : {}),
   });
   return sha256Hex(
@@ -823,6 +843,7 @@ export function contractCacheKey(
     sidecarSource?: string | undefined;
     depContents?: Array<{ path: string; content: string | null }>;
     projectEnvNames?: string[];
+    packageCallsiteFingerprint?: string;
   },
 ): string {
   const rootKey = opts.projectDir ? stablePathKey(opts.projectDir) : undefined;
@@ -850,6 +871,9 @@ export function contractCacheKey(
       sidecarSeg,
       depSeg,
       envSeg,
+      ...(opts.packageCallsiteFingerprint !== undefined
+        ? [`pkgcalls:${opts.packageCallsiteFingerprint}`]
+        : []),
     ].join("\0"),
   );
 }

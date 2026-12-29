@@ -48,7 +48,7 @@ import {
 import { shouldEmitGha } from "../check-ci-flags.ts";
 import {
   attachTargetErrors,
-  collectDefaultExternalRecords,
+  collectDefaultExternalCallState,
   collectExternalRecords,
   collectTargets,
   diskCacheSignConfigError,
@@ -213,6 +213,7 @@ export function startCheckWatch(
   opts: CheckWatchOptions,
 ): () => void {
   let roundFrom: CallRecord[] | undefined;
+  let roundFingerprint: string | undefined;
   let roundFromErrors: PathError[] = [];
   /**
    * ABS-18：watch 会话内的注入对象复用（跨轮、跨文件）。键 = 分析输入身份，
@@ -229,7 +230,12 @@ export function startCheckWatch(
         // stderr 已报「Callsite file not found」而信封仍写 ok:true + exit 0）。
         await runCheckJsonFace(
           t,
-          { ...opts.shared, from: roundFrom, injectionCache },
+          {
+            ...opts.shared,
+            from: roundFrom,
+            packageCallsiteFingerprint: roundFingerprint,
+            injectionCache,
+          },
           roundFromErrors,
         );
         if (roundFromErrors.length > 0) process.exitCode = 1;
@@ -238,6 +244,7 @@ export function startCheckWatch(
       await runCheck(t, {
         ...opts.shared,
         from: roundFrom,
+        packageCallsiteFingerprint: roundFingerprint,
         injectionCache,
         ...(opts.humanMode
           ? { batchProbe: freshBatchProbe(), onboardingFinal: true }
@@ -251,9 +258,14 @@ export function startCheckWatch(
       // 每轮开跑前重采调用点证据（onRoundStart 在 startWatch 的轮首 exit 复位
       // 之前跑 ⇒ 这里的 exit 写入会被复位吃掉，故 exit 只在 runner 里落）
       roundFromErrors = [];
-      roundFrom = opts.from?.length
-        ? collectExternalRecords(opts.from, roundFromErrors)
-        : collectDefaultExternalRecords(opts.defaultTargets ?? []);
+      if (opts.from?.length) {
+        roundFrom = collectExternalRecords(opts.from, roundFromErrors);
+        roundFingerprint = undefined;
+      } else {
+        const state = collectDefaultExternalCallState(opts.defaultTargets ?? []);
+        roundFrom = state.records;
+        roundFingerprint = state.fingerprint;
+      }
       if (roundFromErrors.length > 0) reportPathErrors(roundFromErrors);
     },
   );
@@ -709,10 +721,12 @@ export async function runCheckCommand(
             : undefined;
         // 未指定 --from 时默认按目标所在 package 做静态调用点发现；显式 --from
         // （即使零记录）优先，不回退到包级静态面。
-        const defaultRecords =
+        const defaultState =
           !hasExplicitFrom && !opts.watch
-            ? collectDefaultExternalRecords(targets)
+            ? collectDefaultExternalCallState(targets)
             : undefined;
+        const defaultRecords = defaultState?.records;
+        const defaultFingerprint = defaultState?.fingerprint;
         const effectiveRecords = hasExplicitFrom ? externalRecords : defaultRecords;
         if (humanSummary && fromErrors.length > 0) reportPathErrors(fromErrors);
         const allPathErrors = [...targetErrors, ...fromErrors];
@@ -760,6 +774,8 @@ export async function runCheckCommand(
 
         const shared: {
           from?: CallRecord[];
+          /** Default package static callsite fingerprint (cache key dimension). */
+          packageCallsiteFingerprint?: string;
           /**
            * `--from` **现场文件路径**（Bug 643）：调用点义务的静态证据源。
            *
@@ -787,6 +803,9 @@ export async function runCheckCommand(
           lint?: boolean;
         } = {
           from: effectiveRecords,
+          ...(defaultFingerprint !== undefined
+            ? { packageCallsiteFingerprint: defaultFingerprint }
+            : {}),
           // Bug 643：`--from` 的**路径**与执行态记录是两条通道，不可混用——
           // 这里传的是 CLI 的 `--from` 路径数组（`string[]`），
           // `externalRecords` 才是塌缩后的执行态记录。
@@ -876,9 +895,9 @@ export async function runCheckCommand(
           // （rt.ts + body-fn.ts：48776 vs 48776）。目标之间复位分析会话，
           // 让每个目标从与单跑相同的空缓存出发；单目标 / watch 不复位
           // （watch 跨轮复用是其增量语义）。
-          // 包级静态调用点证据是本轮新输入；旧快缓存报告未必含它 ⇒ 有任何默认
-          // 记录时退回完整 runCheck（与显式 --from 不走缓存同口径）。
-          const fastCached = defaultRecords !== undefined ? undefined : fastPlan?.cached;
+          // Fast plan already validated the package callsite fingerprint in its
+          // locator key; validated hits can be reused with default static records.
+          const fastCached = fastPlan?.cached;
           await withDepFingerprintEpoch(async () => {
             for (let i = 0; i < targets.length; i++) {
               const target = targets[i]!;

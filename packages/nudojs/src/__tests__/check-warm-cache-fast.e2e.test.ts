@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { runCliTsx as runCli, cliEntry, repoRoot, writeSrcTsconfig } from "./helpers/run-cli.ts";
 import { tmpProject, writeTmpFile } from "./helpers/tmp-project.ts";
 import { planFastCachedCheck } from "../commands/check-fast.ts";
@@ -319,7 +319,7 @@ describe("check warm-cache --json fast path", () => {
     expect(warm.stdout).toBe(cold.stdout);
   });
 
-  it("reuses validated hits in a partial batch when one leaf file changes", () => {
+  it("invalidates package usage-site caches conservatively when one leaf file changes", () => {
     const fileOf = (name: string, body: string) => ({
       [`src/${name}.js`]: `export function ${name}(x) {\n  return x + ${body};\n}\n`,
       [`src/${name}.nudo.js`]: `import { fn, number } from "@nudojs/core";\n\nexport const ${name} = fn({ x: number() }, number());\n`,
@@ -347,11 +347,9 @@ describe("check warm-cache --json fast path", () => {
       const outcome = planFastCachedCheck(["check", "src", "--json"]);
       expect(outcome.handled).toBe(false);
       if (outcome.handled) return;
-      expect(outcome.plan?.targets.map((t) => basename(t))).toEqual(["a.js", "b.js", "c.js"]);
-      expect([...(outcome.plan?.cached.keys() ?? [])].map((t) => basename(t))).toEqual([
-        "a.js",
-        "b.js",
-      ]);
+      // The package-wide usage-site fingerprint changed with c.js, so sibling
+      // cached reports are not reused; the full command recomputes all targets.
+      expect(outcome.plan?.cached.size ?? 0).toBe(0);
       // Quiet / watch / fix invocations are outside the partial-plan surface.
       const planOf = (args: string[]) => {
         const o = planFastCachedCheck(args);
@@ -362,10 +360,7 @@ describe("check warm-cache --json fast path", () => {
       const summaryJsonPlan = planFastCachedCheck(["check", "src", "--json", "--summary"]);
       expect(summaryJsonPlan.handled).toBe(false);
       if (summaryJsonPlan.handled) return;
-      expect([...(summaryJsonPlan.plan?.cached.keys() ?? [])].map((t) => basename(t))).toEqual([
-        "a.js",
-        "b.js",
-      ]);
+      expect([...(summaryJsonPlan.plan?.cached.keys() ?? [])]).toEqual([]);
       expect(planOf(["check", "src", "--watch"])).toBeUndefined();
       expect(planOf(["check", "src", "--fix"])).toBeUndefined();
     } finally {
@@ -448,9 +443,9 @@ describe("check warm-cache --json fast path", () => {
       const outcome = planFastCachedCheck(["check", "src", "--json"]);
       expect(outcome.handled).toBe(false);
       if (outcome.handled) return;
-      expect([...(outcome.plan?.cached.keys() ?? [])].map((t) => basename(t))).toEqual([
-        "other.js",
-      ]);
+      // A changed package source changes the package usage-site fingerprint,
+      // so the conservative fast path does not reuse sibling reports.
+      expect([...(outcome.plan?.cached.keys() ?? [])]).toEqual([]);
     } finally {
       process.chdir(prevCwd);
     }

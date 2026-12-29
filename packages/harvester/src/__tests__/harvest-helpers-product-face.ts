@@ -19,6 +19,13 @@ export const repoRoot = new URL("../../../../", import.meta.url).pathname.replac
 export function makeWorkDir(tag: string): string {
   const dir = join(repoRoot, "tmp", `harvest-bug-${tag}-${process.pid}-${Date.now()}`);
   mkdirSync(dir, { recursive: true });
+  // Isolate the fixture as its own package: default package-wide static
+  // call-site discovery must not walk up into the repository root package.
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "harvest-fixture", private: true, type: "module" }),
+    "utf-8",
+  );
   return dir;
 }
 

@@ -78,6 +78,8 @@ export type CheckLocatorKeyInput = {
   maxForks: number;
   envNames: readonly string[];
   capabilityMode: string;
+  /** Default package static callsite fingerprint (cache key dimension). */
+  packageCallsiteFingerprint?: string;
 };
 
 export function sha256Hex(data: string | Buffer): string {
@@ -107,6 +109,9 @@ export function checkLocatorKey(input: CheckLocatorKeyInput): string {
       String(input.maxForks),
       [...input.envNames].sort().join(","),
       input.capabilityMode,
+      ...(input.packageCallsiteFingerprint !== undefined
+        ? [`pkgcalls:${input.packageCallsiteFingerprint}`]
+        : []),
     ].join("\0"),
   );
 }

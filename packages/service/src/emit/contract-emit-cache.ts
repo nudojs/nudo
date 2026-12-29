@@ -1,9 +1,10 @@
 /**
  * `contract --emit` 直写分支磁盘缓存（L1，design-persistent-cache）：缓存
  * `emitContract` 的可序列化结果（含 `finalContent`/`diff`/台账/诊断），命中时
- * 跳过分析器与投影自检；仅默认磁盘 loader + 无 `--from` / 缓冲源时启用。
- * 结果随输入（源码/侧车/依赖/env/配置/选项/cwd）内容寻址；损坏或结构非法
- * fail-open 重算。非 dryRun 命中时由本模块补执行原子写盘，保持写盘副作用。
+ * 跳过分析器与投影自检；仅默认磁盘 loader + 无显式 `--from` / 缓冲源时启用。
+ * 默认包级静态调用点证据通过包 usage-site 指纹进入键（显式 `--from` 仍不走
+ * 缓存）；结果随输入（源码/侧车/依赖/env/配置/选项/cwd）内容寻址；损坏或
+ * 结构非法 fail-open 重算。非 dryRun 命中时由本模块补执行原子写盘，保持写盘副作用。
  */
 import { dirname, resolve } from "node:path";
 import { extractFileEnvNames } from "@nudojs/core";
@@ -74,12 +75,13 @@ export async function prepareEmitCache(
     all?: boolean;
     fnNames?: string[];
     records?: unknown;
+    packageCallsiteFingerprint?: string;
     source?: string;
     loadModule?: unknown;
   },
 ): Promise<EmitCacheState> {
   if (
-    opts.records !== undefined ||
+    (opts.records !== undefined && opts.packageCallsiteFingerprint === undefined) ||
     opts.source !== undefined ||
     opts.loadModule !== undefined
   ) {
@@ -132,6 +134,9 @@ export async function prepareEmitCache(
     mode: opts.mode,
     ...(opts.all !== undefined ? { all: opts.all } : {}),
     ...(opts.fnNames !== undefined ? { fnNames: opts.fnNames } : {}),
+    ...(opts.packageCallsiteFingerprint !== undefined
+      ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+      : {}),
   });
   const rawCached = disk.get<unknown>(key);
   return {

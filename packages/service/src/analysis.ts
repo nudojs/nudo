@@ -73,5 +73,15 @@ export {
 
 export {
   collectPackageStaticCallRecords,
+  collectPackageStaticCallState,
   packageRootOf,
+  type PackageStaticCallState,
 } from "./static-callsites.ts";
+
+export {
+  packageUsageFingerprint,
+  packageUsageSnapshot,
+  type PackageUsageFingerprintOpts,
+  type PackageUsageScopeConfig,
+  type PackageUsageSnapshot,
+} from "./package-usage-fingerprint.ts";

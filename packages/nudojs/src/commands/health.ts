@@ -31,7 +31,7 @@ import {
 import { prepareHealthCache, storeHealthCache } from "./health-cache.ts";
 import {
   applyCapabilitiesOption,
-  collectDefaultExternalRecords,
+  collectDefaultExternalCallState,
   collectExternalRecords,
   emitJsonDoc,
   externalAbsCallRecords,
@@ -229,7 +229,11 @@ function witnessDrift(
   return { added, removed, changed };
 }
 
-async function healthFile(filePath: string, records?: CallRecord[]): Promise<HealthReport> {
+async function healthFile(
+  filePath: string,
+  records?: CallRecord[],
+  packageCallsiteFingerprint?: string,
+): Promise<HealthReport> {
   const report: HealthReport = { file: displayPathOf(filePath), functions: 0, entryOnly: 0, uncovered: [] };
   let source: string;
   try {
@@ -240,6 +244,7 @@ async function healthFile(filePath: string, records?: CallRecord[]): Promise<Hea
   }
   const cache = await prepareHealthCache(filePath, source, {
     hasRecords: records !== undefined,
+    ...(packageCallsiteFingerprint !== undefined ? { packageCallsiteFingerprint } : {}),
   });
   if (cache.cached) {
     const cachedReport: HealthReport = {
@@ -822,13 +827,17 @@ async function runHealth(
   }
   // 未指定 --from 时默认按目标 package 的静态调用点观察；显式 --from 优先
   // （即使 0 条记录也不回退到包级静态面）。
-  const effectiveRecords = hasExplicitFrom
-    ? externalRecords
-    : collectDefaultExternalRecords(files);
+  const defaultState = hasExplicitFrom
+    ? undefined
+    : collectDefaultExternalCallState(files);
+  const effectiveRecords = hasExplicitFrom ? externalRecords : defaultState?.records;
+  const packageCallsiteFingerprint = hasExplicitFrom
+    ? undefined
+    : defaultState?.fingerprint;
   beginDepFingerprintEpoch();
   try {
     for (const filePath of files) {
-      reports.push(await healthFile(filePath, effectiveRecords));
+      reports.push(await healthFile(filePath, effectiveRecords, packageCallsiteFingerprint));
     }
   } finally {
     endDepFingerprintEpoch();

@@ -93,6 +93,74 @@ describe("default package-wide static call-site collection", () => {
     expect(text).not.toContain("price: 9");
   }, 60000);
 
+  it("check cache invalidates when package usage-site changes", () => {
+    const dir = fixture({
+      "package.json": JSON.stringify({
+        name: "fx",
+        private: true,
+        type: "module",
+        nudo: { cache: true },
+      }),
+      "src/order.js": "export function orderTotal(price, qty, coupon = 0) { return price * qty - coupon; }\n",
+      "src/order.nudo.js": SIDECAR.replace("price: number()", "price: number().gt(0)"),
+      "test/usage.js": [
+        "import { orderTotal } from '../src/order.js';",
+        "orderTotal(2, 3);",
+        "",
+      ].join("\n"),
+    });
+    const first = runCliTsx(["check", "src/order.js", "--json"], { cwd: dir });
+    expect(first.status, first.stderr).toBe(0);
+
+    writeFileSync(
+      join(dir, "test", "usage.js"),
+      [
+        "import { orderTotal } from '../src/order.js';",
+        "orderTotal(-1, 3);",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const second = runCliTsx(["check", "src/order.js", "--json"], { cwd: dir });
+    expect(second.status).toBe(1);
+    const doc = JSON.parse(second.stdout) as { issues?: Array<{ code: string }> };
+    expect(doc.issues?.map((i) => i.code)).toContain("nudo:contract-domain-exceeds");
+  }, 60000);
+
+  it("test cache invalidates when package usage-site changes", () => {
+    const dir = fixture({
+      "package.json": JSON.stringify({
+        name: "fx",
+        private: true,
+        type: "module",
+        nudo: { cache: true },
+      }),
+      "src/order.js": "export function orderTotal(price, qty, coupon = 0) { return price * qty - coupon; }\n",
+      "test/usage.js": [
+        "import { orderTotal } from '../src/order.js';",
+        "orderTotal(2, 3);",
+        "",
+      ].join("\n"),
+    });
+    const first = runCliTsx(["test", "src/order.js", "--json"], { cwd: dir });
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.stdout).toContain('"result": "6"');
+
+    writeFileSync(
+      join(dir, "test", "usage.js"),
+      [
+        "import { orderTotal } from '../src/order.js';",
+        "orderTotal(4, 5);",
+        "",
+      ].join("\n"),
+      "utf-8",
+    );
+    const second = runCliTsx(["test", "src/order.js", "--json"], { cwd: dir });
+    expect(second.status, second.stderr).toBe(0);
+    expect(second.stdout).toContain('"result": "20"');
+    expect(second.stdout).not.toContain('"result": "6"');
+  }, 60000);
+
   it("explicit --from still works and does not fall back to package static records", () => {
     const dir = fixture({
       "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),

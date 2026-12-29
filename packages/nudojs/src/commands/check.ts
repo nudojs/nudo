@@ -336,6 +336,8 @@ export type RunCheckOptions = {
   /** 多文件 --json：收集 CheckJson，不在本函数内打印 / 设 exit */
   jsonCollect?: CheckJson[];
   from?: CallRecord[];
+  /** Default package static callsite fingerprint (cache key dimension). */
+  packageCallsiteFingerprint?: string;
   /**
    * `--from` **现场文件路径**（Bug 643）：调用点义务的静态证据源。
    *
@@ -593,7 +595,12 @@ function expectedEnvPaths(envs: EnvAssembly): Set<string> {
 async function loadCheckCache(
   filePath: string,
   source: string,
-  opts: GateCliOptions & { from?: CallRecord[]; verbose?: boolean; abs?: boolean },
+  opts: GateCliOptions & {
+    from?: CallRecord[];
+    packageCallsiteFingerprint?: string;
+    verbose?: boolean;
+    abs?: boolean;
+  },
 ): Promise<CheckCacheState> {
   const checkDir = dirname(filePath);
   const projectSetup = getBatchMemo(
@@ -645,7 +652,9 @@ async function loadCheckCache(
     const hasBareMiss = (dep.depContents ?? []).some((d) => d.content == null);
     useDisk = shouldUseDiskCache({
       diskEnabled: true,
-      hasFrom: !!opts.from,
+      // Explicit --from evidence is uncached; default package static records
+      // are fingerprinted into the cache key and may reuse disk cache.
+      hasFrom: !!opts.from && opts.packageCallsiteFingerprint === undefined,
       depTruncated: dep.truncated,
       hasBareMiss,
     });
@@ -719,6 +728,9 @@ async function loadCheckCache(
             ignoreThrows: ignoreThrows.join(","),
             maxForks: aCfg.maxForks,
           },
+          ...(opts.packageCallsiteFingerprint !== undefined
+            ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+            : {}),
         })
     : undefined;
   let locatorKey: string | undefined;
@@ -754,6 +766,9 @@ async function loadCheckCache(
         maxForks: aCfg.maxForks,
         envNames: envs.allEnvNames,
         capabilityMode: getCapabilityMode(),
+        ...(opts.packageCallsiteFingerprint !== undefined
+          ? { packageCallsiteFingerprint: opts.packageCallsiteFingerprint }
+          : {}),
       });
       locatorDepContents = depContentsForKey.map((d) => ({ path: d.path, content: d.content }));
     } catch {

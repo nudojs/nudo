@@ -7,8 +7,8 @@
  * evaluates statically known arguments, and evaluates only the target export
  * with those arguments to obtain its result domain.
  */
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   evalExprAbs,
   formatAbs,
@@ -19,9 +19,16 @@ import { defaultExportLocalName } from "@nudojs/core/internal";
 import { parse } from "@nudojs/parser";
 import { buildAbsImportLocalMap, resolveExportSite } from "./analyzer-abs-eval.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
+import { analysisConfig, findProjectConfig } from "./evaluator/config.ts";
 import { tryEvalCallFull } from "./eval-run.ts";
+import {
+  packageRootOf,
+  packageUsageSnapshot,
+} from "./package-usage-fingerprint.ts";
 import { collectNudoFiles } from "./targets.ts";
 import type { CallSiteRecord } from "./analyzer-orchestrate-calls.ts";
+
+export { packageRootOf };
 
 type AnyNode = {
   type?: string;
@@ -46,42 +53,6 @@ function normalizePath(p: string): string {
     return realpathSync(resolve(p));
   } catch {
     return resolve(p);
-  }
-}
-
-/**
- * Nearest package directory for a file; undefined if the file is not in a package.
- *
- * A nested package.json that only carries `{ "type": "module" }` (common ESM
- * marker inside `src/`) is not a package boundary on its own: keep walking
- * until a manifest with a `name` or `nudo` key, then fall back to the nearest
- * package.json when none qualifies.
- */
-export function packageRootOf(filePath: string): string | undefined {
-  let dir = dirname(resolve(filePath));
-  let first: string | undefined;
-  while (true) {
-    const pkgPath = join(dir, "package.json");
-    if (existsSync(pkgPath)) {
-      first ??= dir;
-      try {
-        const parsed = JSON.parse(readFileSync(pkgPath, "utf-8")) as unknown;
-        if (
-          parsed !== null &&
-          typeof parsed === "object" &&
-          !Array.isArray(parsed) &&
-          (typeof (parsed as { name?: unknown }).name === "string" ||
-            Object.prototype.hasOwnProperty.call(parsed, "nudo"))
-        ) {
-          return dir;
-        }
-      } catch {
-        // malformed manifest still marks a boundary candidate; keep looking for a named one
-      }
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return first;
-    dir = parent;
   }
 }
 
@@ -227,11 +198,26 @@ function resolveCallee(
  * - Arguments must be statically known (literals, literals composites, const
  *   initializers); dynamic calls are left out instead of inventing `unknown`.
  */
-export function collectPackageStaticCallRecords(
+export type PackageStaticCallState = {
+  records: CallSiteRecord[];
+  /** Fingerprint of package usage-site files; safe to include in cache keys. */
+  fingerprint: string;
+};
+
+export function collectPackageStaticCallState(
   targetPaths: readonly string[],
-): CallSiteRecord[] {
+): PackageStaticCallState {
   const targets = [...new Set(targetPaths.map(normalizePath))];
-  if (targets.length === 0) return [];
+  const snapshot = packageUsageSnapshot(targets, {
+    extraFiles: targets,
+    configForRoot: (root) => {
+      const cfg = analysisConfig(findProjectConfig(root)?.config);
+      return { include: cfg.include, exclude: cfg.exclude };
+    },
+  });
+  if (targets.length === 0) {
+    return { records: [], fingerprint: snapshot.fingerprint };
+  }
   const targetSet = new Set(targets);
 
   const packageRoots = [...new Set(
@@ -239,10 +225,13 @@ export function collectPackageStaticCallRecords(
       .map((p) => packageRootOf(p))
       .filter((p): p is string => p !== undefined),
   )].sort();
-  if (packageRoots.length === 0) return [];
+  if (packageRoots.length === 0) {
+    return { records: [], fingerprint: snapshot.fingerprint };
+  }
 
   // Read cache: one read per file; target AST/source reused for evaluation.
-  const sources = new Map<string, string>();
+  // Snapshot already read package source files while computing the fingerprint.
+  const sources = snapshot.sources;
   const readSource = (p: string): string | undefined => {
     const cached = sources.get(p);
     if (cached !== undefined) return cached;
@@ -326,6 +315,10 @@ export function collectPackageStaticCallRecords(
       const resolved = resolveCallee(callee, filePath, imports, localExports, scope);
       if (!resolved) return;
       if (!targetSet.has(normalizePath(resolved.targetModule))) return;
+      // Calls inside the target module itself are already collected by the
+      // local analyzer. Re-injecting them as "external" records would duplicate
+      // diagnostics and mislabel local evidence as external.
+      if (normalizePath(filePath) === normalizePath(resolved.targetModule)) return;
       const argsRaw = (node.arguments as unknown[] | undefined) ?? [];
       const argAbs: Abs[] = [];
       for (const arg of argsRaw) {
@@ -444,5 +437,11 @@ export function collectPackageStaticCallRecords(
     if (program) visit(program, moduleScope, true);
   }
 
-  return records;
+  return { records, fingerprint: snapshot.fingerprint };
+}
+
+export function collectPackageStaticCallRecords(
+  targetPaths: readonly string[],
+): CallSiteRecord[] {
+  return collectPackageStaticCallState(targetPaths).records;
 }
