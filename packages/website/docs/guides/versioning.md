@@ -14,12 +14,12 @@ Nudo is a pnpm monorepo that publishes **per-package** versions via [changesets]
 | Package | Line | Upgrade rule |
 |---------|------|----------------|
 | `@nudojs/core` | **1.x**(1.24.0) | SemVer: breaking → major |
-| `@nudojs/service` | **1.x**(1.17.1) | SemVer: breaking → major |
-| `nudojs` | **1.x**(1.12.1) | SemVer: breaking → major |
+| `@nudojs/service` | **1.x**(1.17.2) | SemVer: breaking → major |
+| `nudojs` | **1.x**(1.12.2) | SemVer: breaking → major |
 | `@nudojs/parser` | **1.x**(1.6.1) | SemVer: breaking → major. 2.0.0 was published by mistake and withdrawn; the planned breaking release will land as an explicitly confirmed major (see the gate note under Changesets) |
-| `@nudojs/lsp` | **1.x**(1.12.2) | SemVer: breaking → major. Freeze inventory: `packages/lsp/PUBLIC_API.md` |
+| `@nudojs/lsp` | **1.x**(1.12.3) | SemVer: breaking → major. Freeze inventory: `packages/lsp/PUBLIC_API.md` |
 | `@nudojs/env` / `@nudojs/harvester` | 0.x(0.6.0 / 0.6.12) | Minor may break; pin a minor for stable IDE/CI analysis. Handwritten env wins on overlapping modules/exports (`mergeHarvestUnderEnv`) |
-| `vite-plugin-nudo` | 0.x(0.7.15) | Minor may break |
+| `vite-plugin-nudo` | 0.x(0.7.16) | Minor may break |
 | `nudo-vscode` | Marketplace | Follow extension release notes; align bundled lsp before packaging (`packages/vscode/RELEASE_CHECKLIST.md`) |
 <!-- NUDO-VERSIONS:END -->
 

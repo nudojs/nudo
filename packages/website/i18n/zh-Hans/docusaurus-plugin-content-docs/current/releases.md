@@ -13,14 +13,14 @@ toc_max_heading_level: 2
 | 包 | 当前版本 |
 |----|----------|
 | `@nudojs/core` | 1.24.0 |
-| `@nudojs/service` | 1.17.1 |
-| `nudojs (CLI)` | 1.12.1 |
+| `@nudojs/service` | 1.17.2 |
+| `nudojs (CLI)` | 1.12.2 |
 | `@nudojs/parser` | 1.6.1 |
-| `@nudojs/lsp` | 1.12.2 |
+| `@nudojs/lsp` | 1.12.3 |
 | `@nudojs/env` | 0.6.0 |
 | `@nudojs/harvester` | 0.6.12 |
-| `vite-plugin-nudo` | 0.7.15 |
-| `nudo-vscode` | 0.3.70 |
+| `vite-plugin-nudo` | 0.7.16 |
+| `nudo-vscode` | 0.3.71 |
 
 **按包跳转:** [`@nudojs/core`](#pkg-core) · [`@nudojs/service`](#pkg-service) · [`nudojs (CLI)`](#pkg-nudojs) · [`@nudojs/parser`](#pkg-parser) · [`@nudojs/lsp`](#pkg-lsp) · [`@nudojs/env`](#pkg-env) · [`@nudojs/harvester`](#pkg-harvester) · [`vite-plugin-nudo`](#pkg-vite-plugin) · [`nudo-vscode`](#pkg-vscode)
 
@@ -193,28 +193,27 @@ toc_max_heading_level: 2
 
 更早版本（70）→ [完整发布历史](./releases-history.md#pkg-core)
 
-## @nudojs/service 1.17.1 {#pkg-service}
+## @nudojs/service 1.17.2 {#pkg-service}
 
-## 1.17.1
-
-### Patch Changes
-
-- b261a55: Trimmed default package-wide static call-site discovery so it parses only usage-site files whose imports can reach a target (re-exporting barrels and files with hops outside the observable set stay reachable, resolved with the scanner's own resolver), and stopped hashing/scanning generated output (any line over 2000 chars, e.g. bundles) or sources over 1 MiB (`NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`, `NUDO_PACKAGE_USAGE_MAX_BYTES`). Call-site records are unchanged; `check` / `test` / `contract` / `health` on a file in a large package no longer parses the whole package on each invocation.
-
-更早版本（75）→ [完整发布历史](./releases-history.md#pkg-service)
-
-## nudojs (CLI) 1.12.1 {#pkg-nudojs}
-
-## 1.12.1
+## 1.17.2
 
 ### Patch Changes
 
-- 6d9fbe5: Declared `@babel/core` as a dependency of `nudojs` (same range as `@nudojs/service`), which the CLI bundle loads at runtime via `createRequire` to read a project's Babel config. Without the declaration, `nudo check` on a project with a Babel config failed with `Cannot find module '@babel/core'` wherever the package was not hoisted next to the CLI, and default package-wide discovery was silently skipped in those layouts.
-- b261a55: Trimmed default package-wide static call-site discovery so it parses only usage-site files whose imports can reach a target (re-exporting barrels and files with hops outside the observable set stay reachable, resolved with the scanner's own resolver), and stopped hashing/scanning generated output (any line over 2000 chars, e.g. bundles) or sources over 1 MiB (`NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`, `NUDO_PACKAGE_USAGE_MAX_BYTES`). Call-site records are unchanged; `check` / `test` / `contract` / `health` on a file in a large package no longer parses the whole package on each invocation.
-- Updated dependencies [b261a55]
-  - @nudojs/service@1.17.1
+- 9d39d23: Default package-wide static call-site discovery is now opt-in on a `nudo` key in `package.json`: the nearest `nudo`-keyed manifest (inheritable from a monorepo root, the same project boundary as nudo configuration) must hold a usable `nudo` object. Without it, `check` / `test` / `contract` / `health` analyze only the named targets and `--from <paths…>` supplies usage-site evidence explicitly — a stray `package.json` in a scratch or temp directory no longer turns its parent directory into a scan root. Package boundary detection now ignores manifests without a `name` or `nudo` key instead of falling back to the nearest manifest, and every discovery walk stops after 100,000 directory entries with a stderr diagnostic; sources over 1 MiB or with lines over 2000 characters stay skipped.
 
-更早版本（72）→ [完整发布历史](./releases-history.md#pkg-nudojs)
+更早版本（76）→ [完整发布历史](./releases-history.md#pkg-service)
+
+## nudojs (CLI) 1.12.2 {#pkg-nudojs}
+
+## 1.12.2
+
+### Patch Changes
+
+- 9d39d23: Default package-wide static call-site discovery is now opt-in on a `nudo` key in `package.json`: the nearest `nudo`-keyed manifest (inheritable from a monorepo root, the same project boundary as nudo configuration) must hold a usable `nudo` object. Without it, `check` / `test` / `contract` / `health` analyze only the named targets and `--from <paths…>` supplies usage-site evidence explicitly — a stray `package.json` in a scratch or temp directory no longer turns its parent directory into a scan root. Package boundary detection now ignores manifests without a `name` or `nudo` key instead of falling back to the nearest manifest, and every discovery walk stops after 100,000 directory entries with a stderr diagnostic; sources over 1 MiB or with lines over 2000 characters stay skipped.
+- Updated dependencies [9d39d23]
+  - @nudojs/service@1.17.2
+
+更早版本（73）→ [完整发布历史](./releases-history.md#pkg-nudojs)
 
 ## @nudojs/parser 1.6.1 {#pkg-parser}
 
@@ -272,16 +271,16 @@ toc_max_heading_level: 2
 
 更早版本（69）→ [完整发布历史](./releases-history.md#pkg-parser)
 
-## @nudojs/lsp 1.12.2 {#pkg-lsp}
+## @nudojs/lsp 1.12.3 {#pkg-lsp}
 
-## 1.12.2
+## 1.12.3
 
 ### Patch Changes
 
-- Updated dependencies [b261a55]
-  - @nudojs/service@1.17.1
+- Updated dependencies [9d39d23]
+  - @nudojs/service@1.17.2
 
-更早版本（76）→ [完整发布历史](./releases-history.md#pkg-lsp)
+更早版本（77）→ [完整发布历史](./releases-history.md#pkg-lsp)
 
 ## @nudojs/env 0.6.0 {#pkg-env}
 
@@ -405,16 +404,16 @@ toc_max_heading_level: 2
 
 更早版本（70）→ [完整发布历史](./releases-history.md#pkg-harvester)
 
-## vite-plugin-nudo 0.7.15 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.16 {#pkg-vite-plugin}
 
-## 0.7.15
+## 0.7.16
 
 ### Patch Changes
 
-- Updated dependencies [b261a55]
-  - @nudojs/service@1.17.1
+- Updated dependencies [9d39d23]
+  - @nudojs/service@1.17.2
 
-更早版本（75）→ [完整发布历史](./releases-history.md#pkg-vite-plugin)
+更早版本（76）→ [完整发布历史](./releases-history.md#pkg-vite-plugin)
 
 ## nudo-vscode 0.3.7 {#pkg-vscode}
 
