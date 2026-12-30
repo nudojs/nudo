@@ -98,7 +98,18 @@ function strengthenLeaf(a: Abs, spec: InvariantSpec): Abs {
 
 /** 按 path 下钻强化（结构不匹配 → 原样，spec 不适用） */
 function drill(v: Abs, path: InvariantSpec["path"], spec: InvariantSpec): Abs {
-  if (path.length === 0) return strengthenLeaf(v, spec);
+  if (path.length === 0) {
+    if (v.shape.k === "sum") {
+      let changed = false;
+      const members = v.shape.members.map((m) => {
+        const w = drill(m, path, spec);
+        if (w !== m) changed = true;
+        return w;
+      });
+      return changed ? abs({ k: "sum", members }, undefined, undefined, v.conf) : v;
+    }
+    return strengthenLeaf(v, spec);
+  }
   const [step, ...rest] = path;
   const s = v.shape;
   if (step.k === "idx") {

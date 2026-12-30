@@ -80,8 +80,9 @@ export function rg(content) {
     // 每臂元素恒 string（无 undefined 臂）
     expect(sigOf(r, "rg")).not.toContain("undefined");
     expect(sigOf(r, "rg")).toContain("[]");
-    // 置信度证据改看 `sig.conf`（`display` 自 起不再带 `#conf` 段）
-    expect(confOf(r, "rg")).toBe("exact");
+    // P1：while 的 mutator 接收者现进入摘要包 ⇒ 数组经 head-widening
+    // 收敛为 widened（旧 {0..8} 有界并集精确标记对任意匹配次数欠近似）。
+    expect(confOf(r, "rg")).toBe("widened");
   });
 
   it("同源码无侧车：仍报 entry-may-throw TypeError（.trim() nullish 臂 throws 事实不丢）", () => {
@@ -121,8 +122,8 @@ export function rgExplicit(content) {
     // 同上（：{0..8} 次入栈并集，元素恒 string，无 undefined 臂）
     expect(sigOf(r, "rgExplicit")).not.toContain("undefined");
     expect(sigOf(r, "rgExplicit")).toContain("[]");
-    // 置信度证据改看 `sig.conf`（`display` 自 起不再带 `#conf` 段）
-    expect(confOf(r, "rgExplicit")).toBe("exact");
+    // 同 P1：mutator 接收者进入摘要包后固定数组宽化置信度为 widened。
+    expect(confOf(r, "rgExplicit")).toBe("widened");
   });
 
   it("无守卫直推 out.push(m[1])：仍 [string|undefined]（诚实化不回退）", () => {

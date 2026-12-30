@@ -282,7 +282,7 @@ The source forms `@nudo:skip` / `// @nudo:opaque` leave no badge on the `nudo co
 
 ## @nudo:sample — Loop Sampling (Reserved, No-Op) {#nudosample--loop-sampling-reserved-no-op}
 
-`@nudo:sample` is **parsed but has no consumer** — the analyzer discards it (`void sampleDirective` in `service/src/analyzer-orchestrate-uncached.ts`). It does not change loop evaluation: loops already terminate via bounded unrolling (`DEFAULT_MAX_LOOP_ITERS = 8`), so there is no fixed-point phase to switch into. The directive is accepted for source compatibility but has no effect on output; do not rely on it to trade precision for performance.
+`@nudo:sample` is **parsed but has no consumer** — the analyzer discards it (`void sampleDirective` in `service/src/analyzer-orchestrate-uncached.ts`). It does not change loop evaluation: abstract loops already use a bounded exact prefix followed by a head-widening post-fixpoint summary (`LoopSummary`, with `DEFAULT_MAX_LOOP_ITERS = 8` as the abstract budget), so sampling is not wired to a separate phase. The directive is accepted for source compatibility but has no effect on output; do not rely on it to trade precision for performance.
 
 ### Syntax
 

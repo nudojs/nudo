@@ -223,7 +223,7 @@ Narrowing is **per call site**: a branch is taken when the condition evaluates t
 
 ### 4.1 Loops
 
-Loops use **bounded unrolling**, not fixed-point iteration. A concrete bound unrolls that many times. An abstract bound — whose test is never *definitely false* — unrolls up to a cap (`DEFAULT_MAX_LOOP_ITERS = 8`), a termination guard for abstract conditions. Within the cap the loop exits early when the test becomes definitely false, or when two adjacent loop states stop changing (`leqAbs`).
+Loops use **concrete unrolling for concrete bounds** and a **bounded exact prefix plus head-widening post-fixpoint summary** for abstract bounds. An abstract bound starts with at most `DEFAULT_MAX_LOOP_ITERS = 8` exact iterations, then computes a post-fixpoint over loop-carried bindings (`LoopSummary`), joining exit states and widening growing slots. The cap remains a termination guard for summaries that cannot converge; if the condition is still abstract at the budget the summary promotes to widening instead of reporting an exhaustive `#exact` result.
 
 ```javascript
 let sum = 0;
@@ -232,7 +232,7 @@ for (let i = 0; i < arr.length; i++) {
 }
 ```
 
-A concrete bound accumulates element-wise to a literal. An abstract bound unrolls up to the cap and reports the widened join of the iterations (`number` for a numeric accumulator) — a termination guard, not a fixed-point refinement.
+A concrete bound accumulates element-wise to a literal. An abstract bound reports the widened join of the iterations (`number` for a numeric accumulator, arrays for growing containers) via the summary's exit join; it does not emit a stale finite `#exact` set when the condition remains abstract past the exact prefix.
 
 ### 4.2 Closures and Higher-Order Functions
 

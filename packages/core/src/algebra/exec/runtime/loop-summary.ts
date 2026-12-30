@@ -9,7 +9,7 @@
  *   `widenAbsJoin` 对 head 逐步宽化到后不动点；
  * - 出口观测与 #215 invariant / #47/#48 出口宽化统一在这里收口。
  *
- * 唯一策略参数（LoopSummaryPolicy）：
+ * 策略参数（LoopSummaryOptions）：
  * - `budget`：摘要阶段最多抽象迭代轮数（缺省由驱动传入 maxIters）；
  * - `widenAfter`：在 head widening 之前先精确展开多少轮；>= budget
  *   表示只做有界精确摘要（没有 head widening）。
@@ -18,6 +18,7 @@ import type { Abs } from "../../abs.ts";
 import { joinAbs } from "../../objects.ts";
 import { applyExitJoinInvariants, hasInvariantSpecs } from "../../state/invariant-apply.ts";
 import {
+  collapseCoveredSums,
   makeLoopWidener,
   type LoopCarriedWidener,
   widenAbsJoin,
@@ -59,7 +60,7 @@ export interface LoopSummaryOptions {
 }
 
 export interface LoopSummaryAdvance {
-  /** 已收敛（或达到精确摘要终点）：调用方结束循环迭代 */
+  /** 已收敛（或达到精确摘要终点/预算切换）：调用方结束或继续按摘要推进 */
   done: boolean;
   /** 下一轮使用的 counter 状态（$for）；无 counter 时 undefined */
   counter?: Abs | undefined;
@@ -76,6 +77,7 @@ interface ExitTracker {
     pack: (() => Abs) | undefined,
     current?: Abs,
     currentObserved?: boolean,
+    preservePrimGrowth?: boolean,
   ): void;
   widenFinal(final: Abs): Abs;
 }
@@ -89,8 +91,19 @@ function applyLoopExitJoin(opts: {
   joinWiden?: ((joined: Abs) => Abs) | undefined;
   current?: Abs | undefined;
   currentObserved?: boolean | undefined;
+  preservePrimGrowth?: boolean | undefined;
 }): void {
-  const { pack, unpack, exitJoin, widen, exhausted, joinWiden, current, currentObserved } = opts;
+  const {
+    pack,
+    unpack,
+    exitJoin,
+    widen,
+    exhausted,
+    joinWiden,
+    current,
+    currentObserved,
+    preservePrimGrowth,
+  } = opts;
   if (!pack || !unpack) return;
   // Bug 215：具体出口（无快照 join）也须实施 @nudo:invariant。
   if (!exitJoin) {
@@ -102,9 +115,14 @@ function applyLoopExitJoin(opts: {
   }
   const joined = currentObserved ? exitJoin : joinAbs(exitJoin, current ?? pack());
   const prepared = joinWiden ? joinWiden(joined) : joined;
-  unpack(
-    applyExitJoinInvariants(exhausted && widen ? widen.widenFinal(prepared) : prepared),
-  );
+  const finalized = widen
+    ? exhausted
+      ? widen.widenFinal(prepared)
+      : preservePrimGrowth
+        ? widen.widenFinal(prepared, true)
+        : collapseCoveredSums(prepared)
+    : collapseCoveredSums(prepared);
+  unpack(applyExitJoinInvariants(finalized));
 }
 
 function createExitTracker(opts: {
@@ -135,7 +153,7 @@ function createExitTracker(opts: {
     markInterrupted(): void {
       widen?.markInterrupted();
     },
-    applyJoin(exhausted, p, current, currentObserved): void {
+    applyJoin(exhausted, p, current, currentObserved, preservePrimGrowth): void {
       applyLoopExitJoin({
         pack: p,
         unpack,
@@ -145,6 +163,7 @@ function createExitTracker(opts: {
         joinWiden,
         current,
         currentObserved,
+        preservePrimGrowth,
       });
     },
     widenFinal(final: Abs): Abs {
@@ -158,6 +177,7 @@ export interface LoopSummary {
   readonly widenAfter: number;
   readonly active: boolean;
   readonly converged: boolean;
+  readonly interrupted: boolean;
   readonly exactOnly: boolean;
   readonly counterExitJoin: Abs | undefined;
   readonly extExitJoin: Abs | undefined;
@@ -175,6 +195,9 @@ export interface LoopSummary {
   activate(initialCounter?: Abs, afterExact?: boolean): void;
   /** 一轮抽象迭代完成后的推进；返回是否收敛/结束以及下一轮 counter 状态。 */
   advance(nextCounter?: Abs, currentExt?: Abs): LoopSummaryAdvance;
+  /** 有界精确阶段耗尽但条件仍抽象：转入 widening 继续求后不动点（sound
+   *  兜底，避免把预算窗口内未触发的出口误报成 #exact）。 */
+  promoteToWidening(): void;
   /** 正常循环结束（预算边界）时记一次 budgetExhausted 遥测。 */
   noteBudgetExhausted(): void;
 }
@@ -182,12 +205,13 @@ export interface LoopSummary {
 export function createLoopSummary(opts: LoopSummaryOptions): LoopSummary {
   const { pack, unpack, joinWiden, budget } = opts;
   const widenAfter = opts.widenAfter;
-  const exactOnly = widenAfter >= budget;
+  let exactOnly = widenAfter >= budget;
   const hasCounter = opts.counter === true;
   const ext = pack ? createExitTracker({ pack, unpack, joinWiden }) : undefined;
   const counter = hasCounter ? createExitTracker({ widen: true }) : undefined;
   let active = false;
   let converged = false;
+  let interrupted = false;
   let steps = 0;
   let headCounter: Abs | undefined;
   let headExt: Abs | undefined;
@@ -248,7 +272,12 @@ export function createLoopSummary(opts: LoopSummaryOptions): LoopSummary {
     get converged(): boolean {
       return converged;
     },
-    exactOnly,
+    get interrupted(): boolean {
+      return interrupted;
+    },
+    get exactOnly(): boolean {
+      return exactOnly;
+    },
     get counterExitJoin(): Abs | undefined {
       return counter?.exitJoin;
     },
@@ -265,20 +294,32 @@ export function createLoopSummary(opts: LoopSummaryOptions): LoopSummary {
       counter?.observe(state);
     },
     markInterrupted(): void {
+      interrupted = true;
       ext?.markInterrupted();
       counter?.markInterrupted();
     },
     markExtInterrupted(): void {
+      interrupted = true;
       ext?.markInterrupted();
     },
     applyExtJoin(exhausted: boolean, current?: Abs, currentObserved?: boolean): void {
-      ext?.applyJoin(exhausted, pack, current, currentObserved);
+      ext?.applyJoin(
+        exhausted,
+        pack,
+        current,
+        currentObserved,
+        !exhausted && converged && !interrupted,
+      );
     },
     widenCounterFinal(state: Abs): Abs {
       return counter ? counter.widenFinal(state) : state;
     },
     activate,
     advance,
+    promoteToWidening(): void {
+      exactOnly = false;
+      steps = Math.max(steps, widenAfter);
+    },
     noteBudgetExhausted(): void {
       if (active && !converged && !exactOnly) stats.budgetExhausted++;
     },

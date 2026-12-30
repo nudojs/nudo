@@ -115,16 +115,71 @@ function nodeReferencesName(root: unknown, names: ReadonlySet<string>): boolean 
 }
 
 /**
- * 循环体是否存在**依赖循环携带状态的跳出 break**（静态保守判定）：
- * 这类 break 的退出值集合依赖逐轮具体状态，head 宽化会丢失有限退出
- * 字面量（`if (s > 10) break` 的 0|1|3|6|10|15 ⇒ number）。
- * 仅当 break 被依赖循环携带绑定（`carried`）的条件守卫时才把摘要策略
- * 设为有界精确展开（widenAfter >= budget）；守卫只读外部输入的 break
- * 循环仍可走不动点摘要。嵌套循环/函数内的 break、switch 内的无标签
- * break 不计入本层。
+ * 循环体内由循环携带绑定派生出的临时量（`const t = s > 10; if (t) …`）
+ * 保守并入判定名集：guard 通过局部变量间接读取 carried 时也要识别出来。
  */
-function loopBreakNeedsExactSummary(body: Statement, carried: ReadonlySet<string>): boolean {
+function collectDerivedLoopNames(body: Statement, carried: ReadonlySet<string>): Set<string> {
+  const names = new Set(carried);
+  if (names.size === 0) return names;
+  let grew = true;
+  while (grew) {
+    grew = false;
+    const decls: Array<Record<string, unknown>> = [];
+    const collect = (n: unknown): void => {
+      if (!n || typeof n !== "object") return;
+      const t = n as Record<string, unknown> & { type?: string };
+      const type = t.type;
+      if (typeof type !== "string" || BREAK_WALK_FN_BODIES.has(type)) return;
+      if (type === "VariableDeclarator") {
+        decls.push(t);
+        if (t.init) collect(t.init);
+        return;
+      }
+      const keys = VISITOR_KEYS[type] ?? [];
+      for (const key of keys) {
+        const child = t[key];
+        if (Array.isArray(child)) {
+          for (const c of child) collect(c);
+        } else if (child && typeof child === "object") {
+          collect(child);
+        }
+      }
+    };
+    collect(body);
+    for (const decl of decls) {
+      if (!decl.init || !nodeReferencesName(decl.init, names)) continue;
+      const bound = new Set<string>();
+      collectPatternNames(decl.id, bound);
+      for (const b of bound) {
+        if (!names.has(b)) {
+          names.add(b);
+          grew = true;
+        }
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * 循环体是否存在**依赖循环携带状态的跳出出口**（break / return / throw）：
+ * 这类出口的值集合依赖逐轮具体状态，head 宽化会丢失有限退出字面量
+ * （`if (s > 10) break` 的 0|1|3|6|10|15 ⇒ number）。仅当出口被依赖循环
+ * 携带绑定（`carried`，含其派生临时量）的条件守卫时才把摘要策略设为
+ * 有界精确展开（widenAfter >= budget）；守卫只读外部输入的出口循环仍可
+ * 走不动点摘要。恒真循环只要体内存在跳出本循环的 break（无论守卫是否
+ * 依赖 carried）就有界精确展开——无关抽象分支不应把它拖进 head widening
+ * 而丢掉具体计数 break；仅 return/throw 的恒真循环仍走不动点摘要。
+ * 嵌套循环/函数内的 break、switch 内的无标签 break 不计入本层。
+ */
+function loopBreakNeedsExactSummary(
+  body: Statement,
+  carried: ReadonlySet<string>,
+  vacuousLoop = false,
+  exactReturns = true,
+): boolean {
   if (carried.size === 0) return false;
+  const names = collectDerivedLoopNames(body, carried);
   const guards: unknown[] = [];
   const walk = (
     n: unknown,
@@ -141,8 +196,16 @@ function loopBreakNeedsExactSummary(body: Statement, carried: ReadonlySet<string
       const lbl = (t.label as { name?: string } | null | undefined)?.name;
       const escapes = lbl !== undefined ? !labels.has(lbl) : iterDepth === 0 && switchDepth === 0;
       if (!escapes) return false;
+      if (vacuousLoop) return true;
       for (const g of guards) {
-        if (nodeReferencesName(g, carried)) return true;
+        if (nodeReferencesName(g, names)) return true;
+      }
+      return false;
+    }
+    if (type === "ReturnStatement" || type === "ThrowStatement") {
+      if (!exactReturns || vacuousLoop) return false;
+      for (const g of guards) {
+        if (nodeReferencesName(g, names)) return true;
       }
       return false;
     }
@@ -761,7 +824,7 @@ function emitForStatementInner(
       const extra = [
         opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
         forever ? "vacuousTest: true" : "",
-        loopBreakNeedsExactSummary(stmt.body, carriedBreakNames) ? `widenAfter: ${max}` : "",
+        loopBreakNeedsExactSummary(stmt.body, carriedBreakNames, forever) ? `widenAfter: ${max}` : "",
       ].filter(Boolean).join(", ");
       const packPart = packSrc && unpackSrc ? `pack: () => ${packSrc}, unpack: ${unpackSrc}` : "";
       const body = [packPart, extra].filter(Boolean).join(", ");
@@ -804,7 +867,7 @@ function emitForStatementInner(
         : `${indent(depth + 1)}(${forState}) => ${testSrc},`;
     return [
       initSrc,
-      `${pad}// for (fallback: non-declaration init) → $for (bounded unroll, max=${max})`,
+      `${pad}// for (fallback: non-declaration init) → $for (summary/fixpoint, max=${max})`,
       `${pad}$for(`,
       `${indent(depth + 1)}$lit(0),`,
       testArrow,
@@ -918,7 +981,7 @@ function emitForStatementInner(
     parts.push(`loopVar: () => ${loopVarSlot}`);
     if (opts.loopLabel) parts.push(`label: ${JSON.stringify(opts.loopLabel)}`);
     if (forever) parts.push("vacuousTest: true");
-    if (loopBreakNeedsExactSummary(stmt.body, carriedBreakNames)) parts.push(`widenAfter: ${max}`);
+    if (loopBreakNeedsExactSummary(stmt.body, carriedBreakNames, forever)) parts.push(`widenAfter: ${max}`);
     return `, { ${parts.join(", ")} }`;
   })();
   // 体的 finally 捕获循环变量的最新写（continue / break 抛出信号时也跑到）
@@ -959,7 +1022,7 @@ function emitForStatementInner(
       : `${indent(depth + 1)}(${initName}) => { ${updateSrc ? `${updateSrc};` : ""} return ${initName}; },`;
   return [
     `${pad}let ${loopVarSlot};`,
-    `${pad}// for → $for (bounded unroll, max=${max})`,
+    `${pad}// for → $for (summary/fixpoint, max=${max})`,
     `${pad}$for(`,
     `${indent(depth + 1)}${initExpr},`,
     testArrow,
@@ -1251,7 +1314,7 @@ function emitForInStatementInner(
   );
   const loopOpts = opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "";
   const carriedBreakNames = new Set<string>([...assigned, ...names]);
-  const forOfSummaryOpt = loopBreakNeedsExactSummary(stmt.body, carriedBreakNames)
+  const forOfSummaryOpt = loopBreakNeedsExactSummary(stmt.body, carriedBreakNames, false, false)
     ? `summaryBudget: ${max}, widenAfter: ${max}`
     : loopBodyNeedsIteratedSummary(stmt.body, carriedBreakNames)
       ? `summaryBudget: ${max}`
@@ -1317,11 +1380,14 @@ function emitWhileStatementInner(
       : transpileStatement(stmt.body, depth + 1, bodyOpts);
   const max = opts.maxLoopIters ?? 8;
   // body/test 内被赋值的标识符 → pack/unpack，抽象条件出口可 join（P0 健全）
-  // 注：mutator 接收者不入集——与既有 while 精度口径一致（for/for-of/
-  // do-while 入集；while 保持 #136 的 {0,1} 出口 join 精度）
+  // mutator 接收者在不动点摘要模式下也并入 pack（head 宽化本就把增长容器
+  // arrify；不入集会让 while 内的 push 在出口 join 丢更新，例如
+  // `while(i<n){ out.push(i); i++; }`）。需要精确摘要的有界形态仍保持旧名集。
   const assigned = new Set<string>();
   collectAssignedIds(stmt.body, assigned);
   collectAssignedIds(stmt.test, assigned);
+  const mutatorReceivers = new Set<string>();
+  collectArrMutatorReceivers(stmt.body, mutatorReceivers);
   // while 守卫收窄（issue #118 v3）：测试的 cons 臂事实作用于循环体——
   // `while ((m = re.exec(s)))` 每轮测试真值 ⇒ 该轮体内 m 非 nullish，
   // `m[2].trim()` 不再撞 null 臂记假 may-throw（#97/#118 臂剪影的循环
@@ -1337,15 +1403,27 @@ function emitWhileStatementInner(
   // （此前 while 只接 nullish ⇒ 同一机制内部不自洽：`while (x > 0)`
   // 的体内 x 折不出 > 0 事实）。事实臂 = 测试为真 ⇒ 体内成立。
   const loopGuards = loopBodyGuardsOf(stmt.test, bodyLocalDecls, bodyWrites, undefined, undefinedIsIntrinsicOf(opts));
-  const names = expandAliasNames([...assigned].filter((n) => !HOST_INTRINSIC_SET.has(n) && !bodyLocalDecls.has(n)), opts);
-  const bodyNarrowed = narrowLoopBody(body, loopGuards, depth, names);
+  const baseNames = expandAliasNames(
+    [...assigned].filter((n) => !HOST_INTRINSIC_SET.has(n) && !bodyLocalDecls.has(n)),
+    opts,
+  );
   // 恒真测试（`while (true)` / `while (1)`）发 vacuousTest 标记；测试 thunk 文本不变
   const forever = isConstantTrueTest(stmt.test);
-  const carriedBreakNames = new Set<string>([...assigned, ...names, ...bodyWrites]);
+  const carriedBreakNames = new Set<string>([...assigned, ...baseNames, ...bodyWrites]);
+  const exactSummary = loopBreakNeedsExactSummary(stmt.body, carriedBreakNames, forever);
+  const names = exactSummary
+    ? baseNames
+    : expandAliasNames(
+        [...assigned, ...mutatorReceivers].filter(
+          (n) => !HOST_INTRINSIC_SET.has(n) && !bodyLocalDecls.has(n),
+        ),
+        opts,
+      );
+  const bodyNarrowed = narrowLoopBody(body, loopGuards, depth, names);
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     forever ? "vacuousTest: true" : "",
-    loopBreakNeedsExactSummary(stmt.body, carriedBreakNames) ? `widenAfter: ${max}` : "",
+    exactSummary ? `widenAfter: ${max}` : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -1420,7 +1498,7 @@ function emitDoWhileStatementInner(
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     dwForever ? "vacuousTest: true" : "",
-    loopBreakNeedsExactSummary(stmt.body, carriedBreakNames) ? `widenAfter: ${max}` : "",
+    loopBreakNeedsExactSummary(stmt.body, carriedBreakNames, dwForever) ? `widenAfter: ${max}` : "",
   ]
     .filter(Boolean)
     .join(", ");

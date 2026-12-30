@@ -120,7 +120,7 @@ type SampleDirective = {
 }
 ```
 
-Requested loop iteration count. Parsed for source compatibility but not consumed by the analyzer — loop evaluation uses bounded unrolling, so this directive has no effect on output.
+Requested loop iteration count. Parsed for source compatibility but not consumed by the analyzer — loop evaluation uses concrete unrolling or a bounded exact-prefix + head-widening fixpoint summary, so this directive has no effect on output.
 
 ### FileDirective
 

@@ -57,6 +57,7 @@ import { falseConstraint } from "../../arithmetic.ts";
 import { leqAbs } from "../../leq.ts";
 import {
   drainLoopLeaves,
+  hasForeignLoopLeaves,
   recordAbstractLoopLeaf,
   runWithLoopFrame,
 } from "./loop-leaf.ts";
@@ -542,7 +543,7 @@ import {
   LOOP_TRUNCATION_LABEL,
   loopBoundaryAction,
 } from "./loop-budget.ts";
-import { arrayFamilyElementDomain } from "./loop-widen.ts";
+import { arrayFamilyElementDomain, collapseCoveredSums } from "./loop-widen.ts";
 import { applyInvariantsToPack } from "../../state/invariant-apply.ts";
 import { createLoopSummary } from "./loop-summary.ts";
 
@@ -642,6 +643,7 @@ function forUnrolled(
   // 精确到达；它们若停在抽象预算，唯一的出口快照会被当成精确终态（i = 8
   // #exact，原生是 51 / 抛出）。
   let sawAbstractBreak = false;
+  let sawForeignLeaf = false;
   /** 恒真循环没有抽象 test 轮：体内抽象 return/throw 被 $fork 收进
    *  侧信道时，下一轮状态必须进入摘要，否则会按具体计数器展开到
    *  MAX_CONCRETE_LOOP_ITERS。只在观察到抽象出口增长时激活，纯具体恒真
@@ -674,6 +676,7 @@ function forUnrolled(
     ) {
       sawAbstractBreak = true;
     }
+    if (hasForeignLoopLeaves(opts?.label)) sawForeignLeaf = true;
   };
   let limit = summaryBudget;
   let extended = false;
@@ -763,7 +766,7 @@ function forUnrolled(
         // inner），不再漏成外层函数幻影臂。NudoThrow 是真异常，照抛。
         const retExits = loopExitsAls.getStore();
         if (abstractTest && retExits) {
-          retExits.push(e.absValue);
+          retExits.push(collapseCoveredSums(e.absValue));
           // N5：return 截断本臂延续（同 runForkArm 收 token 口径）
           notePromiseForkExit(currentPromiseSettleArm());
           snapCounter();
@@ -797,9 +800,11 @@ function forUnrolled(
           break;
         }
         if (i + 1 === limit) {
+          const nextTest = test(state);
+          const nextTrue = isDefinitelyTrue(nextTest);
           const action = loopBoundaryAction({
             atBoundary: true,
-            testTrue: isDefinitelyTrue(test(state)),
+            testTrue: nextTrue,
             vacuousTest,
             sawAbstractBreak,
             limit,
@@ -809,6 +814,10 @@ function forUnrolled(
             limit = MAX_CONCRETE_LOOP_ITERS;
             extended = true;
           } else if (action === "truncate") concreteExhausted = true;
+          else if (summary.exactOnly && !nextTrue && !isDefinitelyFalse(nextTest)) {
+            summary.promoteToWidening();
+            limit = Math.min(MAX_CONCRETE_LOOP_ITERS, Math.max(limit + 1, summaryBudget + maxIters));
+          }
         }
       }
       continue;
@@ -870,7 +879,7 @@ function forUnrolled(
   }
 
   if (summary.active) summary.noteBudgetExhausted();
-  if (summary.converged && vacuousTest && !sawAbstractBreak) {
+  if (summary.converged && vacuousTest && !sawAbstractBreak && !sawForeignLeaf) {
     // 恒真循环无正常出口：不动点收敛只说明循环继续；后续语句/函数尾部
     // 不可达。用 NudoReturn(never) 终止该路径（return exits 已在侧信道，
     // 函数边界 join 时 never 为恒等元）。
@@ -895,7 +904,7 @@ function forUnrolled(
   // 循环/后续读以具体下标越过已知长度，得到假 undefined 并误报 may-throw
   //（DP 表双循环 `d[i][1] = d[i-1][1] + 1` 的 never 折叠，issue #98）；
   // 增长计数器/累加器宽化到无上界域（Bug 48，sound 超集）
-  applyExtJoin(true, finalExt, finalExt !== undefined);
+  applyExtJoin(!summary.converged || summary.interrupted, finalExt, finalExt !== undefined);
   const joined = summary.counterExitJoin;
   return joined !== undefined ? summary.widenCounterFinal(joined) : state;
 }
@@ -999,6 +1008,7 @@ function whileSeqUnrolled(
   const summary = createLoopSummary({
     pack,
     unpack,
+    joinWiden: widenLoopJoin,
     budget: summaryBudget,
     widenAfter: summaryWidenAfter,
   });
@@ -1017,6 +1027,7 @@ function whileSeqUnrolled(
   // （只有它拦延展——理由见 forUnrolled 的同名注释）
   const vacuousTest = opts?.vacuousTest === true;
   let sawAbstractBreak = false;
+  let sawForeignLeaf = false;
   /** 恒真循环的体内抽象 return/throw 触发不动点（同 $for 注释）：
    *  以观察到的抽象出口增长为信号，纯具体恒真循环不激活。 */
   const maybeActivateVacuousSummary = (
@@ -1038,9 +1049,11 @@ function whileSeqUnrolled(
   // 吸收后同样要过门（下一轮仍从 test 开始，边界判定不得跳过）。
   const boundaryGate = (i: number): void => {
     if (i + 1 !== limit) return;
+    const nextTest = test();
+    const nextTrue = isDefinitelyTrue(nextTest);
     const action = loopBoundaryAction({
       atBoundary: true,
-      testTrue: isDefinitelyTrue(test()),
+      testTrue: nextTrue,
       vacuousTest,
       sawAbstractBreak,
       limit,
@@ -1055,6 +1068,9 @@ function whileSeqUnrolled(
       extended = true;
     } else if (action === "truncate") {
       concreteExhausted = true;
+    } else if (summary.exactOnly && !nextTrue && !isDefinitelyFalse(nextTest)) {
+      summary.promoteToWidening();
+      limit = Math.min(MAX_CONCRETE_LOOP_ITERS, Math.max(limit + 1, summaryBudget + maxIters));
     }
   };
   // §2.4 方案 B：抽象臂循环信号消费（与 $for 同口径）
@@ -1069,6 +1085,7 @@ function whileSeqUnrolled(
     ) {
       sawAbstractBreak = true;
     }
+    if (hasForeignLoopLeaves(opts?.label)) sawForeignLeaf = true;
   };
   for (let i = 0; i < limit; i++) {
     if (activeEvalRuntimeBudgetCount !== 0) runtimeStepBoundary();
@@ -1140,7 +1157,7 @@ function whileSeqUnrolled(
         // thunk 内 push 落本地 exits 作用域（同 $for 面注释）。
         const retExits = loopExitsAls.getStore();
         if (abstractIter && retExits) {
-          retExits.push(e.absValue);
+          retExits.push(collapseCoveredSums(e.absValue));
           // N5：return 截断本臂延续（同 runForkArm 收 token 口径）
           notePromiseForkExit(currentPromiseSettleArm());
           summary.markExtInterrupted();
@@ -1178,7 +1195,7 @@ function whileSeqUnrolled(
     boundaryGate(i);
   }
   if (summary.active) summary.noteBudgetExhausted();
-  if (summary.converged && vacuousTest && !sawAbstractBreak) {
+  if (summary.converged && vacuousTest && !sawAbstractBreak && !sawForeignLeaf) {
     // 恒真循环无正常出口：收敛后 post-loop 路径不可达（同 $for）。
     throw new NudoReturn(never);
   }
@@ -1193,8 +1210,9 @@ function whileSeqUnrolled(
     if (joined && pack && unpack) unpack(confPartialPacked(joined));
     return;
   }
-  // 抽象预算耗尽：增长计数器宽化到无上界域（Bug 48；稳定不动点原样）
-  summary.applyExtJoin(true, finalExt, finalExt !== undefined);
+  // 抽象预算耗尽或被打断：增长计数器宽化到无上界域（Bug 48）；
+  // 已收敛且未打断的出口 join 是后不动点，按 exhausted=false 收口。
+  summary.applyExtJoin(!summary.converged || summary.interrupted, finalExt, finalExt !== undefined);
 }
 
 /**

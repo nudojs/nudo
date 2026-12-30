@@ -85,19 +85,28 @@ export function recordAbstractLoopLeaf(e: NudoLoopSignal): boolean {
   return true;
 }
 
-/** 本循环消费的叶子（标签精确匹配：无标签循环只吃无标签信号） */
+/** 本循环消费的叶子（与 loopSignalMatches 同口径：无标签信号匹配任意循环，
+ *  带标签信号仅匹配同名循环） */
 export function takeLoopLeaves(label: string | undefined): LoopLeaf[] {
   const f = frames[frames.length - 1];
   if (!f || f.leaves.length === 0) return [];
   let mine: LoopLeaf[] | undefined;
   let rest: LoopLeaf[] | undefined;
   for (const l of f.leaves) {
-    if (l.label === label) (mine ??= []).push(l);
+    if (l.label === undefined || l.label === label) (mine ??= []).push(l);
     else (rest ??= []).push(l);
   }
   if (!mine) return [];
   f.leaves = rest ?? [];
   return mine;
+}
+
+/** 当前循环帧是否残留指向外层循环 / 非循环标签的叶子（说明存在跳出
+ *  本循环的抽象路径；收敛的恒真循环不得据此宣称后续不可达）。 */
+export function hasForeignLoopLeaves(label: string | undefined): boolean {
+  const f = frames[frames.length - 1];
+  if (!f || f.leaves.length === 0) return false;
+  return f.leaves.some((l) => l.label !== undefined && l.label !== label);
 }
 
 /** 叶子态的 join（kind 过滤可省；空集 undefined） */

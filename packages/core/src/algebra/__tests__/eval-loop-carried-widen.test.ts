@@ -25,6 +25,10 @@ import {
   abs,
 } from "@nudojs/core";
 import { getLoopSummaryStats, resetLoopSummaryStats } from "../exec/runtime/loop-summary.ts";
+import { widenAbsJoin } from "../exec/runtime/loop-widen.ts";
+import { and, ge, le, startsWith } from "../pred.ts";
+import { lit, v } from "../term.ts";
+import { num, str } from "../abs.ts";
 
 const numAbs = abs({ k: "prim", type: "number" }, undefined, undefined, "path");
 const arrNum = abs(
@@ -250,5 +254,63 @@ describe("while / for / do-while（抽象条件）累加器宽化", () => {
       [numAbs],
     );
     expect(d.value).toBe("0 | 1 | 3 | 6 | 10 | 15");
+  });
+});
+
+
+describe("审查回归：收敛出口精度、mutator 接收者入包与覆盖方向", () => {
+  it("P1/P4 while 内 push 的接收者进入摘要包：长度/元素 sound", () => {
+    const len = callWith(
+      `export function f(n) { let out=[]; let i=0; while(i<n){ out.push(i); i++; } return out.length; }`,
+      [numAbs],
+    );
+    expect(len.value).toContain("number");
+    expect(len.value).not.toBe("3");
+    const out = callWith(
+      `export function f(n) { let out=[]; let i=0; while(i<n){ out.push(i); i++; } return out; }`,
+      [numAbs],
+    );
+    expect(out.value).toBe("number[]");
+  });
+
+  it("P2 已收敛且未打断的出口不再按预算耗尽宽化", () => {
+    const r = callWith(
+      `export function f(n) { let x=0; let i=0; while(i<n){ i++; if(i===1) x=1; } return x; }`,
+      [numAbs],
+    );
+    expect(r.value).toBe("0 | 1");
+  });
+
+  it("P3 可空累加器 + 阈值 return：精确前缀耗尽后转入宽化（不丢出口）", () => {
+    const forR = callWith(
+      `export function f(n) { let x = null; for(let i=0;i<n;i++){ x = (x ?? 0) + 1; if (x > 10) return x; } return -1; }`,
+      [numAbs],
+    );
+    expect(forR.value).toContain("number");
+    const forOfR = callWith(
+      `export function f(xs) { let x = null; for(const v of xs){ x = (x ?? 0) + 1; if (x > 10) return x; } return -1; }`,
+      [arrNum],
+    );
+    expect(forOfR.value).toContain("number");
+  });
+
+  it("L1 数值界覆盖方向：无下界 next 不被有界 prev 覆盖", () => {
+    const t = v("x");
+    const bounded = abs(
+      { k: "prim", type: "number" },
+      t,
+      and(ge(t, lit(0 as never)), le(t, lit(8 as never))),
+      "exact",
+    );
+    const unbounded = abs({ k: "prim", type: "number" }, t, ge(t, lit(0 as never)), "exact");
+    expect(widenAbsJoin(bounded, unbounded).changed).toBe(true);
+  });
+
+  it("L2 refined string 不被 plain string 反向覆盖；plain 覆盖 refined", () => {
+    const t = v("x");
+    const refined = abs({ k: "prim", type: "string" }, t, startsWith(t, "on"), "exact");
+    const plain = str();
+    expect(widenAbsJoin(refined, plain).changed).toBe(true);
+    expect(widenAbsJoin(plain, refined).changed).toBe(false);
   });
 });

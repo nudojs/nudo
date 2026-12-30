@@ -120,7 +120,7 @@ type SampleDirective = {
 }
 ```
 
-请求的循环迭代次数。仅为源码兼容而解析，analyzer 不消费——循环求值走有界展开，此指令对输出无效果。
+请求的循环迭代次数。仅为源码兼容而解析，analyzer 不消费——循环求值走具体展开或有界精确前缀 + head-widening 不动点摘要，此指令对输出无效果。
 
 ### FileDirective
 

@@ -144,9 +144,9 @@ Other guards (`instanceof`, custom predicates) fork only when the test folds to 
 
 ## Advanced Behaviors
 
-### Loops (Bounded Unrolling)
+### Loops (Exact Prefix + Fixpoint Widening)
 
-When the loop bound is concrete, the engine unrolls the loop that many times. When the bound is abstract, the condition is never *definitely false*, so the engine unrolls up to a bounded cap (`DEFAULT_MAX_LOOP_ITERS = 8`) — a termination guard for abstract conditions, not a fixed-point join. Within the cap, the loop exits early when the test becomes definitely false, or when two adjacent loop states stop changing (`leqAbs`).
+When the loop bound is concrete, the engine unrolls the loop exactly. When the bound is abstract, the analyzer runs a bounded exact prefix (up to `DEFAULT_MAX_LOOP_ITERS = 8`) and then computes a head-widened post-fixpoint over the loop-carried bindings (`LoopSummary`), joining exit states and widening growing slots (a numeric accumulator widens to `number`, growing containers to arrays). The iteration cap remains a termination guard when the summary cannot converge; loops whose exits are definitely concrete use the concrete fast path. A bounded exact prefix is not treated as exhaustive: if the loop condition is still abstract at the budget, the summary promotes to widening instead of emitting a stale `#exact` result.
 
 ### Closures and Higher-Order Functions
 

@@ -99,8 +99,9 @@ export type EvalStore = {
   genEffectStack: unknown[];
   /** True while executing an abstract fork arm (abstract loop signal flag). */
   loopSignalFromAbstractArm: boolean;
-  /** Number of abstract fork decisions taken in this evaluation scope
-   *  (vacuous-loop fixpoint activation signal; concrete branches do not count). */
+  /** Number of abstract `$fork` decisions taken in this evaluation scope
+   *  (vacuous-loop summary activation signal; concrete branches and the
+   *  separate `$switch` abstract-arm runner do not count). */
   abstractForkCount: number;
   /** Per-scope runtime budget / cooperative cancellation state (owned by eval-runtime). */
   runtimeBudget: EvalRuntimeBudgetState | null;

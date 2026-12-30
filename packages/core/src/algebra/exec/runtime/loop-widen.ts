@@ -68,12 +68,14 @@ function sameLitValue(a: unknown, b: unknown): boolean {
 }
 
 function valueCovered(a: Abs, v: unknown): boolean {
+  // 字面量 term 必须先于 shape 顶判定：undef()/null 是 unknown+lit 的精确
+  // 叶子，不是语义顶（否则 head 的 null 会“覆盖”下一轮的 1 ⇒ 假收敛）。
+  const r = litValue(a);
+  if (r.ok) return sameLitValue(r.value, v);
   // any/unknown 是语义顶：所有字面量都在其域内，不构成增长（否则 fixpoint
   // head 从 any/unknown 起步会被误判为增长并 domainTop 成 prim 并集）。
   if (a.shape.k === "any" || a.shape.k === "unknown") return true;
   if (a.shape.k === "sum") return a.shape.members.some((m) => valueCovered(m, v));
-  const r = litValue(a);
-  if (r.ok) return sameLitValue(r.value, v);
   const t = typeof v;
   if (a.shape.k === "prim") {
     if (a.shape.type !== t) return false;
@@ -128,8 +130,9 @@ function diffGrowth(acc: Abs, next: Abs): GrowthTree {
     // 键是绑定名 / 对象键：`__proto__` 直赋或 spread 进普通对象会落原型 setter ⇒ null 原型表
     const slots: Record<string, GrowthTree> = Object.create(null);
     for (const k in ns.slots) {
+      if (!Object.hasOwn(ns.slots, k)) continue;
       const slot = ns.slots[k]!;
-      const prev = as.slots[k];
+      const prev = Object.hasOwn(as.slots, k) ? as.slots[k] : undefined;
       // 新键 = 增长；既有键递归
       const g = prev ? diffGrowth(prev.value, slot.value) : true;
       if (g !== null) {
@@ -402,13 +405,14 @@ function normalizeForWiden(v: Abs, g: GrowthTree): Abs {
   let cloned = false;
   let slots = ts.slots;
   for (const k in g.slots) {
+    if (!Object.hasOwn(g.slots, k)) continue;
     const gi = g.slots[k]!;
-    const slot = ts.slots[k];
+    const slot = Object.hasOwn(ts.slots, k) ? ts.slots[k] : undefined;
     if (!slot) continue;
     const nextValue = normalizeForWiden(slot.value, gi);
     if (nextValue === slot.value) continue;
     if (!cloned) {
-      slots = { ...ts.slots };
+      slots = Object.assign(Object.create(null), ts.slots);
       cloned = true;
       changed = true;
     }
@@ -426,13 +430,14 @@ function widenWithPath(v: Abs, g: GrowthTree): Abs {
     let changed = false;
     let slots = s.slots;
     for (const k in g.slots) {
+      if (!Object.hasOwn(g.slots, k)) continue;
       const gi = g.slots[k]!;
-      const slot = s.slots[k];
+      const slot = Object.hasOwn(s.slots, k) ? s.slots[k] : undefined;
       if (!slot) continue;
       const nextValue = widenWithPath(slot.value, gi);
       if (nextValue === slot.value) continue;
       if (!changed) {
-        slots = { ...s.slots };
+        slots = Object.assign(Object.create(null), s.slots);
         changed = true;
       }
       slots[k] = { ...slot, value: nextValue };
@@ -490,11 +495,12 @@ function collapseArrSums(v: Abs): Abs {
     let changed = false;
     let slots = s.slots;
     for (const k in s.slots) {
+      if (!Object.hasOwn(s.slots, k)) continue;
       const slot = s.slots[k]!;
       const w = collapseArrSums(slot.value);
       if (w === slot.value) continue;
       if (!changed) {
-        slots = { ...s.slots };
+        slots = Object.assign(Object.create(null), s.slots);
         changed = true;
       }
       slots[k] = { ...slot, value: w };
@@ -508,6 +514,7 @@ function collapseArrSums(v: Abs): Abs {
  *  调用方在收敛时**不得**用 prev 覆盖当前 post-body 状态——出口 join 必须
  *  保留 next（any|0 / unknown[] + push 等路径证据），否则会丢观测值。 */
 function literalCoveredBy(prev: Abs, value: unknown): boolean {
+  if (litValue(prev).ok) return valueCovered(prev, value);
   const ps = prev.shape;
   if (ps.k === "any" || ps.k === "unknown") return true;
   if (ps.k === "sum") return ps.members.some((m) => literalCoveredBy(m, value));
@@ -516,12 +523,13 @@ function literalCoveredBy(prev: Abs, value: unknown): boolean {
 
 function absCoveredBy(prev: Abs, next: Abs): boolean {
   if (prev === next) return true;
+  const nextLit = litValue(next);
+  if (nextLit.ok) return literalCoveredBy(prev, nextLit.value);
+  if (litValue(prev).ok) return false;
   const ps = prev.shape;
   const ns = next.shape;
-  if (ps.k === "any" || ps.k === "unknown") return true;
   if (ns.k === "any" || ns.k === "unknown") return false;
-  const lit = litValue(next);
-  if (lit.ok) return literalCoveredBy(prev, lit.value);
+  if (ps.k === "any" || ps.k === "unknown") return true;
   if (ps.k === "sum") {
     if (ns.k === "sum") return ns.members.every((m) => ps.members.some((p) => absCoveredBy(p, m)));
     return ps.members.some((m) => absCoveredBy(m, next));
@@ -543,16 +551,16 @@ function absCoveredBy(prev: Abs, next: Abs): boolean {
         const nb = numericBounds(next);
         if (!nb) return false;
         const loOk =
-          nb.lo === undefined ||
-          (pb.lo !== undefined &&
+          pb.lo === undefined ||
+          (nb.lo !== undefined &&
             (nb.lo.value > pb.lo.value || (nb.lo.value === pb.lo.value && (!pb.lo.strict || nb.lo.strict))));
         const hiOk =
-          nb.hi === undefined ||
-          (pb.hi !== undefined &&
+          pb.hi === undefined ||
+          (nb.hi !== undefined &&
             (nb.hi.value < pb.hi.value || (nb.hi.value === pb.hi.value && (!pb.hi.strict || nb.hi.strict))));
         return loOk && hiOk;
       }
-      return next.pred === undefined && next.term === undefined;
+      return false;
     }
     case "arr":
       return absCoveredBy(ps.element, (ns as { element: Abs }).element);
@@ -562,10 +570,13 @@ function absCoveredBy(prev: Abs, next: Abs): boolean {
       if ((pObj.open === true) !== (nObj.open === true)) return false;
       let pCount = 0;
       let nCount = 0;
-      for (const _k in pObj.slots) pCount++;
+      for (const _k in pObj.slots) {
+        if (Object.hasOwn(pObj.slots, _k)) pCount++;
+      }
       for (const k in nObj.slots) {
+        if (!Object.hasOwn(nObj.slots, k)) continue;
         nCount++;
-        const p = pObj.slots[k];
+        const p = Object.hasOwn(pObj.slots, k) ? pObj.slots[k] : undefined;
         const slot = nObj.slots[k]!;
         if (!p || Boolean(p.optional) !== Boolean(slot.optional)) return false;
         if (!absCoveredBy(p.value, slot.value)) return false;
@@ -622,14 +633,95 @@ export function widenAbsJoin(prev: Abs, next: Abs): { value: Abs; changed: boole
   return { value: widened, changed: absKey(widened) !== absKey(prev) };
 }
 
+/** 收敛出口的语义化简：删除被同 sum 其他成员语义覆盖的字面量/子形态
+ *  （如 `"" | "a" | string` → `string`，`0 | 1 | number` → `number`）；
+ *  无顶成员时保留 `0 | 1` 这样的有限精确集合。递归下钻 obj 槽位 / 数组
+ *  元素，保持打包绑定的结构与 conf。 */
+export function collapseCoveredSums(v: Abs): Abs {
+  const s = v.shape;
+  if (s.k === "sum") {
+    // 数组族 / 同键对象族 sum 先按既有出口归一语义折叠（[] | arr → arr，
+    // {list:[]} | {list:arr} → 单 obj），再递归做 prim 顶吸收。
+    const arrCollapsed = collapseArrSums(v);
+    if (arrCollapsed !== v) return collapseCoveredSums(arrCollapsed);
+    const sumMembers = s.members;
+    if (sumMembers.length > 0 && sumMembers.every((m) => m.shape.k === "obj")) {
+      const merged = sumMembers.reduce((x, y) => joinObjects(x, y));
+      if (merged.shape.k !== "sum") return collapseCoveredSums(merged);
+    }
+    const covers = (top: Abs, member: Abs): boolean =>
+      top.shape.k === "prim" &&
+      !litValue(top).ok &&
+      (top.pred === undefined || top.pred.op === "true") &&
+      member.shape.k === "prim" &&
+      absCoveredBy(top, member);
+    const members: Abs[] = [];
+    for (const raw of s.members) {
+      const m = collapseCoveredSums(raw);
+      if (members.some((k) => covers(k, m))) continue;
+      for (let i = members.length - 1; i >= 0; i--) {
+        if (covers(m, members[i]!)) members.splice(i, 1);
+      }
+      members.push(m);
+    }
+    if (members.length === 1) return members[0]!;
+    return abs({ ...s, members }, v.term, v.pred, v.conf);
+  }
+  if (s.k === "obj") {
+    let changed = false;
+    let slots = s.slots;
+    for (const k in s.slots) {
+      if (!Object.hasOwn(s.slots, k)) continue;
+      const slot = s.slots[k]!;
+      const next = collapseCoveredSums(slot.value);
+      if (next === slot.value) continue;
+      if (!changed) {
+        slots = Object.assign(Object.create(null), s.slots);
+        changed = true;
+      }
+      slots[k] = { ...slot, value: next };
+    }
+    return changed ? abs({ ...s, slots }, v.term, v.pred, v.conf) : v;
+  }
+  if (s.k === "arr") {
+    const next = collapseCoveredSums(s.element);
+    return next === s.element ? v : abs({ ...s, element: next }, v.term, v.pred, v.conf);
+  }
+  if (s.k === "tuple") {
+    let changed = false;
+    let elements = s.elements;
+    for (let i = 0; i < s.elements.length; i++) {
+      const next = collapseCoveredSums(s.elements[i]!);
+      if (next === s.elements[i]) continue;
+      if (!changed) {
+        elements = [...s.elements];
+        changed = true;
+      }
+      elements[i] = next;
+    }
+    let rest = s.rest;
+    if (rest !== undefined) {
+      const nextRest = collapseCoveredSums(rest);
+      if (nextRest !== rest) {
+        rest = nextRest;
+        changed = true;
+      }
+    }
+    return changed ? abs({ ...s, elements, rest }, v.term, v.pred, v.conf) : v;
+  }
+  return v;
+}
+
 export interface LoopCarriedWidener {
   /** 记录一次出口快照（累计 join + 逐槽增长检测） */
   observe(p: Abs): void;
   /** 代表体被 break/continue 打断（完整迭代效应不可观测）→ 出口整体宽化 */
   markInterrupted(): void;
   /** 预算耗尽出口：并入最终态后按增长宽化；无增长时返回累计 join（数组
-   *  族 sum 收敛为单 arr——同一绑定顺序状态的表示收敛，非宽化） */
-  widenFinal(final: Abs): Abs;
+   *  族 sum 收敛为单 arr——同一绑定顺序状态的表示收敛，非宽化）。
+   *  preservePrimGrowth=true（已收敛出口）：只宽化结构增长（数组/对象槽），
+   *  保留已观测到的有限 prim 值域（避免把 0|1 这类稳态字面量洗成 number）。 */
+  widenFinal(final: Abs, preservePrimGrowth?: boolean): Abs;
 }
 
 /**
@@ -640,6 +732,40 @@ export interface LoopCarriedWidener {
  * 记成非严格端点：候选文本给用户看的是「观测到的极值」，宁可放宽。
  */
 type SlotNumericObs = { lo?: number; hi?: number; samples: number };
+
+function hasStructuralShape(v: Abs): boolean {
+  const s = v.shape;
+  if (s.k === "sum") return s.members.some(hasStructuralShape);
+  return (
+    s.k === "obj" ||
+    s.k === "arr" ||
+    s.k === "tuple" ||
+    s.k === "fn" ||
+    s.k === "brand" ||
+    s.k === "eff"
+  );
+}
+
+/** 收敛出口保留 prim 槽的已观测有限值域：仅保留结构/数组增长路径。 */
+function filterPrimSlotGrowth(base: Abs, g: GrowthTree): GrowthTree {
+  if (g === null || g === true || !("slots" in g) || base.shape.k !== "obj") return g;
+  let any = false;
+  const slots: Record<string, GrowthTree> = Object.create(null);
+  for (const k in g.slots) {
+    if (!Object.hasOwn(g.slots, k)) continue;
+    let gk: GrowthTree | null = g.slots[k]!;
+    const slot = Object.hasOwn(base.shape.slots, k) ? base.shape.slots[k] : undefined;
+    if (slot && !hasStructuralShape(slot.value)) gk = null;
+    else if (slot && gk !== null && typeof gk === "object") {
+      gk = filterPrimSlotGrowth(slot.value, gk);
+    }
+    if (gk !== null) {
+      slots[k] = gk;
+      any = true;
+    }
+  }
+  return any ? { slots } : null;
+}
 
 export function makeLoopWidener(): LoopCarriedWidener {
   let acc: Abs | undefined;
@@ -687,27 +813,27 @@ export function makeLoopWidener(): LoopCarriedWidener {
     markInterrupted(): void {
       interrupted = true;
     },
-    widenFinal(final: Abs): Abs {
+    widenFinal(final: Abs, preservePrimGrowth = false): Abs {
       observe(final);
       const base = acc ?? final;
-      const g: GrowthTree = interrupted ? true : growth;
+      let g: GrowthTree = interrupted ? true : growth;
+      const hadGrowth = g !== null;
+      if (preservePrimGrowth && !interrupted && g !== null) {
+        g = filterPrimSlotGrowth(base, g);
+      }
       // #176：宽化/收敛产物上实施 @nudo:invariant（applyInvariantsToPack
       // 对非 obj / 无 specs 原样直通——counter 线程（state）零行为变化）。
       // 覆盖 $for / $whileSeq / $forOf 全部 widenFinal 消费方。
-      if (g === null) {
-        // #156 残留：无增长但快照 join 是数组族 sum（参数位 arr 绑定的顺序
-        // 状态：unknown 吸收 push 值 → 元素域增长检测不到，joinAbs 把
-        // arr×arr 摊成多臂 sum）。同一绑定的顺序状态按元素域并收敛成单
-        // arr（与 {el} 增长路径的 arrify、control 的 widenLoopJoin 同口
-        // 径）；conf 沿用该值自身的累计 join——这是表示收敛不是宽化，
-        // 不标 widened。等长 tuple-only join 不收敛（保长度精度）。打包
-        // 绑定包是 obj（每绑定一槽），sum 藏在槽位里——递归下钻。
-        return applyInvariantsToPack(collapseArrSums(base));
-      }
-      const widened = applyInvariantsToPack(widenWithPath(normalizeForWiden(base, g), g));
+      const widened =
+        g === null
+          ? applyInvariantsToPack(collapseCoveredSums(base))
+          : applyInvariantsToPack(
+              collapseCoveredSums(widenWithPath(normalizeForWiden(base, g), g)),
+            );
       // ABS-08：宽化确实发生 ⇒ 把观测区间记成**候选**（info 面；不进证明）。
       // 用户已显式声明同名顶层 invariant ⇒ 以用户为准（不重复提示）。
-      if (!interrupted && widened.shape.k === "obj") {
+      // 收敛出口即使只保留 prim 有限域，只要观测到增长仍记录候选（信息面）。
+      if (!interrupted && hadGrowth && widened.shape.k === "obj") {
         const userSpecs = currentInvariantSpecs();
         for (const [name, obs] of slotObs) {
           if (obs.samples < 2) continue;

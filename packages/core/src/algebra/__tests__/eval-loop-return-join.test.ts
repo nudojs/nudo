@@ -22,7 +22,8 @@ import { describe, it, expect } from "vitest";
 import { call, callLit, isNever, throwsError } from "./eval-helpers.ts";
 import { DEFAULT_MAX_LOOP_ITERS } from "../exec/runtime/loop-budget.ts";
 import { formatAbs } from "../format/format.ts";
-import { abs, anyAbs, num, str } from "../abs.ts";
+import { abs, anyAbs, num, numLit, str } from "../abs.ts";
+import { leqAbs } from "../leq.ts";
 import { getEvalForkCount } from "../call-budget.ts";
 import { getLoopSummaryStats, resetLoopSummaryStats } from "../exec/runtime/loop-summary.ts";
 import { sigOf, issuesOf } from "./nudo-constraints.ts";
@@ -592,5 +593,149 @@ describe("恒真测试循环：抽象 break 臂按抽象预算收口，其余出
       [anyAbs],
     );
     expect(disp(r)).toContain("true");
+  });
+});
+
+
+describe("审查回归：恒真循环外层标签出口 / 可空累加器 / 原型键 / 状态守卫", () => {
+  it("R1 恒真循环收敛不吞外层标签 break/continue 出口（非 never）", () => {
+    const s1 = call(
+      `export function f(c) { let x=0, i=0; outer: while(true){ while(true){ i++; if(c){ x=1; break outer; } } } return x; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(isNever(s1.result)).toBe(false);
+    expect(leqAbs(numLit(1), s1.result as never).ok).toBe(true);
+
+    const s2 = call(
+      `export function f(c) { let x=0, i=0; outer: for(;;){ for(;;){ i++; if(c){ x=1; break outer; } } } return x; }`,
+      "f",
+      [anyAbs],
+    );
+    expect(isNever(s2.result)).toBe(false);
+    expect(leqAbs(numLit(1), s2.result as never).ok).toBe(true);
+
+    for (const src of [
+      `export function f(c) { let x=0, i=0; blk: { while(true){ i++; if(c){ x=1; break blk; } } } return x; }`,
+      `export function f(c) { let x=0, i=0; blk: { for(;;){ i++; if(c){ x=1; break blk; } } } return x; }`,
+    ]) {
+      expect(disp(call(src, "f", [anyAbs]))).toBe("1 | 0");
+    }
+
+    expect(
+      disp(
+        call(
+          `export function f(c) { let i=0; outer: while(true){ i++; if(c) break; } return i; }`,
+          "f",
+          [anyAbs],
+        ),
+      ),
+    ).toBe("number");
+    const s7 = disp(
+      call(
+        `export function f(c) { let i=0, j=0; outer: while(true){ i++; if(i>5) return j; while(true){ j++; if(c) continue outer; } } }`,
+        "f",
+        [anyAbs],
+      ),
+    );
+    expect(s7).toContain("number");
+  });
+
+  it("R2 null/undefined 叶子不被当作语义顶：可空累加器真实宽化", () => {
+    expect(
+      disp(
+        call(
+          `export function f(n) { let x = null; for(let i=0;i<n;i++){ x = (x ?? 0) + 1; } return x; }`,
+          "f",
+          [num()],
+        ),
+      ),
+    ).toBe("null | number");
+    expect(
+      disp(
+        call(
+          `export function f(xs) { let x; for(const v of xs){ x = (x ?? 0) + 1; } return x; }`,
+          "f",
+          [abs({ k: "arr", element: num() }, undefined, undefined, "path")],
+        ),
+      ),
+    ).toBe("undefined | number");
+    expect(
+      disp(
+        call(
+          `export function f(n) { let s = null; for(let i=0;i<n;i++){ s = s === null ? 0 : s + 1; } return s; }`,
+          "f",
+          [num()],
+        ),
+      ),
+    ).toBe("null | number");
+  });
+
+  it("R3 对象新增 toString/valueOf/constructor 键不产生假 TypeError", () => {
+    const t1 = call(
+      `export function f(n) { const o = {a:0}; let i=0; while(i<n){ i++; o.a += 1; if(i===2) o.toString = 1; } return o; }`,
+      "f",
+      [num()],
+    );
+    expect(disp(t1)).toBe("{ a: number } | { a: number, toString: number }");
+    expect(throwsError(t1.throws, "TypeError")).toBe(false);
+
+    const t2 = call(
+      `export function f(n) { const o = {a:0}; let i=0; while(i<n){ i++; o.a += 1; if(i===2) o.constructor = 1; } return o.constructor; }`,
+      "f",
+      [num()],
+    );
+    expect(disp(t2)).toBe("unknown | number");
+    expect(throwsError(t2.throws, "TypeError")).toBe(false);
+
+    const t5 = call(
+      `export function f(n) { const o = {a:0}; let i=0; while(i<n){ i++; o.a += 1; if(i===2) o.valueOf = 7; } return o.a; }`,
+      "f",
+      [num()],
+    );
+    expect(disp(t5)).toBe("number");
+    expect(throwsError(t5.throws, "TypeError")).toBe(false);
+  });
+
+  it("R4 return/throw 出口的 carried 守卫（含派生临时量）走精确摘要", () => {
+    expect(
+      disp(
+        call(
+          `export function f(n) { let s = 0; for(let i=0;i<n;i++){ if(s>10) return s; s += i; } return -1; }`,
+          "f",
+          [num()],
+        ),
+      ),
+    ).toBe("-1 | 15");
+    expect(
+      disp(
+        call(
+          `export function f(n) { let s = 0; for(let i=0;i<n;i++){ const t = s > 10; if(t) break; s += i; } return s; }`,
+          "f",
+          [num()],
+        ),
+      ),
+    ).toBe("0 | 1 | 3 | 6 | 10 | 15");
+    expect(
+      disp(
+        call(
+          `export function f(n) { let s = 0; let i=0; while(i<n){ if(s>10) return s; s += i; i++; } return -1; }`,
+          "f",
+          [num()],
+        ),
+      ),
+    ).toBe("-1 | 15");
+  });
+
+  it("R5 恒真循环无关抽象 fork 不拖宽具体计数 break", () => {
+    expect(
+      disp(
+        call(
+          `export function f(x) { let i = 0; for(;;){ if(x) {} const t = i + 1; if (t === 5) break; i = t; } return i; }`,
+          "f",
+          [anyAbs],
+        ),
+      ),
+    ).toBe("4");
   });
 });
