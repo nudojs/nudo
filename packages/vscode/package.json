@@ -2,7 +2,7 @@
   "name": "nudo-vscode",
   "displayName": "Nudo",
   "description": "Nudo type inference engine for VS Code / Cursor",
-  "version": "0.3.70",
+  "version": "0.3.71",
   "private": true,
   "publisher": "wmzy",
   "license": "MIT",
