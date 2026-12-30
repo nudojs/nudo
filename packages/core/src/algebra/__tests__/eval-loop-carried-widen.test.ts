@@ -24,7 +24,7 @@ import {
   formatAbs,
   abs,
 } from "@nudojs/core";
-import { getLoopFixpointStats, resetLoopFixpointStats } from "../exec/runtime/loop-fixpoint.ts";
+import { getLoopSummaryStats, resetLoopSummaryStats } from "../exec/runtime/loop-summary.ts";
 
 const numAbs = abs({ k: "prim", type: "number" }, undefined, undefined, "path");
 const arrNum = abs(
@@ -190,23 +190,23 @@ describe("while / for / do-while（抽象条件）累加器宽化", () => {
   });
 
   it("无界 for-of / for-in 在状态依赖控制流下接入不动点摘要", () => {
-    resetLoopFixpointStats();
+    resetLoopSummaryStats();
     const r = callWith(
       `export function f(xs) { let s = 0; for (const v of xs) { if (s > 10) s = 0; else s += v; } return s; }`,
       [arrNum],
     );
     expect(r.value).toBe("number");
-    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
-    expect(getLoopFixpointStats().converged).toBeGreaterThan(0);
-    expect(getLoopFixpointStats().budgetExhausted).toBe(0);
+    expect(getLoopSummaryStats().activations).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().converged).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().budgetExhausted).toBe(0);
 
-    resetLoopFixpointStats();
+    resetLoopSummaryStats();
     const r2 = callWith(
       `export function f(x) { let n = 0; for (const k in x) { n++; if (n === 3) return n; } return -1; }`,
       [anyAbs],
     );
     expect(r2.value).toContain("3");
-    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().activations).toBeGreaterThan(0);
   });
 
   it("for-of 多轮抽象 return：后续迭代才可达的出口不再丢失", () => {
@@ -218,23 +218,37 @@ describe("while / for / do-while（抽象条件）累加器宽化", () => {
   });
 
   it("break 守卫只读外部输入时仍启用 fixpoint", () => {
-    resetLoopFixpointStats();
+    resetLoopSummaryStats();
     const r = callWith(
       `export function f(x, n) { let s = 0; for (let i = 0; i < n; i++) { if (x) break; s += i; } return s; }`,
       [anyAbs, numAbs],
     );
     expect(r.value).toBe("number");
-    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
-    expect(getLoopFixpointStats().converged).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().activations).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().converged).toBeGreaterThan(0);
   });
 
-  it("含 break 的抽象循环保留有限退出字面量（fixpoint 不吞精确出口集）", () => {
+  it("含 break 的抽象循环保留有限退出字面量（摘要采用有界精确阶段）", () => {
     // 原生任意 n：s = 0,1,3,6,10,15 后 s > 10 必然 break —— 退出集有限。
-    // fixpoint 宽化会把 s 顶成 number；含跳出 break 的循环改走顺序展开。
+    // head widening 会把 s 顶成 number；状态依赖 break 的摘要策略设
+    // widenAfter >= budget，走有界精确阶段。
     const r = callWith(
       `export function f(n) { let s = 0; for (let i = 0; i < n; i++) { if (s > 10) break; s += i; } return s; }`,
       [numAbs],
     );
     expect(r.value).toBe("0 | 1 | 3 | 6 | 10 | 15");
+  });
+
+  it("while / do-while 状态依赖 break 同样走统一摘要并保留有限字面量", () => {
+    const w = callWith(
+      `export function f(n) { let s = 0; let i = 0; while (i < n) { if (s > 10) break; s += i; i++; } return s; }`,
+      [numAbs],
+    );
+    expect(w.value).toBe("0 | 1 | 3 | 6 | 10 | 15");
+    const d = callWith(
+      `export function f(n) { let s = 0; let i = 0; do { if (s > 10) break; s += i; i++; } while (i < n); return s; }`,
+      [numAbs],
+    );
+    expect(d.value).toBe("0 | 1 | 3 | 6 | 10 | 15");
   });
 });

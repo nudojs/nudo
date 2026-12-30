@@ -24,7 +24,7 @@ import { DEFAULT_MAX_LOOP_ITERS } from "../exec/runtime/loop-budget.ts";
 import { formatAbs } from "../format/format.ts";
 import { abs, anyAbs, num, str } from "../abs.ts";
 import { getEvalForkCount } from "../call-budget.ts";
-import { getLoopFixpointStats, resetLoopFixpointStats } from "../exec/runtime/loop-fixpoint.ts";
+import { getLoopSummaryStats, resetLoopSummaryStats } from "../exec/runtime/loop-summary.ts";
 import { sigOf, issuesOf } from "./nudo-constraints.ts";
 
 /** 结果显示串（去 conf 尾注，锚定值域） */
@@ -461,7 +461,7 @@ describe("恒真循环：体内抽象 return 由不动点摘要收口", () => {
   });
 
   it("while (true) 无 return/throw、仅抽象分支改状态：也由不动点收敛", () => {
-    resetLoopFixpointStats();
+    resetLoopSummaryStats();
     const before = getEvalForkCount();
     const r = call(
       `export function f(x) { let i = 0; while (true) { if (x) i++; } }`,
@@ -470,8 +470,8 @@ describe("恒真循环：体内抽象 return 由不动点摘要收口", () => {
     );
     expect(isNever(r.result)).toBe(true);
     expect(getEvalForkCount() - before).toBeLessThanOrEqual(DEFAULT_MAX_LOOP_ITERS);
-    expect(getLoopFixpointStats().activations).toBeGreaterThan(0);
-    expect(getLoopFixpointStats().converged).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().activations).toBeGreaterThan(0);
+    expect(getLoopSummaryStats().converged).toBeGreaterThan(0);
   });
 
   it("纯具体恒真循环不激活不动点，保持精确返回", () => {

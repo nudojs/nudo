@@ -37,15 +37,7 @@ import {
 } from "../../../state/runtime-state.ts";
 import { anyMemberResult } from "../../member-diag.ts";
 import { genReturnAtOf } from "../gen-return-at.ts";
-import { createLoopExitTracker } from "../loop-exit-join.ts";
-import {
-  loopFixpointEnabled,
-  loopFixpointStep,
-  noteLoopFixpointActivation,
-  noteLoopFixpointBudgetExhausted,
-  noteLoopFixpointConverged,
-  noteLoopFixpointStep,
-} from "../loop-fixpoint.ts";
+import { createLoopSummary } from "../loop-summary.ts";
 import { drainLoopLeaves, runWithLoopFrame } from "../loop-leaf.ts";
 import { noteLoopTruncation } from "../../../call-budget.ts";
 import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
@@ -213,9 +205,10 @@ export interface ForOfLoopOpts {
    *  逐键 [[GetOwnProperty]] 回查一致）。thunk 每迭代重读当前绑定，
    *  `delete o.k` 的写回（o = $del(o, k)）经闭包变量可见。 */
   forInRecv?: () => Abs;
-  /** 开启本循环的 fixpoint 摘要（缺省关闭；转译器检测到状态依赖控制流
-   *  时才置 true；保有限字面量精度时显式 false）。 */
-  fixpoint?: boolean;
+  /** 摘要阶段最多抽象迭代轮数（缺省：无 pack/直线循环=1，状态依赖= maxIters） */
+  summaryBudget?: number;
+  /** head widening 前的精确展开轮数；>= budget 表示有界精确摘要 */
+  widenAfter?: number;
 }
 
 export function $forOf(
@@ -241,18 +234,24 @@ function forOfUnrolled(
   const unpack = opts?.unpack;
   // Bug 98：for-in 在场重查 thunk（见 opts.forInRecv 注释）
   const forInRecv = opts?.forInRecv;
-  // 循环携带绑定宽化器（Bug 47）：unbounded 单代表迭代的出口 join 是
-  // {0 次, 1 次} 两个打包态——常步长累加器（n++ / n += 2）跨迭代增长，
-  // 1 次代表不能覆盖任意迭代次数（原生 xs.length 任意）；增长槽位宽化
-  // 到无上界域（sound），join-幂等绑定不动（行为不变）
-  const tracker = pack ? createLoopExitTracker({ pack, unpack }) : undefined;
+  const summaryBudget = pack
+    ? (opts?.summaryBudget ?? (opts?.widenAfter !== undefined ? maxIters : 1))
+    : 1;
+  const summaryWidenAfter = pack
+    ? (opts?.widenAfter ?? (opts?.summaryBudget !== undefined ? 0 : 1))
+    : summaryBudget;
+  const summary = createLoopSummary({
+    pack,
+    unpack,
+    budget: summaryBudget,
+    widenAfter: summaryWidenAfter,
+  });
   const snapExit = (): void => {
-    tracker?.snapshot();
+    summary.snapshotExt();
   };
   const applyExitJoin = (): void => {
-    // Bug 215 + 出口宽化统一收口（loop-exit-join.ts）；$forOf 出口恒宽化
-    // （exhausted 固定 true，与旧 `widen ? widenFinal(joined) : joined` 等价）。
-    tracker?.applyJoin(true);
+    // $forOf 出口恒宽化（exhausted 固定 true）。
+    summary.applyExtJoin(true);
   };
   // §2.4 方案 B：抽象臂循环信号消费——break 臂的臂端态并入**出口 join**
   // （该路径不再进下一轮），continue 臂的臂端态并入**下一轮迭代头**
@@ -365,7 +364,7 @@ function forOfUnrolled(
       label: opts?.label,
       pack,
       unpack,
-      observe: tracker?.observe,
+      observe: summary.observeExt,
       breakState: "repack",
       onBreak: () => {
         if (!closeGeneratorAt(iterIndex + 1)) iteratorClose(closeTarget);
@@ -395,32 +394,11 @@ function forOfUnrolled(
         arrayLiveForOf(iterable, (shape as { elements: Abs[] }).elements))
       : undefined;
 
-  // 无界（长度未知）for-of / for-in：单代表元素迭代仅在转译器检测到
-  // 状态依赖控制流（需要跨轮探索后续分支/出口）时接入不动点摘要；
-  // 状态无关的直线累积沿用单代表 + 出口 join（避免无收益的额外迭代）。
-  // 已知长度/live 容器是具体迭代空间，仍按原精确展开。
-  const useFixpoint =
-    opts?.fixpoint === true &&
-    loopFixpointEnabled() &&
-    pack !== undefined &&
-    unpack !== undefined;
-  const unboundedFixpoint = unbounded && !liveColl && !liveArr && useFixpoint;
-  let fpHead: Abs | undefined;
-  let fpConverged = false;
-  const advanceFixpoint = (current?: Abs): boolean => {
-    if (fpHead === undefined || !pack || !unpack) return false;
-    const state = current ?? pack();
-    noteLoopFixpointStep();
-    const step = loopFixpointStep(fpHead, state);
-    if (!step.changed) {
-      noteLoopFixpointConverged();
-      fpConverged = true;
-      return true;
-    }
-    fpHead = step.value;
-    unpack(fpHead);
-    return false;
-  };
+  // 无界（长度未知）for-of / for-in：摘要策略由转译器给出的预算决定——
+  // 无状态依赖控制流的直线循环只做单代表精确摘要（budget=1, widenAfter=1），
+  // 状态依赖循环走不动点摘要（budget=maxIters, widenAfter=0），状态依赖
+  // break 走有界精确摘要（widenAfter >= budget）。已知长度/live 容器仍走具体展开。
+  const unboundedSummary = unbounded && !liveColl && !liveArr;
 
   // N5：0 次出口臂（空容器/首元素前退出——同迭代后出口路径）
   if (unbounded) {
@@ -443,15 +421,12 @@ function forOfUnrolled(
     ? concreteCap
     : knownLen !== undefined
       ? Math.min(knownLen, concreteCap)
-      : unboundedFixpoint && items.length > 0
-        ? Math.max(1, maxIters)
+      : unboundedSummary && items.length > 0
+        ? Math.max(1, summary.budget)
         : items.length > 0
           ? 1
           : 0;
-  if (unboundedFixpoint && n > 0 && pack) {
-    fpHead = pack();
-    noteLoopFixpointActivation();
-  }
+  if (unboundedSummary && n > 0) summary.activate();
   const concreteOverrun = knownLen !== undefined && knownLen > concreteCap;
 
   // Bug 220：无界（长度未知）代表元 = 元素域 join（见 abstractIterItem）——
@@ -498,7 +473,7 @@ function forOfUnrolled(
     // Bug 98：for-in 快照键进体前重查在场——被 delete 的键跳过本迭代
     //（体副作用不发生；skip 在 fork 臂外，不产悬挂 arm）
     if (forInRecv && !forInKeyLive(item, forInRecv())) {
-      if (unboundedFixpoint) break;
+      if (unboundedSummary) break;
       continue;
     }
     // N5：unbounded（长度未知，可能空）迭代 = 条件路径：体臂 + 出口臂
@@ -525,18 +500,18 @@ function forOfUnrolled(
         if (!closeGeneratorAt(i + 1)) iteratorClose(closeTarget);
         // break 打断代表体（fork 的 break 臂冒泡，后续语句丢失）——完整
         // 迭代效应不可观测，「先跑任意次再 break」的累加器域必须整体宽化
-        if (conditional && e.abstract) tracker?.markInterrupted();
+        if (conditional && e.abstract) summary.markExtInterrupted();
         applyExitJoin();
         return;
       }
       if (isNudoContinue(e, opts?.label)) {
         // continue 同款：本迭代剩余语句丢失（单代表迭代后循环即结束）
         // ——循环**未**退出 ⇒ 不 IteratorClose（原生同：continue 不关闭迭代器）
-        if (conditional && e.abstract) tracker?.markInterrupted();
-        if (unboundedFixpoint) {
+        if (conditional && e.abstract) summary.markExtInterrupted();
+        if (unboundedSummary) {
           const postState = pack?.();
-          if (postState) tracker?.observe(postState);
-          if (advanceFixpoint(postState)) break;
+          if (postState) summary.observeExt(postState);
+          if (summary.advance(undefined, postState).done) break;
         }
         continue; // 下一个元素；已发生副作用保留（尾段代表迭代后 live 视图即耗尽）
       }
@@ -556,9 +531,9 @@ function forOfUnrolled(
       enterPromiseForkArm();
       leavePromiseForkArm();
       const postState = pack?.();
-      if (postState) tracker?.observe(postState);
-      if (unboundedFixpoint) {
-        if (advanceFixpoint(postState)) break;
+      if (postState) summary.observeExt(postState);
+      if (unboundedSummary) {
+        if (summary.advance(undefined, postState).done) break;
         continue;
       }
     } else if (conditional) {
@@ -569,9 +544,7 @@ function forOfUnrolled(
       break;
     }
   }
-  if (unboundedFixpoint && fpHead !== undefined && !fpConverged) {
-    noteLoopFixpointBudgetExhausted();
-  }
+  if (unboundedSummary && summary.active) summary.noteBudgetExhausted();
   if (unbounded && n === 0) {
     // N5：0 次出口臂（空容器路径）
     enterPromiseForkArm();

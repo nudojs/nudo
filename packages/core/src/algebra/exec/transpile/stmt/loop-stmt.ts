@@ -116,13 +116,14 @@ function nodeReferencesName(root: unknown, names: ReadonlySet<string>): boolean 
 
 /**
  * 循环体是否存在**依赖循环携带状态的跳出 break**（静态保守判定）：
- * 这类 break 的退出值集合依赖逐轮具体状态，fixpoint 宽化会丢失有限退出
+ * 这类 break 的退出值集合依赖逐轮具体状态，head 宽化会丢失有限退出
  * 字面量（`if (s > 10) break` 的 0|1|3|6|10|15 ⇒ number）。
- * 仅当 break 被依赖循环携带绑定（`carried`）的条件守卫时才关闭 fixpoint；
- * 守卫只读外部输入的 break 循环仍可享受摘要加速。嵌套循环/函数内的
- * break、switch 内的无标签 break 不计入本层。
+ * 仅当 break 被依赖循环携带绑定（`carried`）的条件守卫时才把摘要策略
+ * 设为有界精确展开（widenAfter >= budget）；守卫只读外部输入的 break
+ * 循环仍可走不动点摘要。嵌套循环/函数内的 break、switch 内的无标签
+ * break 不计入本层。
  */
-function loopBreakNeedsNoFixpoint(body: Statement, carried: ReadonlySet<string>): boolean {
+function loopBreakNeedsExactSummary(body: Statement, carried: ReadonlySet<string>): boolean {
   if (carried.size === 0) return false;
   const guards: unknown[] = [];
   const walk = (
@@ -193,11 +194,11 @@ function loopBreakNeedsNoFixpoint(body: Statement, carried: ReadonlySet<string>)
 }
 
 /**
- * for-of / for-in 的 fixpoint 只在体内控制流依赖循环携带状态时开启：
- * 单代表迭代 + 出口 join 已覆盖状态无关的直线累积；只有 `if (i === 10)`
- * 这类随轮次推进才可达的分支/出口才需要反复迭代（否则会丢后继轮出口）。
+ * for-of / for-in 的摘要阶段只在体内控制流依赖循环携带状态时做多轮不动点：
+ * 单代表精确摘要已覆盖状态无关的直线累积；只有 `if (i === 10)` 这类随轮次
+ * 推进才可达的分支/出口才需要反复迭代（否则会丢后继轮出口）。
  */
-function loopBodyNeedsCarriedFixpoint(body: Statement, carried: ReadonlySet<string>): boolean {
+function loopBodyNeedsIteratedSummary(body: Statement, carried: ReadonlySet<string>): boolean {
   if (carried.size === 0) return false;
   const walk = (n: unknown): boolean => {
     if (!n || typeof n !== "object") return false;
@@ -760,7 +761,7 @@ function emitForStatementInner(
       const extra = [
         opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
         forever ? "vacuousTest: true" : "",
-        loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames) ? "fixpoint: false" : "",
+        loopBreakNeedsExactSummary(stmt.body, carriedBreakNames) ? `widenAfter: ${max}` : "",
       ].filter(Boolean).join(", ");
       const packPart = packSrc && unpackSrc ? `pack: () => ${packSrc}, unpack: ${unpackSrc}` : "";
       const body = [packPart, extra].filter(Boolean).join(", ");
@@ -917,7 +918,7 @@ function emitForStatementInner(
     parts.push(`loopVar: () => ${loopVarSlot}`);
     if (opts.loopLabel) parts.push(`label: ${JSON.stringify(opts.loopLabel)}`);
     if (forever) parts.push("vacuousTest: true");
-    if (loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames)) parts.push("fixpoint: false");
+    if (loopBreakNeedsExactSummary(stmt.body, carriedBreakNames)) parts.push(`widenAfter: ${max}`);
     return `, { ${parts.join(", ")} }`;
   })();
   // 体的 finally 捕获循环变量的最新写（continue / break 抛出信号时也跑到）
@@ -1250,10 +1251,10 @@ function emitForInStatementInner(
   );
   const loopOpts = opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "";
   const carriedBreakNames = new Set<string>([...assigned, ...names]);
-  const forOfFixpointOpt = loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames)
-    ? "fixpoint: false"
-    : loopBodyNeedsCarriedFixpoint(stmt.body, carriedBreakNames)
-      ? "fixpoint: true"
+  const forOfSummaryOpt = loopBreakNeedsExactSummary(stmt.body, carriedBreakNames)
+    ? `summaryBudget: ${max}, widenAfter: ${max}`
+    : loopBodyNeedsIteratedSummary(stmt.body, carriedBreakNames)
+      ? `summaryBudget: ${max}`
       : "";
   const forAwaitOpt = isForAwait ? "forAwait: true" : "";
   // Bug 98：for-in 接收者以 thunk 传给 $forOf——快照键进体前逐迭代重查
@@ -1263,7 +1264,7 @@ function emitForInStatementInner(
   // 已在循环头求值入 __forInRecv，重查按该快照引用（此形态 delete
   // 不可见，保持快照口径——副作用一次求值优先）。
   const forInRecvOpt = isIn ? `forInRecv: () => (${recvSrc})` : "";
-  const tailOpts = [loopOpts, forAwaitOpt, forOfFixpointOpt, forInRecvOpt].filter(Boolean).join(", ");
+  const tailOpts = [loopOpts, forAwaitOpt, forOfSummaryOpt, forInRecvOpt].filter(Boolean).join(", ");
   const optsSrc =
     names.length === 0
       ? tailOpts
@@ -1344,7 +1345,7 @@ function emitWhileStatementInner(
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     forever ? "vacuousTest: true" : "",
-    loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames) ? "fixpoint: false" : "",
+    loopBreakNeedsExactSummary(stmt.body, carriedBreakNames) ? `widenAfter: ${max}` : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -1419,7 +1420,7 @@ function emitDoWhileStatementInner(
   const loopOpts = [
     opts.loopLabel ? `label: ${JSON.stringify(opts.loopLabel)}` : "",
     dwForever ? "vacuousTest: true" : "",
-    loopBreakNeedsNoFixpoint(stmt.body, carriedBreakNames) ? "fixpoint: false" : "",
+    loopBreakNeedsExactSummary(stmt.body, carriedBreakNames) ? `widenAfter: ${max}` : "",
   ]
     .filter(Boolean)
     .join(", ");
