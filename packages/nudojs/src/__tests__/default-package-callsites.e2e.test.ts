@@ -1,8 +1,9 @@
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { runCliTsx } from "./helpers/run-cli.ts";
+import { repoRoot, runCliTsx } from "./helpers/run-cli.ts";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -25,6 +26,20 @@ export const orderTotal = fn({ price: number(), qty: number(), coupon: number() 
 `;
 
 describe("default package-wide static call-site collection", () => {
+  it("declares the CLI bundle's runtime @babel/core so Babel projects are not skipped", () => {
+    const nudojs = JSON.parse(
+      readFileSync(join(repoRoot, "packages/nudojs/package.json"), "utf-8"),
+    ) as { dependencies?: Record<string, string> };
+    const service = JSON.parse(
+      readFileSync(join(repoRoot, "packages/service/package.json"), "utf-8"),
+    ) as { dependencies?: Record<string, string> };
+    expect(nudojs.dependencies?.["@babel/core"]).toBe(service.dependencies?.["@babel/core"]);
+    // The bundle loads Babel configs via createRequire(import.meta.url) from
+    // packages/nudojs/dist, i.e. through this package's own dependency link.
+    const requireFromDist = createRequire(join(repoRoot, "packages/nudojs/dist/index.js"));
+    expect(requireFromDist.resolve("@babel/core")).toContain("@babel/core");
+  });
+
   it("contract uses package callsites without --from and keeps correlated clauses", () => {
     const dir = fixture({
       "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),

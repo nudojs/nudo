@@ -45,6 +45,7 @@
     "registry": "https://registry.npmjs.org"
   },
   "dependencies": {
+    "@babel/core": "^7.29.21",
     "@babel/types": "^8.1.8",
     "@nudojs/core": "workspace:*",
     "@nudojs/env": "workspace:*",

@@ -159,6 +159,9 @@ importers:
 
   packages/nudojs:
     dependencies:
+      '@babel/core':
+        specifier: ^7.29.21
+        version: 7.29.21(supports-color@8.1.1)
       '@babel/types':
         specifier: ^8.1.8
         version: 8.1.8
