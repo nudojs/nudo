@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { symlinkSync, writeFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
 import { formatShape } from "@nudojs/core";
 import {
   collectPackageStaticCallRecords,
@@ -13,7 +13,7 @@ import {
   healthCacheKey,
   testCacheKey,
 } from "../disk-cache.ts";
-import { tmpProject } from "./tmp-project.ts";
+import { tmpProject, writeTmpFile } from "./tmp-project.ts";
 
 describe("collectPackageStaticCallRecords", () => {
   it("collects package-wide static clauses without executing usage-site files", () => {
@@ -65,6 +65,147 @@ describe("collectPackageStaticCallRecords", () => {
     });
     const records = collectPackageStaticCallRecords([join(dir, "src", "order.js")]);
     expect(records.map((r) => r.argAbs.map((a) => formatShape(a)).join(","))).toEqual(["12"]);
+  });
+
+  it("finds usage sites behind a re-exporting barrel", () => {
+    const dir = tmpProject("nudo-static-reach-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "src/index.js": "export * from './order.js';\n",
+      "test/usage.js": [
+        "import { orderTotal as total } from '../src/index.js';",
+        "total(1, 2);",
+        "",
+      ].join("\n"),
+      "test/noise.js": "const pad = '../src/order.js';\n",
+      "test/helper.js": "export const helper = () => 0;\n",
+      "test/unrelated.js": "import { helper } from './helper.js';\nhelper();\n",
+    });
+    const records = collectPackageStaticCallRecords([join(dir, "src", "order.js")]);
+    expect(
+      records.map((r) => `${basename(r.callSiteFile ?? "")}:${r.argAbs.map((a) => formatShape(a)).join(",")}`),
+    ).toEqual(["usage.js:1,2"]);
+  });
+
+  it("keeps usage sites that reach the target through scope-excluded or unobservable re-exporters", () => {
+    const shortLines = (kb: number): string =>
+      `// ${"x".repeat(60)}\n`.repeat(Math.ceil((kb * 1024) / 64));
+    const dir = tmpProject("nudo-static-hop-", {
+      "package.json": JSON.stringify({
+        name: "fx",
+        private: true,
+        type: "module",
+        nudo: { exclude: ["**/internal/**"] },
+      }),
+      "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "internal/barrel.js": "export { orderTotal } from '../src/order.js';\n",
+      "internal/types.d.ts": "export { orderTotal } from '../src/order.js';\n",
+      "internal/min.js": `${"// " + "m".repeat(2000)}\nexport { orderTotal } from '../src/order.js';\n`,
+      "internal/huge.js": `${shortLines(1200)}export { orderTotal } from '../src/order.js';\n`,
+      "test/usage.js": [
+        "import { orderTotal } from '../internal/barrel.js';",
+        "orderTotal(5, 6);",
+        "",
+      ].join("\n"),
+      "test/usage-dts.js": [
+        "import { orderTotal } from '../internal/types.d.ts';",
+        "orderTotal(1, 1);",
+        "",
+      ].join("\n"),
+      "test/usage-min.js": [
+        "import { orderTotal } from '../internal/min.js';",
+        "orderTotal(2, 2);",
+        "",
+      ].join("\n"),
+      "test/usage-huge.js": [
+        "import { orderTotal } from '../internal/huge.js';",
+        "orderTotal(3, 3);",
+        "",
+      ].join("\n"),
+    });
+    const outside = tmpProject("nudo-static-outside-", {
+      "barrel.js": `export { orderTotal } from ${JSON.stringify(join(dir, "src", "order.js"))};\n`,
+    });
+    writeTmpFile(
+      dir,
+      "test/usage-outside.js",
+      `import { orderTotal } from ${JSON.stringify(`${relative(join(dir, "test"), outside)}/barrel.js`)};\norderTotal(9, 1);\n`,
+    );
+    const records = collectPackageStaticCallRecords([join(dir, "src", "order.js")]);
+    expect(
+      records.map((r) => `${basename(r.callSiteFile ?? "")}:${r.argAbs.map((a) => formatShape(a)).join(",")}`),
+    ).toEqual([
+      "usage-dts.js:1,1",
+      "usage-huge.js:3,3",
+      "usage-min.js:2,2",
+      "usage-outside.js:9,1",
+      "usage.js:5,6",
+    ]);
+  });
+
+  it("matches importers through a symlinked directory by real path", () => {
+    const dir = tmpProject("nudo-static-symlink-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "real/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "test/usage.js": "import { orderTotal } from '../link/order.js';\norderTotal(4, 5);\n",
+    });
+    symlinkSync(join(dir, "real"), join(dir, "link"), "dir");
+    const records = collectPackageStaticCallRecords([join(dir, "real", "order.js")]);
+    expect(
+      records.map((r) => `${basename(r.callSiteFile ?? "")}:${r.argAbs.map((a) => formatShape(a)).join(",")}`),
+    ).toEqual(["usage.js:4,5"]);
+  });
+
+  it("treats a file that is both a target and a usage site as a candidate", () => {
+    const dir = tmpProject("nudo-static-seed-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "src/checkout.js": [
+        "import { orderTotal } from './order.js';",
+        "export function checkout() { return orderTotal(2, 3); }",
+        "checkout();",
+        "",
+      ].join("\n"),
+    });
+    const order = join(dir, "src", "order.js");
+    const checkout = join(dir, "src", "checkout.js");
+    const records = collectPackageStaticCallRecords([order, checkout]);
+    expect(
+      records
+        .filter((r) => r.targetModule === order)
+        .map((r) => `${basename(r.callSiteFile ?? "")}:${r.argAbs.map((a) => formatShape(a)).join(",")}`),
+    ).toEqual(["checkout.js:2,3"]);
+  });
+
+  it("keeps hand-written long files and drops generated or oversized ones from hash and scan", () => {
+    const shortLines = (kb: number): string =>
+      `// ${"x".repeat(60)}\n`.repeat(Math.ceil((kb * 1024) / 64));
+    const dir = tmpProject("nudo-static-budget-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "test/usage.js": "import { orderTotal } from '../src/order.js';\norderTotal(1, 2);\n",
+      "test/long-lines.js": `${shortLines(300)}import { orderTotal } from '../src/order.js';\norderTotal(5, 5);\n`,
+      "test/generated.js": `${"// " + "y".repeat(2000)}\nimport { orderTotal } from '../src/order.js';\norderTotal(9, 9);\n`,
+      "test/oversized.js": `${shortLines(1200)}import { orderTotal } from '../src/order.js';\norderTotal(8, 8);\n`,
+    });
+    const target = join(dir, "src", "order.js");
+    const first = collectPackageStaticCallState([target]);
+    expect(first.records.map((r) => `${basename(r.callSiteFile ?? "")}:${r.argAbs.map((a) => formatShape(a)).join(",")}`)).toEqual([
+      "long-lines.js:5,5",
+      "usage.js:1,2",
+    ]);
+
+    writeFileSync(
+      join(dir, "test", "generated.js"),
+      `${"// " + "z".repeat(2000)}\nimport { orderTotal } from '../src/order.js';\norderTotal(9, 9);\n`,
+      "utf-8",
+    );
+    writeFileSync(
+      join(dir, "test", "oversized.js"),
+      `${shortLines(1300)}import { orderTotal } from '../src/order.js';\norderTotal(8, 8);\n`,
+      "utf-8",
+    );
+    expect(collectPackageStaticCallState([target]).fingerprint).toBe(first.fingerprint);
   });
 
   it("honors root nudo.include/exclude before legacy analysis scope", () => {

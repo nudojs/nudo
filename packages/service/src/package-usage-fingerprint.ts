@@ -28,6 +28,58 @@ export const DEFAULT_PACKAGE_USAGE_EXCLUDE = [
 
 const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git", ".nudo"]);
 
+/**
+ * Budgets that keep generated output out of the usage-site graph:
+ * - a byte backstop, same order as the package-contract worker's source budget;
+ * - generated/minified output carries lines no hand-written source would
+ *   (bundles here reach 300 KiB+ per line, real sources stay under 700 chars).
+ * Only files within both budgets are hashed and scanned.
+ */
+export const PACKAGE_USAGE_MAX_SOURCE_BYTES = 1024 * 1024;
+export const PACKAGE_USAGE_MAX_LINE_CHARS = 2000;
+
+function envBudget(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+export function packageUsageMaxSourceBytes(): number {
+  return envBudget("NUDO_PACKAGE_USAGE_MAX_BYTES", PACKAGE_USAGE_MAX_SOURCE_BYTES);
+}
+
+export function packageUsageMaxLineChars(): number {
+  return envBudget("NUDO_PACKAGE_USAGE_MAX_LINE_CHARS", PACKAGE_USAGE_MAX_LINE_CHARS);
+}
+
+/**
+ * The one size predicate both halves of the discovery share: the fingerprint
+ * hashes exactly the files the scanner may read, so a skipped file can never
+ * change records without changing the cache key (and vice versa).
+ */
+export function withinUsageByteBudget(path: string): boolean {
+  const st = statSync(path, { throwIfNoEntry: false });
+  return st !== undefined && st.size <= packageUsageMaxSourceBytes();
+}
+
+/** Probe for a line longer than `maxLineChars` (generated output); compile once
+ *  and reuse across the package's files. */
+export function generatedLineProbe(maxLineChars: number): (text: string) => boolean {
+  const budget = maxLineChars + 1;
+  return (text) => {
+    if (text.length < budget) return false;
+    let start = 0;
+    for (;;) {
+      const end = text.indexOf("\n", start);
+      if (end === -1) return text.length - start >= budget;
+      if (end - start >= budget) return true;
+      start = end + 1;
+      if (text.length - start < budget) return false;
+    }
+  };
+}
+
 export type PackageUsageScopeConfig = {
   include?: readonly string[];
   exclude?: readonly string[];
@@ -175,10 +227,16 @@ function entryKind(entry: Dirent, fullPath: string): "file" | "dir" | undefined 
   return undefined;
 }
 
-function collectPackageSourceFiles(
+/**
+ * Every observable source file under `root` (`isPackageSourceFile` and within
+ * the size budget), optionally narrowed by scope patterns. The fingerprint
+ * hashes the scoped set; the call-site scanner also reads the unscoped set as
+ * re-export hops, since `resolveExportSite` follows imports regardless of scope.
+ */
+export function collectPackageSourceFiles(
   root: string,
-  include: readonly string[],
-  exclude: readonly string[],
+  include: readonly string[] = [],
+  exclude: readonly string[] = [],
 ): string[] {
   const out: string[] = [];
   const seenDirs = new Set<string>([normalizePath(root)]);
@@ -202,6 +260,7 @@ function collectPackageSourceFiles(
       }
       if (kind !== "file") continue;
       if (!isPackageSourceFile(full)) continue;
+      if (!withinUsageByteBudget(full)) continue;
       if (!matchesScope(full, root, include, exclude)) continue;
       out.push(full);
     }
@@ -271,9 +330,13 @@ export function packageUsageSnapshot(
       const extraNorm = normalizePath(extra);
       if (packageRootOf(extraNorm) === root) files.add(extraNorm);
     }
+    const generatedLine = generatedLineProbe(packageUsageMaxLineChars());
     for (const file of [...files].sort()) {
       const rel = normalizeRel(root, file);
       const source = readSource(file);
+      // Generated/minified output is neither hashed nor scanned; the scanner
+      // applies the same predicate so the two halves observe the same set.
+      if (source !== undefined && generatedLine(source)) continue;
       allFiles.add(file);
       parts.push(`file:${rel}\0${source === undefined ? "unreadable" : sha256Hex(source)}`);
     }

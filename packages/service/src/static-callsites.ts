@@ -6,24 +6,27 @@
  * evaluates usage-site files: it parses their AST, resolves import bindings,
  * evaluates statically known arguments, and evaluates only the target export
  * with those arguments to obtain its result domain.
+ *
+ * Only files whose imports can reach a target are parsed (`usageSiteCandidates`):
+ * a text-level import-mention graph prunes the package to the target's reverse
+ * re-export closure, so cost tracks the target's neighbourhood, not the package.
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import {
-  evalExprAbs,
-  formatAbs,
-  localNamedExports,
-  type Abs,
-} from "@nudojs/core";
+import { evalExprAbs, formatAbs, type Abs } from "@nudojs/core";
 import { defaultExportLocalName } from "@nudojs/core/internal";
 import { parse } from "@nudojs/parser";
-import { buildAbsImportLocalMap, resolveExportSite } from "./analyzer-abs-eval.ts";
+import { buildAbsImportLocalMap, resolveExportSite, resolveImportAbs } from "./analyzer-abs-eval.ts";
 import { collectEnvNames } from "./analyzer-orchestrate-calls.ts";
 import { analysisConfig, findProjectConfig } from "./evaluator/config.ts";
 import { tryEvalCallFull } from "./eval-run.ts";
 import {
+  collectPackageSourceFiles,
+  generatedLineProbe,
+  packageUsageMaxLineChars,
   packageRootOf,
   packageUsageSnapshot,
+  withinUsageByteBudget,
 } from "./package-usage-fingerprint.ts";
 import { collectNudoFiles } from "./targets.ts";
 import type { CallSiteRecord } from "./analyzer-orchestrate-calls.ts";
@@ -234,15 +237,9 @@ type ResolvedCallee = {
 
 function resolveCallee(
   callee: AnyNode,
-  filePath: string,
   imports: Map<string, { modulePath: string; exportName: string; directExportName?: string }>,
-  localExports: Set<string>,
   scope: Scope,
 ): ResolvedCallee | undefined {
-  const localTarget = (name: string): ResolvedCallee | undefined => {
-    if (!localExports.has(name)) return undefined;
-    return { fnName: name, targetModule: filePath, targetExport: name };
-  };
   const importedTarget = (
     modulePath: string,
     exportName: string,
@@ -258,12 +255,15 @@ function resolveCallee(
 
   if (callee.type === "Identifier" && typeof callee.name === "string") {
     const name = callee.name;
-    if (scope.shadowed.has(name)) return localTarget(name);
+    // A shadowed name is not the import any more, and calls to exports of the
+    // usage file itself are dropped below (same-file rule), so only an import
+    // binding can route to a target.
+    if (scope.shadowed.has(name)) return undefined;
     const imp = imports.get(name);
     if (imp) {
       return importedTarget(imp.modulePath, imp.directExportName ?? imp.exportName, name);
     }
-    return localTarget(name);
+    return undefined;
   }
 
   if (
@@ -287,6 +287,122 @@ function resolveCallee(
   }
 
   return undefined;
+}
+
+// ---------------------------------------------------------------- usage-site candidates
+
+/**
+ * Only `.`- and `/`-prefixed specifiers resolve to files (`buildAbsImportLocalMap`
+ * keeps bare package names as names, and `resolveExportSite` follows re-exports
+ * through path-form specifiers only). Match only import/export/require
+ * positions: a bare path-like string elsewhere (`expect(p).toBe("./x.js")`,
+ * fixture source text) is not a module edge.
+ */
+const SPECIFIER_LITERAL = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(["'])(\.[^"'`\n]*|\/[^"'`\n]*)\1/g;
+
+/**
+ * Text-level signal that a module can expose names defined in another module:
+ * a top-level `export { … }` (list form, with or without `from`) or
+ * `export * … from`. `resolveExportSite` follows exactly these re-exports, and
+ * only a module that re-exports can carry a target from its own importers.
+ */
+const REEXPORT_SIGNAL =
+  /^(?:export\s*(?:type\s*)?\{|export\s*(?:type\s*)?\*(?:\s*as\s+[A-Za-z_$][\w$]*)?\s*from\b)/m;
+
+type MentionGraph = {
+  /** observable file path → files importing it (the scanner's own resolver) */
+  importers: Map<string, Set<string>>;
+  /**
+   * Files with an import resolving outside the observable set (generated,
+   * oversized, `.d.ts`, another package, outside the package root):
+   * `resolveExportSite` follows such hops, so these files can reach any target
+   * through a module the graph cannot see.
+   */
+  unknown: Set<string>;
+  /** Observable file path by real path (targets arrive realpath-normalized). */
+  byReal: Map<string, string>;
+};
+
+/** Import mentions of every observable source file under `roots`
+ *  (scope-excluded files included: they are not usage sites but still re-export). */
+function mentionGraphOf(
+  roots: readonly string[],
+  extra: ReadonlySet<string>,
+  readSource: (p: string) => string | undefined,
+): MentionGraph {
+  const files = new Set<string>(extra);
+  for (const root of roots) {
+    for (const f of collectPackageSourceFiles(root)) files.add(f);
+  }
+  const generatedLine = generatedLineProbe(packageUsageMaxLineChars());
+  const byReal = new Map<string, string>();
+  for (const file of [...files].sort()) {
+    if (!withinUsageByteBudget(file)) continue;
+    const source = readSource(file);
+    if (source === undefined || generatedLine(source)) continue;
+    byReal.set(normalizePath(file), file);
+  }
+  const importers = new Map<string, Set<string>>();
+  const unknown = new Set<string>();
+  for (const file of byReal.values()) {
+    const source = readSource(file);
+    if (source === undefined) continue;
+    for (const m of source.matchAll(SPECIFIER_LITERAL)) {
+      const resolved = resolveImportAbs(m[2]!, file);
+      // Unresolvable text (fixture source, dead path) is not a module edge.
+      if (resolved === null) continue;
+      const target = byReal.get(normalizePath(resolved));
+      if (target === undefined) {
+        unknown.add(file);
+        continue;
+      }
+      let set = importers.get(target);
+      if (!set) importers.set(target, (set = new Set()));
+      set.add(file);
+    }
+  }
+  return { importers, unknown, byReal };
+}
+
+/**
+ * The usage-site files that can reach any target: everything importing a
+ * reached module, propagated through re-exporting modules (barrels) — and the
+ * files whose imports resolve outside the observable set, since such a hop can
+ * itself re-export a target. Edges come from the scanner's own resolver, so an
+ * edge is only pruned when the engine would not follow it either.
+ */
+function usageSiteCandidates(
+  targets: readonly string[],
+  roots: readonly string[],
+  siteFiles: ReadonlySet<string>,
+  readSource: (p: string) => string | undefined,
+): string[] {
+  const graph = mentionGraphOf(roots, siteFiles, readSource);
+  const reached = new Set<string>();
+  const candidates = new Set<string>();
+  const frontier: string[] = [];
+  const reach = (file: string, expand: boolean): void => {
+    const observable = graph.byReal.get(normalizePath(file));
+    const key = observable ?? file;
+    if (reached.has(key)) return;
+    reached.add(key);
+    if (observable !== undefined && siteFiles.has(observable)) candidates.add(observable);
+    if (expand) frontier.push(key);
+  };
+  for (const target of targets) reach(target, true);
+  for (const file of graph.unknown) reach(file, mayReexport(file, readSource));
+  while (frontier.length > 0) {
+    const module = frontier.pop()!;
+    for (const importer of graph.importers.get(module) ?? []) {
+      if (!reached.has(importer)) reach(importer, mayReexport(importer, readSource));
+    }
+  }
+  return [...candidates].sort();
+}
+
+function mayReexport(file: string, readSource: (p: string) => string | undefined): boolean {
+  const source = readSource(file);
+  return source !== undefined && REEXPORT_SIGNAL.test(source);
 }
 
 /**
@@ -390,10 +506,12 @@ export function collectPackageStaticCallState(
     } catch {
       files = [];
     }
+    // Budgets (byte / generated line) are applied in `mentionGraphOf`, so the
+    // scan observes exactly the set the fingerprint hashed.
     for (const f of files) siteFiles.add(f);
   }
 
-  for (const filePath of [...siteFiles].sort()) {
+  for (const filePath of usageSiteCandidates(targets, packageRoots, siteFiles, readSource)) {
     const source = readSource(filePath);
     if (source === undefined) continue;
     let file;
@@ -403,7 +521,6 @@ export function collectPackageStaticCallState(
       continue;
     }
     const imports = buildAbsImportLocalMap(source, filePath);
-    const localExports = localNamedExports(source, filePath);
     const moduleScope: Scope = { values: new Map(), shadowed: new Set() };
     const rootNode = file as unknown as AnyNode;
     const program = rootNode.program as AnyNode | undefined;
@@ -411,7 +528,7 @@ export function collectPackageStaticCallState(
     const recordCall = (node: AnyNode, scope: Scope): void => {
       const callee = node.callee as AnyNode | undefined;
       if (!callee) return;
-      const resolved = resolveCallee(callee, filePath, imports, localExports, scope);
+      const resolved = resolveCallee(callee, imports, scope);
       if (!resolved) return;
       if (!targetSet.has(normalizePath(resolved.targetModule))) return;
       // Calls inside the target module itself are already collected by the
