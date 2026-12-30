@@ -47,6 +47,26 @@ describe("collectPackageStaticCallRecords", () => {
     expect(records.every((r) => r.callSiteFile === join(dir, "test", "usage.js"))).toBe(true);
   });
 
+  it("never executes engine runtime helpers named in usage-site const initializers", () => {
+    // `evalExprAbs` injects the engine runtime table as unit formals, so a
+    // free `$gen` in a scanned file would run the real helper and leave a
+    // pending generator shell behind for the next analysis to drain.
+    const dir = tmpProject("nudo-static-no-exec-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "src/order.js": "export function orderTotal(price) { return price; }\n",
+      "test/usage.js": [
+        "import { orderTotal } from '../src/order.js';",
+        "const gen = $gen(() => 1);",
+        "const base = 12;",
+        "orderTotal(gen);",
+        "orderTotal(base);",
+        "",
+      ].join("\n"),
+    });
+    const records = collectPackageStaticCallRecords([join(dir, "src", "order.js")]);
+    expect(records.map((r) => r.argAbs.map((a) => formatShape(a)).join(","))).toEqual(["12"]);
+  });
+
   it("honors root nudo.include/exclude before legacy analysis scope", () => {
     const dir = tmpProject("nudo-static-scope-", {
       "package.json": JSON.stringify({

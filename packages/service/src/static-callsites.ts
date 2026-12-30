@@ -63,6 +63,108 @@ function isKnownStaticAbs(a: Abs | undefined): a is Abs {
   return true;
 }
 
+/** Expressions that bind names of their own, perform effects, or read host
+ *  context: never statically known regardless of their free names. */
+const NON_STATIC_EXPRESSION_TYPES: ReadonlySet<string> = new Set([
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+  "ClassExpression",
+  "ObjectMethod",
+  "AssignmentExpression",
+  "UpdateExpression",
+  "AwaitExpression",
+  "YieldExpression",
+  "TaggedTemplateExpression",
+  "ImportExpression",
+  "ThisExpression",
+  "Super",
+  "MetaProperty",
+]);
+
+/** Transparent wrappers: only the inner expression carries value reads
+ *  (TS type positions never reference a runtime binding). */
+const TRANSPARENT_EXPRESSION_TYPES: ReadonlySet<string> = new Set([
+  "ParenthesizedExpression",
+  "ChainExpression",
+  "TSNonNullExpression",
+  "TSAsExpression",
+  "TSSatisfiesExpression",
+  "TSTypeAssertion",
+  "TypeCastExpression",
+]);
+
+/** Pure, non-writable host globals; the transpiler folds them to literal Abs. */
+const STATIC_GLOBALS: ReadonlySet<string> = new Set(["undefined", "NaN", "Infinity"]);
+
+const NON_CHILD_KEYS: ReadonlySet<string> = new Set([
+  "loc",
+  "start",
+  "end",
+  "extra",
+  "comments",
+  "tokens",
+  "typeParameters",
+  "typeArguments",
+  "typeAnnotation",
+  "returnType",
+]);
+
+/**
+ * Whether `expr` reads nothing but statically known values.
+ *
+ * `evalExprAbs` compiles the expression into a runtime unit whose formals are
+ * the whole engine runtime table (`$gen`, `$copy`, …) followed by the supplied
+ * bindings, so a free identifier that is not a binding resolves to a runtime
+ * helper or a host global: evaluating it executes scanned code instead of
+ * reading a literal (a stray `const g = $gen(…)` left a pending generator shell
+ * that the next analysis drained into `hooks.capture is not a function`).
+ * Every referenced identifier must therefore be a static binding.
+ */
+function isStaticExpression(expr: AnyNode, scope: Scope): boolean {
+  const stack: unknown[] = [expr];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object") continue;
+    if (Array.isArray(current)) {
+      for (const item of current) stack.push(item);
+      continue;
+    }
+    const n = current as AnyNode;
+    if (typeof n.type !== "string") continue;
+    if (NON_STATIC_EXPRESSION_TYPES.has(n.type)) return false;
+    if (n.type === "UnaryExpression" && n.operator === "delete") return false;
+    if (TRANSPARENT_EXPRESSION_TYPES.has(n.type)) {
+      stack.push(n.expression);
+      continue;
+    }
+    if (n.type === "Identifier") {
+      const name = String(n.name);
+      if (STATIC_GLOBALS.has(name)) continue;
+      const value = scope.values.get(name);
+      // Mirrors the bindings filter below: a shadowed name is only a binding
+      // when its value is already known.
+      if (!value || (scope.shadowed.has(name) && value.shape.k === "unknown")) return false;
+      continue;
+    }
+    if (n.type === "MemberExpression" || n.type === "OptionalMemberExpression") {
+      stack.push(n.object);
+      if (n.computed === true) stack.push(n.property);
+      continue;
+    }
+    if (n.type === "ObjectProperty") {
+      if (n.computed === true) stack.push(n.key);
+      stack.push(n.value);
+      continue;
+    }
+    for (const key of Object.keys(n)) {
+      if (NON_CHILD_KEYS.has(key)) continue;
+      const value = n[key];
+      if (value && typeof value === "object") stack.push(value);
+    }
+  }
+  return true;
+}
+
 function staticEval(
   node: unknown,
   scope: Scope,
@@ -70,10 +172,7 @@ function staticEval(
   if (!node || typeof node !== "object") return undefined;
   const n = node as AnyNode;
   if (n.type === "SpreadElement" || n.type === "SpreadProperty") return undefined;
-  if (n.type === "FunctionExpression" || n.type === "ArrowFunctionExpression" ||
-      n.type === "ClassExpression") {
-    return undefined;
-  }
+  if (!isStaticExpression(n, scope)) return undefined;
   try {
     const bindings: Record<string, Abs> = {};
     for (const [name, value] of scope.values) {
