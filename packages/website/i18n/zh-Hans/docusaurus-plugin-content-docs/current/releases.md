@@ -13,14 +13,14 @@ toc_max_heading_level: 2
 | 包 | 当前版本 |
 |----|----------|
 | `@nudojs/core` | 1.24.0 |
-| `@nudojs/service` | 1.17.0 |
-| `nudojs (CLI)` | 1.12.0 |
+| `@nudojs/service` | 1.17.1 |
+| `nudojs (CLI)` | 1.12.1 |
 | `@nudojs/parser` | 1.6.1 |
-| `@nudojs/lsp` | 1.12.1 |
+| `@nudojs/lsp` | 1.12.2 |
 | `@nudojs/env` | 0.6.0 |
 | `@nudojs/harvester` | 0.6.12 |
-| `vite-plugin-nudo` | 0.7.14 |
-| `nudo-vscode` | 0.3.69 |
+| `vite-plugin-nudo` | 0.7.15 |
+| `nudo-vscode` | 0.3.70 |
 
 **按包跳转:** [`@nudojs/core`](#pkg-core) · [`@nudojs/service`](#pkg-service) · [`nudojs (CLI)`](#pkg-nudojs) · [`@nudojs/parser`](#pkg-parser) · [`@nudojs/lsp`](#pkg-lsp) · [`@nudojs/env`](#pkg-env) · [`@nudojs/harvester`](#pkg-harvester) · [`vite-plugin-nudo`](#pkg-vite-plugin) · [`nudo-vscode`](#pkg-vscode)
 
@@ -193,38 +193,28 @@ toc_max_heading_level: 2
 
 更早版本（70）→ [完整发布历史](./releases-history.md#pkg-core)
 
-## @nudojs/service 1.17.0 {#pkg-service}
+## @nudojs/service 1.17.1 {#pkg-service}
 
-## 1.17.0
-
-### Minor Changes
-
-- 726b0d6: Merge the validator projections and TypeScript migration tool into the existing packages so no new npm package names are published:
-  
-  - `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` renderers are now part of `@nudojs/service/emit/projection` (`projectGuard`, `projectSchema`, `projectStandard`); `nudo export --format guard|schema|standard` behavior and generated artifact headers are unchanged.
-  - `@nudojs/service/migrate` exposes `planMigration`, `applyMigration`, `verifyMigration` and `runMigrateCli`; the `nudojs` package ships the optional `nudo-migrate` binary (not a `nudo` verb). Migration output, diagnostic codes and CLI flags are unchanged.
-  - `nudojs` no longer depends on the four unpublished projection/migrate packages; no external users exist yet, but any local imports of those package names should use the `@nudojs/service` subpaths above.
-
-更早版本（74）→ [完整发布历史](./releases-history.md#pkg-service)
-
-## nudojs (CLI) 1.12.0 {#pkg-nudojs}
-
-## 1.12.0
-
-### Minor Changes
-
-- 726b0d6: Merge the validator projections and TypeScript migration tool into the existing packages so no new npm package names are published:
-  
-  - `@nudojs/guard` / `@nudojs/schema` / `@nudojs/standard` renderers are now part of `@nudojs/service/emit/projection` (`projectGuard`, `projectSchema`, `projectStandard`); `nudo export --format guard|schema|standard` behavior and generated artifact headers are unchanged.
-  - `@nudojs/service/migrate` exposes `planMigration`, `applyMigration`, `verifyMigration` and `runMigrateCli`; the `nudojs` package ships the optional `nudo-migrate` binary (not a `nudo` verb). Migration output, diagnostic codes and CLI flags are unchanged.
-  - `nudojs` no longer depends on the four unpublished projection/migrate packages; no external users exist yet, but any local imports of those package names should use the `@nudojs/service` subpaths above.
+## 1.17.1
 
 ### Patch Changes
 
-- Updated dependencies [726b0d6]
-  - @nudojs/service@1.17.0
+- b261a55: Trimmed default package-wide static call-site discovery so it parses only usage-site files whose imports can reach a target (re-exporting barrels and files with hops outside the observable set stay reachable, resolved with the scanner's own resolver), and stopped hashing/scanning generated output (any line over 2000 chars, e.g. bundles) or sources over 1 MiB (`NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`, `NUDO_PACKAGE_USAGE_MAX_BYTES`). Call-site records are unchanged; `check` / `test` / `contract` / `health` on a file in a large package no longer parses the whole package on each invocation.
 
-更早版本（71）→ [完整发布历史](./releases-history.md#pkg-nudojs)
+更早版本（75）→ [完整发布历史](./releases-history.md#pkg-service)
+
+## nudojs (CLI) 1.12.1 {#pkg-nudojs}
+
+## 1.12.1
+
+### Patch Changes
+
+- 6d9fbe5: Declared `@babel/core` as a dependency of `nudojs` (same range as `@nudojs/service`), which the CLI bundle loads at runtime via `createRequire` to read a project's Babel config. Without the declaration, `nudo check` on a project with a Babel config failed with `Cannot find module '@babel/core'` wherever the package was not hoisted next to the CLI, and default package-wide discovery was silently skipped in those layouts.
+- b261a55: Trimmed default package-wide static call-site discovery so it parses only usage-site files whose imports can reach a target (re-exporting barrels and files with hops outside the observable set stay reachable, resolved with the scanner's own resolver), and stopped hashing/scanning generated output (any line over 2000 chars, e.g. bundles) or sources over 1 MiB (`NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`, `NUDO_PACKAGE_USAGE_MAX_BYTES`). Call-site records are unchanged; `check` / `test` / `contract` / `health` on a file in a large package no longer parses the whole package on each invocation.
+- Updated dependencies [b261a55]
+  - @nudojs/service@1.17.1
+
+更早版本（72）→ [完整发布历史](./releases-history.md#pkg-nudojs)
 
 ## @nudojs/parser 1.6.1 {#pkg-parser}
 
@@ -282,16 +272,16 @@ toc_max_heading_level: 2
 
 更早版本（69）→ [完整发布历史](./releases-history.md#pkg-parser)
 
-## @nudojs/lsp 1.12.1 {#pkg-lsp}
+## @nudojs/lsp 1.12.2 {#pkg-lsp}
 
-## 1.12.1
+## 1.12.2
 
 ### Patch Changes
 
-- Updated dependencies [726b0d6]
-  - @nudojs/service@1.17.0
+- Updated dependencies [b261a55]
+  - @nudojs/service@1.17.1
 
-更早版本（75）→ [完整发布历史](./releases-history.md#pkg-lsp)
+更早版本（76）→ [完整发布历史](./releases-history.md#pkg-lsp)
 
 ## @nudojs/env 0.6.0 {#pkg-env}
 
@@ -415,16 +405,16 @@ toc_max_heading_level: 2
 
 更早版本（70）→ [完整发布历史](./releases-history.md#pkg-harvester)
 
-## vite-plugin-nudo 0.7.14 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.15 {#pkg-vite-plugin}
 
-## 0.7.14
+## 0.7.15
 
 ### Patch Changes
 
-- Updated dependencies [726b0d6]
-  - @nudojs/service@1.17.0
+- Updated dependencies [b261a55]
+  - @nudojs/service@1.17.1
 
-更早版本（74）→ [完整发布历史](./releases-history.md#pkg-vite-plugin)
+更早版本（75）→ [完整发布历史](./releases-history.md#pkg-vite-plugin)
 
 ## nudo-vscode 0.3.7 {#pkg-vscode}
 

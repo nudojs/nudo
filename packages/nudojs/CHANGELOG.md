@@ -1,5 +1,14 @@
 # nudojs
 
+## 1.12.1
+
+### Patch Changes
+
+- 6d9fbe5: Declared `@babel/core` as a dependency of `nudojs` (same range as `@nudojs/service`), which the CLI bundle loads at runtime via `createRequire` to read a project's Babel config. Without the declaration, `nudo check` on a project with a Babel config failed with `Cannot find module '@babel/core'` wherever the package was not hoisted next to the CLI, and default package-wide discovery was silently skipped in those layouts.
+- b261a55: Trimmed default package-wide static call-site discovery so it parses only usage-site files whose imports can reach a target (re-exporting barrels and files with hops outside the observable set stay reachable, resolved with the scanner's own resolver), and stopped hashing/scanning generated output (any line over 2000 chars, e.g. bundles) or sources over 1 MiB (`NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`, `NUDO_PACKAGE_USAGE_MAX_BYTES`). Call-site records are unchanged; `check` / `test` / `contract` / `health` on a file in a large package no longer parses the whole package on each invocation.
+- Updated dependencies [b261a55]
+  - @nudojs/service@1.17.1
+
 ## 1.12.0
 
 ### Minor Changes

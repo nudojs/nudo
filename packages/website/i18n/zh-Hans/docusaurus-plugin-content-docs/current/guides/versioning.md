@@ -14,12 +14,12 @@ Nudo 是 pnpm monorepo，经 [changesets](https://github.com/changesets/changese
 | 包 | 版本线 | 升级规则 |
 |----|--------|----------|
 | `@nudojs/core` | **1.x**（1.24.0） | SemVer：破坏性 → major |
-| `@nudojs/service` | **1.x**（1.17.0） | SemVer：破坏性 → major |
-| `nudojs` | **1.x**（1.12.0） | SemVer：破坏性 → major |
+| `@nudojs/service` | **1.x**（1.17.1） | SemVer：破坏性 → major |
+| `nudojs` | **1.x**（1.12.1） | SemVer：破坏性 → major |
 | `@nudojs/parser` | **1.x**（1.6.1） | SemVer：破坏性 → major。2.0.0 曾被误发布并整班撤回——计划中的破坏性版本将以显式确认的 major 落地（见 Changesets 节门禁说明） |
-| `@nudojs/lsp` | **1.x**（1.12.1） | SemVer：破坏性 → major。冻结清单：`packages/lsp/PUBLIC_API.md` |
+| `@nudojs/lsp` | **1.x**（1.12.2） | SemVer：破坏性 → major。冻结清单：`packages/lsp/PUBLIC_API.md` |
 | `@nudojs/env` / `@nudojs/harvester` | 0.x（0.6.0 / 0.6.12） | minor 可能破坏；为 IDE/CI 分析稳定可锁 minor。手写 env 在重叠模块/导出上 wins（`mergeHarvestUnderEnv`） |
-| `vite-plugin-nudo` | 0.x（0.7.14） | minor 可能破坏 |
+| `vite-plugin-nudo` | 0.x（0.7.15） | minor 可能破坏 |
 | `nudo-vscode` | Marketplace | 以扩展发行说明为准；打包前对齐 bundled lsp 版本（见 `packages/vscode/RELEASE_CHECKLIST.md`） |
 <!-- NUDO-VERSIONS:END -->
 
