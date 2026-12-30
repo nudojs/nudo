@@ -2095,7 +2095,7 @@ function fixture(): string {
   dirs.push(dir);
   writeFileSync(
     join(dir, "package.json"),
-    `{ "name": "b643cli", "version": "1.0.0", "type": "module" }\n`,
+    `{ "name": "b643cli", "version": "1.0.0", "type": "module", "nudo": {} }\n`,
     "utf-8",
   );
   writeFileSync(join(dir, "lib.js"), `export function f(x) { return x; }\n`, "utf-8");
@@ -2160,7 +2160,7 @@ describe("-from 的现场文件路径必须到达 runCheck（CLI 闭环）", () 
     expect(countOf(codes.join("\n"), "nudo:contract-domain-exceeds")).toBe(0);
   }
   {
-    // 新语义：未指定 --from 时默认按目标所在 package 做静态调用点发现；
+    // 新语义：未指定 --from 且包带 `nudo` 键（opt-in）时，默认按目标所在 package 做静态调用点发现；
     // infn.js 与 lib.js 同包 ⇒ 仍命中被调方的跨文件域超限（不再需要显式 --from）。
     const dir = fixture();
     const r = runCliTsx(["check", "lib.js", "--json"], { cwd: dir });

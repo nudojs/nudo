@@ -65,7 +65,7 @@ nudo check <paths...> [options]
 | `--fn <name>` | 搭配 `--abs`：限定单个函数 |
 | `--assume <pred…>` | 搭配 `--abs`：假设约束，如 `x>0 y>=1` |
 | `--generalize` | 搭配 `--abs`：经符号执行得到多态签名 |
-| `--from <paths…>` | 显式使用处文件（执行态采集）；省略时按 `nudo.include` / `nudo.exclude` 做包级静态发现 |
+| `--from <paths…>` | 显式使用处文件（执行态采集）；省略时按 `nudo.include` / `nudo.exclude` 做包级静态发现（需 `package.json` 含 `nudo` 键，monorepo 可在祖先包） |
 | `--ignore-throws <names>` | 逗号分隔、可忽略的 L2 throws 类型（如 `TypeError,RangeError`）。不吞 L1 契约违例。 |
 | `--entry-throws error\|warning\|off` | L2 入口 may-throw 严重级别（默认 `error`） |
 | `--profile adoption\|near-strict\|strict` | 门禁 profile（默认 `strict`）。`near-strict` = 有显式契约（侧车 `fn(...)` / `@nudo:contract` / `@nudo:throws`）的入口 L2 entry may-throw 保持 error、未约束入口降为 warning（`nudo:module-throw` 仍为 error）；`adoption` = 所有入口 L2 entry may-throw 降为 warning；L1 仍为 error。显式 `--entry-throws` 值覆盖 profile |
@@ -169,7 +169,7 @@ nudo test <paths...> [options]
 | 选项 | 说明 |
 |------|------|
 | `--watch` / `-w` | 变更时重跑 |
-| `--from <paths…>` | 显式使用处文件（执行态采集）；省略时按包级静态发现合成 `call@L` 用例 |
+| `--from <paths…>` | 显式使用处文件（执行态采集）；省略时按包级静态发现合成 `call@L` 用例（需 `package.json` 含 `nudo` 键，monorepo 可在祖先包） |
 | `--freeze[=mode]` | 把合成用例写回为 `@nudo:case` 指令。模式：`update` 重新同步已生成指令；不给值 = add 模式，保留既有指令 |
 | `--both-paths` | 同一轮并排打印同一函数的指令见证**与**合成 `call@`/`entry@` 见证（教学对照面；退出语义不变；不能与 `--freeze` 组合）。默认互斥：函数同时有 `@nudo:case` 与调用点记录时，`nudo test` 会打印 `both-paths` 提示并点名这些函数 |
 | `--only <names>` | 搭配 `--both-paths`：把合成收敛到指定函数（逗号分隔）；不带 `--both-paths` 时为用法错误 |
@@ -295,7 +295,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--all` | emit 所有合格函数 |
 | `--dry-run` | 打印 unified diff 而不写盘 |
 | `--exit-on-diff` | 搭配 `--emit --dry-run`：diff 非空时退出 `1` |
-| `--from <paths…>` | 显式执行态使用处证据，供域投影；省略时按包级静态发现 |
+| `--from <paths…>` | 显式执行态使用处证据，供域投影；省略时按包级静态发现（需 `package.json` 含 `nudo` 键，monorepo 可在祖先包） |
 | `--api-hash` | 包治理模式：为显式 `*.nudo.js` / `*.nudo.mjs` 计算确定性 `sha256:<hex>` API hash（`nudo-package-api-v1`）。默认仅受限运行时；`--trusted` 允许可信侧车 JS 回退。`--json` 输出 `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }` 数组；条目在导出标记 `.deprecated(reason?)` 时包含 `deprecation: { reason? }` 与 display 后缀 `[deprecated: …]`。 |
 | `--api-diff <base>` | 包治理模式：把唯一目标契约路径与基线 `<base>` 比对。新增导出为 `compatible`；删除与任何变化导出保守标为 `breaking`。`--fail-on-breaking` 在破坏性变更时 exit `1`。`--json` 输出 diff 报告（或 `{ errors[] }`），每个 change 与顶层都带 `actions[]`：破坏性变更（删除/变化）加 `callsite` 动作（`hint` = 导出名），每项变化都带 `emit` 动作运行 `nudo contract --api-hash <target>`。 |
 | `--health` | 包治理模式：检查包目录（默认 `.`，也接受 `package.json` 路径）的包契约健康度：manifest 入口、契约加载、`nudo.contractApiHashes` 校验、派生 API hash、弃用导出（`deprecations[]` + 不挡门禁的 `nudo:contract-deprecated` info 诊断）。无契约声明仅发不挡门禁的 `nudo:contract-missing` info；加载/版本错误 exit `1`。默认仅受限运行时；`--trusted` 显式允许可信 JS 回退。 `diagnostics[]` 条目带 `actions[]`（缺失 → `draft`，hash 漂移 → `nudo contract --api-hash <contract>`）。 |
@@ -417,7 +417,7 @@ nudo health [paths...] [--watch] [--from <paths...>] [--capabilities strict|trus
 | 选项 | 说明 |
 |------|------|
 | `--watch` | 变更时重跑 |
-| `--from <paths…>` | 显式执行态使用处文件；health 重跑与 `test --freeze=update` 相同的重新固化链路，生成 `call@` 指令会变化时报告漂移；省略时按包级静态发现 |
+| `--from <paths…>` | 显式执行态使用处文件；health 重跑与 `test --freeze=update` 相同的重新固化链路，生成 `call@` 指令会变化时报告漂移；省略时按包级静态发现（需 `package.json` 含 `nudo` 键，monorepo 可在祖先包） |
 | `--capabilities strict\|trusted` | 不可信源码的能力策略（默认 `strict`）：有副作用的宿主全局与 `node:` 模块被隐藏（`nudo:capability-denied`）；`trusted` 恢复旧表面。不是沙箱 |
 | `--json` | 结构化健康报告 |
 

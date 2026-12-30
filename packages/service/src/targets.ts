@@ -17,6 +17,7 @@ import { DIAG } from "@nudojs/core/internal";
 import { analysisConfig, findProjectConfig } from "./evaluator/config.ts";
 import { shouldAnalyzeFile } from "./analysis-scope.ts";
 import { normalizeRealPath } from "./normalize-path.ts";
+import type { PackageUsageWalk } from "./package-usage-fingerprint.ts";
 import { pathNotFoundError, type PathError } from "./path-errors.ts";
 import { isNudoTargetPathWithToolchain } from "./target-path.ts";
 
@@ -136,7 +137,7 @@ function entryKind(entry: Dirent, fullPath: string): "file" | "dir" | undefined 
  */
 export function collectNudoFiles(
   dir: string,
-  opts?: { scope?: "target" | "watch" | "package" },
+  opts?: { scope?: "target" | "watch" | "package"; walk?: PackageUsageWalk },
 ): string[] {
   const inScope =
     opts?.scope === "watch"
@@ -145,15 +146,24 @@ export function collectNudoFiles(
         ? inPackageScope
         : inCliTargetScope;
   const seenDirs = new Set<string>([normalizeRealPath(dir)]);
-  return collectNudoFilesIn(dir, inScope, seenDirs);
+  return collectNudoFilesIn(dir, inScope, seenDirs, opts?.walk);
 }
 
 function collectNudoFilesIn(
   dir: string,
   inScope: (file: string) => boolean,
   seenDirs: Set<string>,
+  walk?: PackageUsageWalk,
 ): string[] {
+  if (walk?.truncated) return [];
   const entries = readdirSync(dir, { withFileTypes: true });
+  if (walk) {
+    walk.remaining -= entries.length;
+    if (walk.remaining < 0) {
+      walk.truncated = true;
+      return [];
+    }
+  }
   // dirent 判定（跟随符号链接）——一次算完，两个循环共用
   const kinds = new Map<string, "file" | "dir" | undefined>();
   for (const entry of entries) {
@@ -182,6 +192,7 @@ function collectNudoFilesIn(
   }
   const results: string[] = [];
   for (const entry of entries) {
+    if (walk?.truncated) return [];
     const fullPath = join(dir, entry.name);
     const kind = kinds.get(entry.name);
     if (kind === "dir") {
@@ -196,7 +207,8 @@ function collectNudoFilesIn(
       const real = normalizeRealPath(fullPath);
       if (seenDirs.has(real)) continue;
       seenDirs.add(real);
-      results.push(...collectNudoFilesIn(fullPath, inScope, seenDirs));
+      results.push(...collectNudoFilesIn(fullPath, inScope, seenDirs, walk));
+      if (walk?.truncated) return [];
       continue;
     }
     if (kind !== "file") continue;

@@ -29,14 +29,18 @@ export const DEFAULT_PACKAGE_USAGE_EXCLUDE = [
 const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git", ".nudo"]);
 
 /**
- * Budgets that keep generated output out of the usage-site graph:
- * - a byte backstop, same order as the package-contract worker's source budget;
- * - generated/minified output carries lines no hand-written source would
- *   (bundles here reach 300 KiB+ per line, real sources stay under 700 chars).
- * Only files within both budgets are hashed and scanned.
+ * Budgets that keep discovery bounded:
+ * - file size: generated/minified output carries lines no hand-written source
+ *   would (bundles here reach 300 KiB+ per line, real sources stay under 700
+ *   chars), plus a byte backstop of the same order as the package-contract
+ *   worker's source budget;
+ * - directory walks stop after a fixed number of entries, so a stray manifest
+ *   at a scratch/temp directory fails fast instead of walking a huge tree.
+ * Only files within the file budgets are hashed and scanned.
  */
 export const PACKAGE_USAGE_MAX_SOURCE_BYTES = 1024 * 1024;
 export const PACKAGE_USAGE_MAX_LINE_CHARS = 2000;
+export const PACKAGE_USAGE_MAX_WALK_ENTRIES = 100_000;
 
 function envBudget(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -51,6 +55,23 @@ export function packageUsageMaxSourceBytes(): number {
 
 export function packageUsageMaxLineChars(): number {
   return envBudget("NUDO_PACKAGE_USAGE_MAX_LINE_CHARS", PACKAGE_USAGE_MAX_LINE_CHARS);
+}
+
+export function packageUsageMaxWalkEntries(): number {
+  return envBudget("NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES", PACKAGE_USAGE_MAX_WALK_ENTRIES);
+}
+
+/** Shared entry counter for one directory walk. */
+export type PackageUsageWalk = { remaining: number; truncated: boolean };
+
+export function createPackageUsageWalk(): PackageUsageWalk {
+  return { remaining: packageUsageMaxWalkEntries(), truncated: false };
+}
+
+/** Stable fingerprint when a discovery walk hit its entry budget: cache keys
+ *  stay deterministic while no usage-site evidence is collected. */
+export function packageUsageTruncatedFingerprint(): string {
+  return sha256Hex("nudo-package-usage-v1:truncated");
 }
 
 /**
@@ -98,6 +119,8 @@ export type PackageUsageSnapshot = {
   files: string[];
   /** Contents read while hashing (reused by static call-site collection). */
   sources: Map<string, string>;
+  /** True when a discovery walk hit its entry budget: no files/records are observed. */
+  truncated?: boolean;
 };
 
 function sha256Hex(data: string): string {
@@ -112,23 +135,26 @@ function normalizePath(p: string): string {
   }
 }
 
+/** Strip a UTF-8 BOM (editors on Windows write one) and parse a manifest; throws on malformed input. */
+function parseManifest(raw: string): unknown {
+  return JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+}
+
 /**
- * Nearest package directory for a file; undefined if the file is not in a package.
+ * Nearest npm package directory for a file; undefined if the file is not in a
+ * package.
  *
- * A nested package.json that only carries `{ "type": "module" }` (common ESM
- * marker inside `src/`) is not a package boundary on its own: keep walking
- * until a manifest with a `name` or `nudo` key, then fall back to the nearest
- * package.json when none qualifies.
+ * A manifest only marks a package boundary when it carries a `name` or a
+ * `nudo` key: nested `{ "type": "module" }` ESM markers (common inside `src/`)
+ * and stray manifests without either key are skipped while walking up.
  */
 export function packageRootOf(filePath: string): string | undefined {
   let dir = dirname(resolve(filePath));
-  let first: string | undefined;
   while (true) {
     const pkgPath = join(dir, "package.json");
     if (existsSync(pkgPath)) {
-      first ??= dir;
       try {
-        const parsed = JSON.parse(readFileSync(pkgPath, "utf-8")) as unknown;
+        const parsed = parseManifest(readFileSync(pkgPath, "utf-8")) as unknown;
         if (
           parsed !== null &&
           typeof parsed === "object" &&
@@ -139,13 +165,67 @@ export function packageRootOf(filePath: string): string | undefined {
           return dir;
         }
       } catch {
-        // malformed manifest still marks a boundary candidate; keep looking for a named one
+        // unreadable/malformed manifest is not a package boundary; keep walking
       }
     }
     const parent = dirname(dir);
-    if (parent === dir) return first;
+    if (parent === dir) return undefined;
     dir = parent;
   }
+}
+
+/**
+ * Whether default package-wide discovery is opted in for a target file.
+ *
+ * Opt-in marker: the nearest `package.json` carrying a `nudo` key (the same
+ * boundary `findProjectConfig` uses — the key stops the walk even when its
+ * value is invalid/falsy, and a malformed manifest fails closed) must hold a
+ * usable `nudo` config object. Without this marker the CLI keeps single-file
+ * analysis; explicit `--from` is unaffected.
+ */
+export function hasNudoPackageConfig(filePath: string): boolean {
+  let dir = dirname(resolve(filePath));
+  while (true) {
+    const pkgPath = join(dir, "package.json");
+    if (existsSync(pkgPath)) {
+      let parsed: unknown;
+      try {
+        parsed = parseManifest(readFileSync(pkgPath, "utf-8"));
+      } catch {
+        return false;
+      }
+      if (
+        parsed !== null &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Object.prototype.hasOwnProperty.call(parsed, "nudo")
+      ) {
+        const nudo = (parsed as { nudo?: unknown }).nudo;
+        return nudo !== null && typeof nudo === "object" && !Array.isArray(nudo);
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+/**
+ * Package directories eligible for default package-wide discovery: each
+ * target's nearest npm package (`packageRootOf`) only when the target is
+ * opted in through a `nudo` config marker (`hasNudoPackageConfig`). The
+ * config boundary (inherited up a monorepo) and the package boundary (the
+ * subpackage nearest the target) stay separate notions.
+ */
+export function packageUsageRoots(targetPaths: readonly string[]): string[] {
+  const roots = new Set<string>();
+  for (const raw of targetPaths) {
+    const target = normalizePath(raw);
+    if (!hasNudoPackageConfig(target)) continue;
+    const root = packageRootOf(target);
+    if (root !== undefined) roots.add(root);
+  }
+  return [...roots].sort();
 }
 
 function isPackageSourceFile(path: string): boolean {
@@ -237,17 +317,25 @@ export function collectPackageSourceFiles(
   root: string,
   include: readonly string[] = [],
   exclude: readonly string[] = [],
+  walk: PackageUsageWalk = createPackageUsageWalk(),
 ): string[] {
   const out: string[] = [];
   const seenDirs = new Set<string>([normalizePath(root)]);
-  const walk = (dir: string): void => {
+  const visit = (dir: string): void => {
+    if (walk.truncated) return;
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true }) as Dirent[];
     } catch {
       return;
     }
+    walk.remaining -= entries.length;
+    if (walk.remaining < 0) {
+      walk.truncated = true;
+      return;
+    }
     for (const entry of entries) {
+      if (walk.truncated) return;
       const full = join(dir, entry.name);
       const kind = entryKind(entry, full);
       if (kind === "dir") {
@@ -255,7 +343,7 @@ export function collectPackageSourceFiles(
         const real = normalizePath(full);
         if (seenDirs.has(real)) continue;
         seenDirs.add(real);
-        walk(full);
+        visit(full);
         continue;
       }
       if (kind !== "file") continue;
@@ -265,8 +353,8 @@ export function collectPackageSourceFiles(
       out.push(full);
     }
   };
-  walk(root);
-  return out;
+  visit(root);
+  return walk.truncated ? [] : out;
 }
 
 /**
@@ -282,14 +370,7 @@ export function packageUsageSnapshot(
   opts: PackageUsageFingerprintOpts = {},
 ): PackageUsageSnapshot {
   const targets = [...new Set(targetPaths.map(normalizePath))];
-  const targetRoots = new Map<string, string | undefined>();
-  const rootSet = new Set<string>();
-  for (const target of targets) {
-    const root = packageRootOf(target);
-    targetRoots.set(target, root);
-    if (root) rootSet.add(root);
-  }
-  const roots = [...rootSet].sort();
+  const roots = packageUsageRoots(targets);
   const sources = new Map<string, string>();
   const readSource = (p: string): string | undefined => {
     const cached = sources.get(p);
@@ -309,7 +390,9 @@ export function packageUsageSnapshot(
 
   const parts: string[] = ["nudo-package-usage-v1"];
   const allFiles = new Set<string>();
+  const walk = createPackageUsageWalk();
   for (const root of roots) {
+    if (walk.truncated) break;
     const cfg = opts.configForRoot?.(root) ?? {};
     const include = [...(cfg.include ?? [])].filter((s) => typeof s === "string" && s.length > 0);
     const exclude = [
@@ -325,7 +408,8 @@ export function packageUsageSnapshot(
     const pkgSource = readSource(pkgPath);
     parts.push(`pkg:${pkgSource === undefined ? "missing" : sha256Hex(pkgSource)}`);
 
-    const files = new Set(collectPackageSourceFiles(root, include, exclude));
+    const files = new Set(collectPackageSourceFiles(root, include, exclude, walk));
+    if (walk.truncated) break;
     for (const extra of opts.extraFiles ?? []) {
       const extraNorm = normalizePath(extra);
       if (packageRootOf(extraNorm) === root) files.add(extraNorm);
@@ -340,6 +424,14 @@ export function packageUsageSnapshot(
       allFiles.add(file);
       parts.push(`file:${rel}\0${source === undefined ? "unreadable" : sha256Hex(source)}`);
     }
+  }
+  if (walk.truncated) {
+    return {
+      fingerprint: packageUsageTruncatedFingerprint(),
+      files: [],
+      sources: new Map(),
+      truncated: true,
+    };
   }
   return {
     fingerprint: sha256Hex(parts.join("\0")),

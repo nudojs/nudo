@@ -22,11 +22,16 @@ import { analysisConfig, findProjectConfig } from "./evaluator/config.ts";
 import { tryEvalCallFull } from "./eval-run.ts";
 import {
   collectPackageSourceFiles,
+  createPackageUsageWalk,
   generatedLineProbe,
-  packageUsageMaxLineChars,
   packageRootOf,
+  packageUsageMaxLineChars,
+  packageUsageMaxWalkEntries,
+  packageUsageRoots,
   packageUsageSnapshot,
+  packageUsageTruncatedFingerprint,
   withinUsageByteBudget,
+  type PackageUsageWalk,
 } from "./package-usage-fingerprint.ts";
 import { collectNudoFiles } from "./targets.ts";
 import type { CallSiteRecord } from "./analyzer-orchestrate-calls.ts";
@@ -329,10 +334,12 @@ function mentionGraphOf(
   roots: readonly string[],
   extra: ReadonlySet<string>,
   readSource: (p: string) => string | undefined,
+  walk: PackageUsageWalk,
 ): MentionGraph {
   const files = new Set<string>(extra);
   for (const root of roots) {
-    for (const f of collectPackageSourceFiles(root)) files.add(f);
+    for (const f of collectPackageSourceFiles(root, [], [], walk)) files.add(f);
+    if (walk.truncated) return { importers: new Map(), unknown: new Set(), byReal: new Map() };
   }
   const generatedLine = generatedLineProbe(packageUsageMaxLineChars());
   const byReal = new Map<string, string>();
@@ -376,8 +383,10 @@ function usageSiteCandidates(
   roots: readonly string[],
   siteFiles: ReadonlySet<string>,
   readSource: (p: string) => string | undefined,
+  walk: PackageUsageWalk,
 ): string[] {
-  const graph = mentionGraphOf(roots, siteFiles, readSource);
+  const graph = mentionGraphOf(roots, siteFiles, readSource, walk);
+  if (walk.truncated) return [];
   const reached = new Set<string>();
   const candidates = new Set<string>();
   const frontier: string[] = [];
@@ -403,6 +412,12 @@ function usageSiteCandidates(
 function mayReexport(file: string, readSource: (p: string) => string | undefined): boolean {
   const source = readSource(file);
   return source !== undefined && REEXPORT_SIGNAL.test(source);
+}
+
+function reportTruncatedPackageScan(): void {
+  process.stderr?.write?.(
+    `nudo: package usage scan truncated after ${packageUsageMaxWalkEntries()} directory entries; skipped default package-wide call-site discovery (pass --from <paths> for explicit usage sites, or raise NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES)\n`,
+  );
 }
 
 /**
@@ -433,13 +448,15 @@ export function collectPackageStaticCallState(
   if (targets.length === 0) {
     return { records: [], fingerprint: snapshot.fingerprint };
   }
+  if (snapshot.truncated) {
+    reportTruncatedPackageScan();
+    return { records: [], fingerprint: snapshot.fingerprint };
+  }
   const targetSet = new Set(targets);
 
-  const packageRoots = [...new Set(
-    targets
-      .map((p) => packageRootOf(p))
-      .filter((p): p is string => p !== undefined),
-  )].sort();
+  // Discovery is opt-in on a `nudo` config key; without it the target gets
+  // single-file analysis (and an explicit --from still supplies evidence).
+  const packageRoots = packageUsageRoots(targets);
   if (packageRoots.length === 0) {
     return { records: [], fingerprint: snapshot.fingerprint };
   }
@@ -499,19 +516,32 @@ export function collectPackageStaticCallState(
 
   const records: CallSiteRecord[] = [];
   const siteFiles = new Set<string>();
+  const siteWalk = createPackageUsageWalk();
   for (const root of packageRoots) {
     let files: string[] = [];
     try {
-      files = collectNudoFiles(root, { scope: "package" });
+      files = collectNudoFiles(root, { scope: "package", walk: siteWalk });
     } catch {
       files = [];
     }
     // Budgets (byte / generated line) are applied in `mentionGraphOf`, so the
     // scan observes exactly the set the fingerprint hashed.
     for (const f of files) siteFiles.add(f);
+    if (siteWalk.truncated) break;
+  }
+  if (siteWalk.truncated) {
+    reportTruncatedPackageScan();
+    return { records: [], fingerprint: packageUsageTruncatedFingerprint() };
   }
 
-  for (const filePath of usageSiteCandidates(targets, packageRoots, siteFiles, readSource)) {
+  const graphWalk = createPackageUsageWalk();
+  const candidates = usageSiteCandidates(targets, packageRoots, siteFiles, readSource, graphWalk);
+  if (graphWalk.truncated) {
+    reportTruncatedPackageScan();
+    return { records: [], fingerprint: packageUsageTruncatedFingerprint() };
+  }
+
+  for (const filePath of candidates) {
     const source = readSource(filePath);
     if (source === undefined) continue;
     let file;

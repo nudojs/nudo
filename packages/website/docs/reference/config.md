@@ -75,6 +75,8 @@ See [`@nudo:env`](../concepts/directives.md) for path-based env files and the bu
 
 These root keys define the automatic discovery scope for package-wide static usage-site collection (when `--from` is omitted), plus IDE / vite-plugin / watch analysis. They are preferred over the legacy `analysis.include` / `analysis.exclude` keys; if both are present, root wins. Explicit CLI paths and `--from` still bypass this scope.
 
+Package-wide discovery is **opt-in on a `nudo` key**: it runs only when the nearest `package.json` carrying a `nudo` key (an ancestor package in a monorepo counts — the same project boundary as nudo configuration) holds a usable `nudo` object. Without that marker, `check` / `test` / `contract` / `health` analyze only the named targets; pass `--from <paths…>` for explicit usage-site evidence. Generated output is skipped: sources over 1 MiB or with any line over 2000 characters are ignored, and a directory walk stops after 100,000 entries with a stderr diagnostic (env overrides: `NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES`, `NUDO_PACKAGE_USAGE_MAX_BYTES`, `NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`).
+
 | Key | Values | Default | Meaning |
 |---|---|---|---|
 | `include` | string[] (globs or paths) | `[]` (no path filter) | Package-level path whitelist. A pattern with `*` / `?` is a glob (same compiler and anchoring as `exclude`); a pattern without a wildcard is a **path** (exact file or directory subtree, never a substring search). Usage-site discovery ignores `analysis.mode`, so test/script files need no `export` or `@nudo:` directive. |

@@ -75,6 +75,8 @@ Nudo 从 `package.json` 的 `nudo` 键读取项目配置 —— 没有 `nudo.jso
 
 这两个根级键定义默认包级静态调用点发现（未指定 `--from` 时）以及 IDE / vite-plugin / watch 分析的自动发现范围。优先于旧的 `analysis.include` / `analysis.exclude`；两者同时存在时 root 生效。显式 CLI 路径与 `--from` 仍绕过该范围。
 
+包级发现**以 `nudo` 键为 opt-in 门槛**：只有目标上最近一个含 `nudo` 键的 `package.json`（monorepo 祖先包可继承 —— 与 nudo 配置的项目边界同源）持有合法 `nudo` 对象时才启用。没有该键时，`check` / `test` / `contract` / `health` 只分析点名目标；需要使用处证据请显式传 `--from <paths…>`。生成物被跳过：超过 1 MiB 或任意一行超过 2000 字符的源不扫描；目录遍历访问 100,000 个目录项后截断并在 stderr 报告（env 覆盖：`NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES`、`NUDO_PACKAGE_USAGE_MAX_BYTES`、`NUDO_PACKAGE_USAGE_MAX_LINE_CHARS`）。
+
 | 键 | 取值 | 默认 | 含义 |
 |---|---|---|---|
 | `include` | string[]（glob 或路径） | `[]`（不过滤） | 包级路径白名单。带 `*` / `?` 的是 glob（编译器与锚定规则同 `exclude`）；不含通配符的是**路径**（精确文件或目录子树，绝不做子串搜索）。调用点发现不应用 `analysis.mode`，测试/脚本文件无需 `export` 或 `@nudo:` 指令。 |

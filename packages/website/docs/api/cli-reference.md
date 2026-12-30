@@ -65,7 +65,7 @@ nudo check <paths...> [options]
 | `--fn <name>` | With `--abs`: restrict to one function |
 | `--assume <pred…>` | With `--abs`: assume constraints, e.g. `x>0 y>=1` |
 | `--generalize` | With `--abs`: polymorphic signatures via symbolic execution |
-| `--from <paths…>` | Explicit usage-site files collected in execution mode; omitted = static package-wide discovery under `nudo.include` / `nudo.exclude` |
+| `--from <paths…>` | Explicit usage-site files collected in execution mode; omitted = static package-wide discovery under `nudo.include` / `nudo.exclude` when the package has a `nudo` key in `package.json` (or an ancestor package in a monorepo) |
 | `--ignore-throws <names>` | Comma-separated L2 throw types to ignore (e.g. `TypeError,RangeError`). Does not swallow L1 contract violations. |
 | `--entry-throws error\|warning\|off` | Severity for L2 entry may-throw (default `error`) |
 | `--profile adoption\|near-strict\|strict` | Gate profile (default `strict`). `near-strict` = L2 entry may-throw error for entries with an explicit contract (sidecar `fn(...)` / `@nudo:contract` / `@nudo:throws`), warning for unconstrained entries (`nudo:module-throw` stays error); `adoption` = L2 entry may-throw demoted to warning for all entries; L1 stays error. An explicit `--entry-throws` value overrides the profile |
@@ -169,7 +169,7 @@ nudo test <paths...> [options]
 | Option | Description |
 |--------|-------------|
 | `--watch` / `-w` | Re-run on file changes |
-| `--from <paths…>` | Explicit usage-site files collected in execution mode; omitted = static package-wide discovery whose calls become `call@L` cases |
+| `--from <paths…>` | Explicit usage-site files collected in execution mode; omitted = static package-wide discovery (requires a `nudo` key in `package.json`, or an ancestor package in a monorepo) whose calls become `call@L` cases |
 | `--freeze[=mode]` | Write synthesized cases back as `@nudo:case` directives. Mode: `update` re-synchronizes previously generated directives; no value = add mode, keeps existing directives |
 | `--both-paths` | Print directive witnesses **and** synthesized `call@`/`entry@` witnesses for the same function in one round (teaching comparison face; exit semantics unchanged; cannot combine with `--freeze`). Default runs are mutually exclusive: when a function has both `@nudo:case` and call-site records, `nudo test` prints a `both-paths` hint naming those functions |
 | `--only <names>` | With `--both-paths`: limit synthesis to the named functions (comma-separated); without `--both-paths` it is a usage error |
@@ -295,7 +295,7 @@ nudo contract --sign <file> --key-id <id> --key <private.pem> [--json]
 | `--all` | Emit all eligible functions |
 | `--dry-run` | Print a unified diff instead of writing |
 | `--exit-on-diff` | With `--emit --dry-run`: exit `1` when the diff is non-empty |
-| `--from <paths…>` | Explicit execution-mode usage-site evidence for domain projection; omitted = static package-wide discovery |
+| `--from <paths…>` | Explicit execution-mode usage-site evidence for domain projection; omitted = static package-wide discovery (requires a `nudo` key in `package.json`, or an ancestor package in a monorepo) |
 | `--api-hash` | Package governance mode: compute deterministic `sha256:<hex>` API hashes (`nudo-package-api-v1`) for explicit `*.nudo.js` / `*.nudo.mjs` files. Defaults to the restricted runtime; `--trusted` allows trusted sidecar-JS fallback. `--json` emits an array of `{ file, algorithm, hash, entries[] }` / `{ file, errors[] }`; entries include `deprecation: { reason? }` and a `[deprecated: …]` display suffix when the export is marked `.deprecated(reason?)`. |
 | `--api-diff <base>` | Package governance mode: compare the single target contract path against baseline `<base>`. Additions are `compatible`; removals and any changed export are conservatively `breaking`. `--fail-on-breaking` makes breaking diffs exit `1`. `--json` emits the diff report (or `{ errors[] }`), with per-change `actions[]` and a top-level `actions[]`: breaking changes (removals/changes) add a `callsite` action (`hint` = export name) and every change adds an `emit` action running `nudo contract --api-hash <target>`. |
 | `--health` | Package governance mode: check package contract health for a package directory (default `.`; accepts `package.json`): manifest entries, contract loadability, `nudo.contractApiHashes` verification, derived API hashes, deprecated exports (`deprecations[]` + non-gating `nudo:contract-deprecated` info diagnostics). Missing declarations produce only the non-gating info `nudo:contract-missing`; load/version errors exit `1`. Defaults to restricted runtime; `--trusted` opts into trusted JS fallback. `diagnostics[]` entries carry `actions[]` (missing → `draft`, hash drift → `nudo contract --api-hash <contract>`). |
@@ -417,7 +417,7 @@ nudo health [paths...] [--watch] [--from <paths...>] [--capabilities strict|trus
 | Option | Description |
 |--------|-------------|
 | `--watch` | Re-run on file changes |
-| `--from <paths…>` | Explicit execution-mode usage-site files; health re-runs the same re-solidify chain as `test --freeze=update` and reports drift when generated `call@` directives would change. Omitted = static package-wide discovery |
+| `--from <paths…>` | Explicit execution-mode usage-site files; health re-runs the same re-solidify chain as `test --freeze=update` and reports drift when generated `call@` directives would change. Omitted = static package-wide discovery (requires a `nudo` key in `package.json`, or an ancestor package in a monorepo) |
 | `--capabilities strict\|trusted` | Capability policy for untrusted source (default `strict`): side-effectful host globals and `node:` modules are hidden (`nudo:capability-denied`); `trusted` restores the legacy surface. Not a sandbox |
 | `--json` | Structured health report |
 

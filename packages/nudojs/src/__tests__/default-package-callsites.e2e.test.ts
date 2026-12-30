@@ -42,7 +42,7 @@ describe("default package-wide static call-site collection", () => {
 
   it("contract uses package callsites without --from and keeps correlated clauses", () => {
     const dir = fixture({
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": [
         "export function orderTotal(price, qty, coupon = 0) {",
         "  return price * qty - coupon;",
@@ -70,7 +70,7 @@ describe("default package-wide static call-site collection", () => {
 
   it("check gates package-internal callsite violations without --from", () => {
     const dir = fixture({
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": "export function orderTotal(price, qty, coupon = 0) { return price * qty - coupon; }\n",
       "src/order.nudo.js": SIDECAR.replace("price: number()", "price: number().gt(0)"),
       "test/usage.js": [
@@ -176,9 +176,36 @@ describe("default package-wide static call-site collection", () => {
     expect(second.stdout).not.toContain('"result": "6"');
   }, 60000);
 
-  it("explicit --from still works and does not fall back to package static records", () => {
+  it("keeps single-file analysis without a nudo key (opt-in)", () => {
     const dir = fixture({
       "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "src/order.js": "export function orderTotal(price, qty, coupon = 0) { return price * qty - coupon; }\n",
+      "src/order.nudo.js": SIDECAR.replace("price: number()", "price: number().gt(0)"),
+      "test/usage.js": [
+        "import { orderTotal } from '../src/order.js';",
+        "export function run() { return orderTotal(-1, 3); }",
+        "",
+      ].join("\n"),
+    });
+    const off = runCliTsx(["check", "src/order.js", "--json"], { cwd: dir });
+    expect(off.status, off.stderr).toBe(0);
+    const offDoc = JSON.parse(off.stdout) as { issues?: Array<{ code: string }> };
+    expect(offDoc.issues?.map((i) => i.code)).not.toContain("nudo:contract-domain-exceeds");
+
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
+      "utf-8",
+    );
+    const on = runCliTsx(["check", "src/order.js", "--json"], { cwd: dir });
+    expect(on.status).toBe(1);
+    const onDoc = JSON.parse(on.stdout) as { issues?: Array<{ code: string }> };
+    expect(onDoc.issues?.map((i) => i.code)).toContain("nudo:contract-domain-exceeds");
+  }, 60000);
+
+  it("explicit --from still works and does not fall back to package static records", () => {
+    const dir = fixture({
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/lib.js": "export function addOne(x) { return x + 1; }\n",
       "src/pkg-usage.js": "import { addOne } from './lib.js';\naddOne(10);\n",
       "site/use.js": "import { addOne } from '../src/lib.js';\naddOne(2);\n",

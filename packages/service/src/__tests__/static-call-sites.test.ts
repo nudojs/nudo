@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { symlinkSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { formatShape } from "@nudojs/core";
@@ -18,7 +18,7 @@ import { tmpProject, writeTmpFile } from "./tmp-project.ts";
 describe("collectPackageStaticCallRecords", () => {
   it("collects package-wide static clauses without executing usage-site files", () => {
     const dir = tmpProject("nudo-static-calls-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": [
         "export function orderTotal(price, qty, coupon = 0) {",
         "  return price * qty - coupon;",
@@ -52,7 +52,7 @@ describe("collectPackageStaticCallRecords", () => {
     // free `$gen` in a scanned file would run the real helper and leave a
     // pending generator shell behind for the next analysis to drain.
     const dir = tmpProject("nudo-static-no-exec-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": "export function orderTotal(price) { return price; }\n",
       "test/usage.js": [
         "import { orderTotal } from '../src/order.js';",
@@ -69,7 +69,7 @@ describe("collectPackageStaticCallRecords", () => {
 
   it("finds usage sites behind a re-exporting barrel", () => {
     const dir = tmpProject("nudo-static-reach-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
       "src/index.js": "export * from './order.js';\n",
       "test/usage.js": [
@@ -145,7 +145,7 @@ describe("collectPackageStaticCallRecords", () => {
 
   it("matches importers through a symlinked directory by real path", () => {
     const dir = tmpProject("nudo-static-symlink-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "real/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
       "test/usage.js": "import { orderTotal } from '../link/order.js';\norderTotal(4, 5);\n",
     });
@@ -158,7 +158,7 @@ describe("collectPackageStaticCallRecords", () => {
 
   it("treats a file that is both a target and a usage site as a candidate", () => {
     const dir = tmpProject("nudo-static-seed-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
       "src/checkout.js": [
         "import { orderTotal } from './order.js';",
@@ -181,7 +181,7 @@ describe("collectPackageStaticCallRecords", () => {
     const shortLines = (kb: number): string =>
       `// ${"x".repeat(60)}\n`.repeat(Math.ceil((kb * 1024) / 64));
     const dir = tmpProject("nudo-static-budget-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
       "test/usage.js": "import { orderTotal } from '../src/order.js';\norderTotal(1, 2);\n",
       "test/long-lines.js": `${shortLines(300)}import { orderTotal } from '../src/order.js';\norderTotal(5, 5);\n`,
@@ -264,6 +264,89 @@ describe("collectPackageStaticCallRecords", () => {
     expect(records[0]!.callSiteFile).toBe(join(dir, "src", "usage.js"));
   });
 
+  it("requires a nudo key in the package manifest to opt into package-wide discovery", () => {
+    const dir = tmpProject("nudo-static-optin-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "test/usage.js": "import { orderTotal } from '../src/order.js';\norderTotal(1, 2);\n",
+    });
+    const target = join(dir, "src", "order.js");
+    const off = collectPackageStaticCallState([target]);
+    expect(off.records).toEqual([]);
+
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
+      "utf-8",
+    );
+    const on = collectPackageStaticCallState([target]);
+    expect(on.records.map((r) => r.argAbs.map((a) => formatShape(a)).join(","))).toEqual(["1,2"]);
+    expect(on.fingerprint).not.toBe(off.fingerprint);
+  });
+
+  it("inherits the nudo marker from a monorepo root but scans only the target's own package", () => {
+    const dir = tmpProject("nudo-static-mono-", {
+      "package.json": JSON.stringify({ name: "mono", private: true, type: "module", nudo: {} }),
+      "packages/a/package.json": JSON.stringify({ name: "a", private: true, type: "module" }),
+      "packages/b/package.json": JSON.stringify({ name: "b", private: true, type: "module" }),
+      "packages/a/src/package.json": JSON.stringify({ type: "module" }),
+      "packages/a/src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "packages/a/test/usage.js": "import { orderTotal } from '../src/order.js';\norderTotal(2, 3);\n",
+      "packages/b/test/usage.js": "import { orderTotal } from '../../a/src/order.js';\norderTotal(4, 5);\n",
+    });
+    const records = collectPackageStaticCallRecords([join(dir, "packages", "a", "src", "order.js")]);
+    expect(
+      records.map((r) => `${relative(dir, r.callSiteFile ?? "")}:${r.argAbs.map((a) => formatShape(a)).join(",")}`),
+    ).toEqual(["packages/a/test/usage.js:2,3"]);
+  });
+
+  it("ignores nameless manifests and unusable nudo keys", () => {
+    const nameless = tmpProject("nudo-static-nameless-", {
+      "package.json": JSON.stringify({ type: "module", dependencies: { vue: "^3.4.0" } }),
+      "order.js": "export function orderTotal(x) { return x; }\n",
+      "usage.js": "import { orderTotal } from './order.js';\norderTotal(1);\n",
+    });
+    expect(collectPackageStaticCallRecords([join(nameless, "order.js")])).toEqual([]);
+
+    const invalid = tmpProject("nudo-static-invalid-nudo-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: false }),
+      "order.js": "export function orderTotal(x) { return x; }\n",
+      "usage.js": "import { orderTotal } from './order.js';\norderTotal(1);\n",
+    });
+    expect(collectPackageStaticCallRecords([join(invalid, "order.js")])).toEqual([]);
+  });
+
+  it("truncates discovery when a walk exceeds its entry budget", () => {
+    const dir = tmpProject("nudo-static-walk-budget-", {
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
+      "src/order.js": "export function orderTotal(price, qty) { return price * qty; }\n",
+      "test/usage.js": "import { orderTotal } from '../src/order.js';\norderTotal(1, 2);\n",
+    });
+    const target = join(dir, "src", "order.js");
+    const full = collectPackageStaticCallState([target]);
+    expect(full.records).toHaveLength(1);
+
+    const prev = process.env.NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES;
+    const writes: string[] = [];
+    const spy = vi.spyOn(process.stderr, "write").mockImplementation(((chunk: string | Uint8Array) => {
+      writes.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write);
+    process.env.NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES = "1";
+    try {
+      const first = collectPackageStaticCallState([target]);
+      const second = collectPackageStaticCallState([target]);
+      expect(first.records).toEqual([]);
+      expect(first.fingerprint).not.toBe(full.fingerprint);
+      expect(second.fingerprint).toBe(first.fingerprint);
+      expect(writes.join("")).toContain("nudo: package usage scan truncated");
+    } finally {
+      spy.mockRestore();
+      if (prev === undefined) delete process.env.NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES;
+      else process.env.NUDO_PACKAGE_USAGE_MAX_WALK_ENTRIES = prev;
+    }
+  });
+
   it("returns nothing when the target has no package boundary", () => {
     const dir = tmpProject("nudo-static-nopkg-", {
       "order.js": "export function orderTotal(x) { return x; }\n",
@@ -274,7 +357,7 @@ describe("collectPackageStaticCallRecords", () => {
 
   it("does not re-inject calls inside the target module as external evidence", () => {
     const dir = tmpProject("nudo-static-same-file-", {
-      "package.json": JSON.stringify({ name: "fx", private: true, type: "module" }),
+      "package.json": JSON.stringify({ name: "fx", private: true, type: "module", nudo: {} }),
       "src/order.js": [
         "export function orderTotal(price, qty) { return price * qty; }",
         "orderTotal(1, 2);",

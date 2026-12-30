@@ -565,6 +565,7 @@ CLI 进程另有一条**内存预算**（env `NUDO_MEMORY_BUDGET_MB`，缺省 V8
 | CLI `nudo check/test <path>` | 忽略（点名路径） | **忽略**（用户点名即意图） |
 | LSP / vite-plugin validate | 应用 | 应用；默认 `mode=exports` |
 | watch 扫描 | 应用 | 不应用 mode（与 CLI 目标扫描同规则） |
+| 默认包级调用点发现（省略 `--from`） | 应用（`nudo.include`/`nudo.exclude`；仅当最近含 `nudo` 键的清单持有合法 `nudo` 对象，opt-in） | 不应用 mode；单次遍历 100,000 目录项上限，截断发 stderr 诊断并跳过发现 |
 
 出厂默认 `mode=exports`：含 `export` / 侧车 / `@nudo:` 的文件进 IDE 分析；无 export、无侧车的脚本需显式 `mode=all`。1.x 默认切换属 intentional major note（见 `docs/versioning.md`）。
 
