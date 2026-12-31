@@ -82,3 +82,80 @@ describe("preloadPathEnvs — 缺失文件（静默跳过 → nudo:env-unresolve
     expect(getPathEnvLoadErrors(dir)).toHaveLength(0);
   });
 });
+
+/**
+ * 没先 pnpm build 就跑 vitest / CLI：env 文件里 `import … from "@nudojs/env/es"`
+ * 经 package.json exports 解析到 dist/（缺失）⇒ 解析抛错 → 裸说明符原样留下 →
+ * fallback 失败，此前只上报与根因无关的 import 错误。契约：包在 node_modules
+ * 里存在但缺 dist ⇒ 消息末尾追加「先 pnpm run build」提示；包根本不存在（未
+ * 安装）或 dist 在（说明符本身解析不到）⇒ 不加提示（避免误导）。
+ */
+describe("preloadPathEnvs — @nudojs/* 解析失败时的「未构建」归因提示", () => {
+  beforeEach(() => {
+    clearPathEnvCaches();
+  });
+
+  const UNBUILT = "@nudojs/zz-unbuilt-fixture";
+  const BUILT = "@nudojs/zz-built-fixture";
+  const ABSENT = "@nudojs/zz-no-such-package";
+  const rows: Array<{
+    title: string;
+    spec: string;
+    pkg: { name: string; files: Record<string, string> } | null;
+    expectHint: boolean;
+  }> = [
+    {
+      title: "包存在但缺 dist → 消息含 build 提示",
+      spec: `${UNBUILT}/x`,
+      pkg: {
+        name: UNBUILT,
+        files: {
+          "package.json": JSON.stringify({ name: UNBUILT, type: "module", exports: { "./x": "./dist/x.js" } }),
+        },
+      },
+      expectHint: true,
+    },
+    {
+      title: "包不存在（未安装）→ 消息不含提示",
+      spec: `${ABSENT}/x`,
+      pkg: null,
+      expectHint: false,
+    },
+    {
+      title: "包存在且 dist 在（子路径未导出）→ 消息不含提示",
+      spec: `${BUILT}/nope`,
+      pkg: {
+        name: BUILT,
+        files: {
+          "package.json": JSON.stringify({ name: BUILT, type: "module", exports: { "./x": "./dist/x.js" } }),
+          "dist/x.js": "export {};\n",
+        },
+      },
+      expectHint: false,
+    },
+  ];
+
+  it.each(rows)("$title", async ({ spec, pkg, expectHint }) => {
+    const files: Record<string, string> = {
+      "env.mjs": `import "${spec}";\nexport function defineEnv() { return { globals: {} }; }\n`,
+    };
+    if (pkg !== null) {
+      for (const [rel, content] of Object.entries(pkg.files)) {
+        files[`node_modules/${pkg.name}/${rel}`] = content;
+      }
+    }
+    const dir = makeTmpProject("nudo-env-unbuilt-", files);
+    await preloadPathEnvs(["./env.mjs"], dir);
+
+    const errs = getPathEnvLoadErrors(dir);
+    expect(errs).toHaveLength(1);
+    expect(errs[0]!.path).toBe(join(dir, "env.mjs"));
+    const msg = errs[0]!.error;
+    expect(msg).toContain(spec.split("/")[1]!);
+    if (expectHint) {
+      expect(msg).toMatch(/dist 缺失：先 pnpm run build）$/);
+    } else {
+      expect(msg).not.toContain("pnpm run build");
+    }
+  });
+});

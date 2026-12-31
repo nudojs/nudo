@@ -175,8 +175,12 @@ export function absolutizeEnvSpec(names: readonly unknown[], baseDir: string): s
 // packages. When the direct import fails, rewrite those specifiers to absolute
 // file URLs (resolved from this package, which depends on them) and import a
 // cached copy under the OS tmpdir.
-function rewriteBareImports(text: string): string | null {
+/** rewriteBareImports 的产物：重写后的文本（一个都没重写 → null）+ 解析失败的 `@nudojs/*` 说明符 */
+type RewrittenEnvSource = { text: string | null; unresolved: string[] };
+
+function rewriteBareImports(text: string): RewrittenEnvSource {
   const require = createRequire(import.meta.url);
+  const unresolved: string[] = [];
   let rewrote = false;
   // 子路径 specifier（`@nudojs/env/es`、`@nudojs/core/xyz`）也须重写；
   // 原正则只认裸包名，子路径无法匹配 → env 文件被静默丢弃（issue #88）。
@@ -187,10 +191,56 @@ function rewriteBareImports(text: string): string | null {
       rewrote = true;
       return `${quote}${url}${quote}`;
     } catch {
+      unresolved.push(spec);
       return `${quote}${spec}${quote}`;
     }
   });
-  return rewrote ? out : null;
+  return { text: rewrote ? out : null, unresolved };
+}
+
+/** `@nudojs/*` 包「已安装但未构建」的归因提示（追加在上报消息末尾） */
+const MISSING_DIST_HINT = "（@nudojs/* 经 package.json exports 解析到 dist/，dist 缺失：先 pnpm run build）";
+
+/**
+ * `@nudojs/*` 说明符解析失败时的归因：包在 node_modules 里存在但缺 dist 目录
+ * （exports 指向 dist ⇒ 没先 build）⇒ 返回提示；包根本不存在（未安装）或 dist
+ * 在 ⇒ null（此时「先 build」是误导）。
+ *
+ * 查找目录取 Node 的解析路径（`require.resolve.paths`），首个含
+ * `<dir>/<pkg>/package.json` 的目录下结论（与 Node 查找算法一致，被遮蔽的
+ * 后续副本不参与）。查找根两处：本包（真正失败的 `require.resolve` 所在）
+ * + env 文件自身（directErr 的直接 import 所在）。
+ */
+function missingDistHint(unresolved: readonly string[], envPath: string): string | null {
+  const requires = [createRequire(import.meta.url), createRequire(envPath)];
+  for (const spec of unresolved) {
+    // scoped 包名止于第二个 `/`（`@nudojs/env/es` → `@nudojs/env`）
+    const slash = spec.indexOf("/", spec.indexOf("/") + 1);
+    const pkg = slash === -1 ? spec : spec.slice(0, slash);
+    const dirs = [...new Set(requires.flatMap((req) => req.resolve.paths(spec) ?? []))];
+    const pkgDir = dirs.map((dir) => joinPath(dir, pkg)).find((d) => existsSync(joinPath(d, "package.json")));
+    if (pkgDir !== undefined && !existsSync(joinPath(pkgDir, "dist"))) return MISSING_DIST_HINT;
+  }
+  return null;
+}
+
+/**
+ * 失败链上报：有解析失败的 `@nudojs/*` 说明符且包在而 dist 缺 ⇒ 在消息末尾
+ * 追加归因提示——原错只是与根因无关的 import 错误，用户无从知道要 build。
+ */
+function reportPathEnvImportError(
+  envPath: string,
+  baseDir: string,
+  err: unknown,
+  unresolved: readonly string[],
+): void {
+  const hint = unresolved.length === 0 ? null : missingDistHint(unresolved, envPath);
+  if (hint === null) {
+    recordPathEnvError(envPath, baseDir, err);
+    return;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  recordPathEnvError(envPath, baseDir, new Error(`${msg} ${hint}`));
 }
 
 async function importPathEnv(resolvedPath: string, mtimeMs: number, size: number, baseDir: string): Promise<void> {
@@ -220,11 +270,15 @@ async function importPathEnv(resolvedPath: string, mtimeMs: number, size: number
   }
 
   if (!mod) {
+    // 解析失败的 `@nudojs/*` 说明符：两个上报点共用（副本里未重写的裸说明符仍会抛）
+    let unresolved: readonly string[] = [];
     try {
       const text = readFileSync(resolvedPath, "utf-8");
       const rewritten = rewriteBareImports(text);
-      if (rewritten === null) {
-        recordPathEnvError(resolvedPath, baseDir, directErr); // 无可重写 → import 失败原因上报
+      unresolved = rewritten.unresolved;
+      if (rewritten.text === null) {
+        // 无可重写 → import 失败原因上报
+        reportPathEnvImportError(resolvedPath, baseDir, directErr, unresolved);
         return;
       }
       const cacheDir = joinPath(tmpdir(), "nudo-env");
@@ -232,12 +286,12 @@ async function importPathEnv(resolvedPath: string, mtimeMs: number, size: number
       // 副本文件名用 rewritten 内容指纹：键若只含 path:mtime，内容变而 mtime
       // 不变时 Node ESM 按同一 URL 命中旧模块，新内容永不生效。内容变 → 文件
       // 名变 → URL 变 → ESM 缓存自然失效。旧副本留在 tmpdir 由 OS 清理，不另扫。
-      const hash = createHash("md5").update(rewritten).digest("hex").slice(0, 16);
+      const hash = createHash("md5").update(rewritten.text).digest("hex").slice(0, 16);
       const copyPath = joinPath(cacheDir, `${hash}.ts`);
-      writeFileSync(copyPath, rewritten, "utf-8");
+      writeFileSync(copyPath, rewritten.text, "utf-8");
       mod = (await import(pathToFileURL(copyPath).href)) as { defineEnv?: unknown };
     } catch (e) {
-      recordPathEnvError(resolvedPath, baseDir, e);
+      reportPathEnvImportError(resolvedPath, baseDir, e, unresolved);
       return;
     }
   }
