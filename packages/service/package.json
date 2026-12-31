@@ -75,8 +75,8 @@
     "commander": "^15.1.0"
   },
   "scripts": {
-    "build": "tsup src/index.ts src/analysis.ts src/evaluator/evaluator-api.ts src/emit/index.ts src/emit/projection/index.ts src/migrate/index.ts src/package-contract-worker.ts src/package-usage-fingerprint.ts --format esm --dts",
-    "prepublishOnly": "tsup src/index.ts src/analysis.ts src/evaluator/evaluator-api.ts src/emit/index.ts src/emit/projection/index.ts src/migrate/index.ts src/package-contract-worker.ts src/package-usage-fingerprint.ts --format esm --dts"
+    "build": "tsup src/index.ts src/analysis.ts src/evaluator/evaluator-api.ts src/emit/index.ts src/emit/projection/index.ts src/migrate/index.ts src/package-contract-worker.ts src/package-usage-fingerprint.ts --format esm --dts --clean",
+    "prepublishOnly": "tsup src/index.ts src/analysis.ts src/evaluator/evaluator-api.ts src/emit/index.ts src/emit/projection/index.ts src/migrate/index.ts src/package-contract-worker.ts src/package-usage-fingerprint.ts --format esm --dts --clean"
   },
   "devDependencies": {
     "@babel/preset-react": "^7.29.17",

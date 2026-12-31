@@ -63,8 +63,8 @@
     }
   },
   "scripts": {
-    "build": "tsup",
-    "prepublishOnly": "tsup"
+    "build": "tsup --clean",
+    "prepublishOnly": "tsup --clean"
   },
   "devDependencies": {
     "@types/node": "^26.6.12"

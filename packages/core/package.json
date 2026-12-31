@@ -46,8 +46,8 @@
     "registry": "https://registry.npmjs.org"
   },
   "scripts": {
-    "build": "tsup",
-    "prepublishOnly": "tsup"
+    "build": "tsup --clean",
+    "prepublishOnly": "tsup --clean"
   },
   "dependencies": {
     "@babel/parser": "^8.1.9",

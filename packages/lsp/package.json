@@ -58,8 +58,8 @@
     "vscode-languageserver-textdocument": "^1.0.16"
   },
   "scripts": {
-    "build": "tsup",
-    "prepublishOnly": "tsup",
+    "build": "tsup --clean",
+    "prepublishOnly": "tsup --clean",
     "smoke": "node ./scripts/smoke-stdio.mjs"
   },
   "devDependencies": {

@@ -48,7 +48,7 @@
     "vite": "7.3.8"
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts",
-    "prepublishOnly": "tsup src/index.ts --format esm --dts"
+    "build": "tsup src/index.ts --format esm --dts --clean",
+    "prepublishOnly": "tsup src/index.ts --format esm --dts --clean"
   }
 }
