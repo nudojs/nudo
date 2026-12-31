@@ -67,10 +67,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        # fetch-depth: 0 — TS 变更检测要 diff base.sha
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # fetch-depth: 0 — TS 变更检测要 diff base.sha
+      # nudo-dist = build job 的产物（各包 dist/），替代本 job 原来的 npm run build
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
         with:
           fetch-depth: 0
 
@@ -115,27 +115,6 @@ jobs:
           else
             echo "docs_changed=false" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # build job 的产物（各包 dist/），替代本 job 原来的 npm run build
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
 
       - name: Lint
         if: steps.ts.outputs.ts_changed == 'true'
@@ -241,23 +220,11 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      # dist 留空：本 job 自己构建并以 nudo-dist artifact 上传，不下载
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
         with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          dist: ''
 
       # 构建输入哈希：非测试源码 + 包/构建配置 + 锁文件。
       # 命中时跳过 tsup（dist ~37MB，缓存传输远快于重跑构建）；
@@ -343,10 +310,9 @@ jobs:
       # CLI e2e 直接跑 build job 的 dist，省掉每次 spawn 的 tsx 启动
       NUDO_TEST_CLI: dist
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        # fetch-depth: 0 — --changed 要 diff before（须在本地存在）
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # fetch-depth: 0 — --changed 要 diff before（须在本地存在）
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
         with:
           fetch-depth: 0
 
@@ -367,20 +333,6 @@ jobs:
             fi
           fi
 
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
       # vitest 转换缓存：fsModuleCache 默认在 node_modules/.vitest-cache
       # （Vitest 5），.vite/vitest 只存 --changed 的 results.json。
       # 实测 pnpm install 不清这两处。
@@ -393,12 +345,6 @@ jobs:
             node_modules/.vitest-cache
             node_modules/.vite/vitest
           key: vitest-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('vitest.config.ts') }}
-
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
 
       # --changed 看不到 fs 读取面；只在增量路径补跑一次（main 全量已覆盖）
       - name: Test fs-input surface
@@ -432,26 +378,11 @@ jobs:
     env:
       NUDO_TEST_CLI: dist
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # PR 路径的 --changed 要 diff base.sha（须在本地存在）
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
         with:
-          # PR 路径的 --changed 要 diff base.sha（须在本地存在）
           fetch-depth: 0
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       # vitest 转换缓存：fsModuleCache（node_modules/.vitest-cache）+
       # --changed 的 results.json（node_modules/.vite/vitest）。
@@ -464,12 +395,6 @@ jobs:
             node_modules/.vitest-cache
             node_modules/.vite/vitest
           key: vitest-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('vitest.config.ts') }}
-
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
 
       # --changed 看不到 fs 读取面；只在一个 shard 补跑一次
       - name: Test fs-input surface
@@ -503,23 +428,8 @@ jobs:
       NUDO_TEST_CLI: dist
       NUDO_COVERAGE_THRESHOLDS: off
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
 
       - name: Restore vitest transform cache
         id: vitest-cache
@@ -530,12 +440,6 @@ jobs:
             node_modules/.vitest-cache
             node_modules/.vite/vitest
           key: vitest-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('vitest.config.ts') }}
-
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
 
       - name: Test
         run: >
@@ -563,23 +467,11 @@ jobs:
     needs: test-coverage
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      # dist 留空：只合并 coverage blob 并判阈值，不消费 nudo-dist
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
         with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+          dist: ''
 
       - name: Download coverage blobs
         # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
@@ -636,26 +528,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
 
       - name: Run benchmark
         run: pnpm run benchmark
@@ -674,29 +548,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Checkout
-        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
 
       - name: Run OSS benchmark
         run: pnpm run benchmark:oss
@@ -737,30 +590,12 @@ jobs:
         node-version: [22]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        # v4
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-
-      - name: Setup Node.js
-        # v7
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      # nudo-dist = build job 的产物（各包 dist），与 test-coverage/benchmark 同源；
+      # bin 冒烟消费 dist，verify:examples 走 tsx 源码直连
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
         with:
           node-version: ${{ matrix.node-version }}
-          cache: 'pnpm'
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # build job 的产物（各包 dist），与 test-coverage/benchmark 同源；
-      # bin 冒烟消费 dist，verify:examples 走 tsx 源码直连
-      - name: Download built dist
-        # v8.0.1（SHA 钉住：supply-chain；升级时更新 pin 与注释）
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: nudo-dist
 
       # bin 冒烟（build job 同款）：bin 直接指向 dist/index.js，用户唯一入口
       - name: Smoke nudo bin
