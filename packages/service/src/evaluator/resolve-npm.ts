@@ -5,6 +5,7 @@ import {
   type PackageContractSignature,
 } from "../package-contract-api.ts";
 import { memoizeDepFingerprintEpoch } from "@nudojs/core/internal";
+import { warn } from "../warn-sink.ts";
 
 /** target 必须落在 dir 内（禁止 `..` 逃逸出包目录）。 */
 function isInsideDir(dir: string, target: string): boolean {
@@ -52,27 +53,27 @@ function findPackageDirs(fromDir: string, pkgName: string): string[] {
 /**
  * 候选入口 stat（#135 口径 + 可见化）：单次 statSync——不存在按 miss；
  * EACCES/EIO/EMFILE 等真实读故障不得静默折叠成「入口不存在」（整包导出
- * 面静默 unknown 无迹可查），console.error 可见后按 miss 继续（不炸模块
+ * 面静默 unknown 无迹可查），经 warn 通道可见后按 miss 继续（不炸模块
  * 解析——入口解析的容错优先，但容错 ≠ 不可观测）。
  */
 function statEntryVisible(p: string): boolean {
   try {
     return statSync(p, { throwIfNoEntry: false })?.isFile() === true;
   } catch (e) {
-    console.error(`[nudo] module entry stat failed (${p}): ${e instanceof Error ? e.message : String(e)}`);
+    warn(`[nudo] module entry stat failed (${p}): ${e instanceof Error ? e.message : String(e)}`);
     return false;
   }
 }
 
 /**
  * package.json 读失败分流：fs 级 errno——ENOENT（未安装 / 竞态删除）是
- * 安静 miss；其余（EACCES/EIO…）console.error 可见（整包判 miss = 导出面
+ * 安静 miss；其余（EACCES/EIO…）经 warn 通道可见（整包判 miss = 导出面
  * 静默 unknown）。非 fs 错误（JSON 语法错）维持既有安静 miss。
  */
 function warnPkgJsonReadError(pkgJsonPath: string, e: unknown): void {
   const code = (e as { code?: string } | undefined)?.code;
   if (code !== undefined && code !== "ENOENT") {
-    console.error(`[nudo] package.json read failed (${pkgJsonPath}): ${code}`);
+    warn(`[nudo] package.json read failed (${pkgJsonPath}): ${code}`);
   }
 }
 
@@ -1152,7 +1153,7 @@ export function resolveNpmNudo(
 ): string | null {
   const r = resolveNpmNudoDetailed(source, fromDir, mode);
   if (!r.path && r.error && /\((E[A-Z0-9_]+)\)/.test(r.error.message)) {
-    console.error(`[nudo] package contract read failed: ${r.error.message}`);
+    warn(`[nudo] package contract read failed: ${r.error.message}`);
   }
   return r.path;
 }

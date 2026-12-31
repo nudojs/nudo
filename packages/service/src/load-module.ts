@@ -23,6 +23,7 @@ import {
 } from "@nudojs/core/internal";
 import { getProjectToolchainState } from "./toolchain/config.ts";
 import { fromDirOf, resolvePathAbs } from "./path-fast.ts";
+import { warnOnce } from "./warn-sink.ts";
 import { resolveNpmJsEntryDetailed } from "./evaluator/resolve-npm.ts";
 import { packageContractResolver } from "./package-contract.ts";
 
@@ -541,29 +542,28 @@ export function loadModuleOutcome(
   return { kind: "missing" };
 }
 
-/** safeLoadModule 已告警路径（一次性，防刷屏）。 */
-const safeLoadWarned = new Set<string>();
-
 /**
  * loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。
  * 容错 ≠ 不可观测：非 ENOENT 的真实 fs 故障（EACCES/EIO…）按路径一次性
- * console.error 告警——静默吞掉会让「模块面缺失」伪装成「无此模块」。
+ * 告警（warn 通道，与 guardedLoadModule 共用去重）——静默吞掉会让
+ * 「模块面缺失」伪装成「无此模块」。无 errno 的抛错与 ENOENT 同为安静 miss。
+ *
+ * onFailure：可选回调——每次失败都到（不去重），形态与 guardedLoadModule 对齐。
  */
 export function safeLoadModule(
   loadModule: (spec: string, fromFile: string) => string | undefined,
   spec: string,
   fromFile: string,
+  onFailure?: (failure: { path: string; code: string; message: string }) => void,
 ): string | undefined {
   try {
     return loadModule(spec, fromFile);
   } catch (e) {
-    const err = e as { code?: string; path?: string } | undefined;
+    const err = e as { code?: string; path?: string; message?: string } | undefined;
     if (err?.code !== undefined && err.code !== "ENOENT") {
       const at = err.path ?? spec;
-      if (!safeLoadWarned.has(at)) {
-        safeLoadWarned.add(at);
-        console.error(`[nudo] module load failed (${at}): ${err.code}`);
-      }
+      warnOnce(at, `[nudo] module load failed (${at}): ${err.code}`);
+      onFailure?.({ path: at, code: err.code, message: err.message ?? (e instanceof Error ? e.message : String(e)) });
     }
     return undefined;
   }
@@ -575,7 +575,7 @@ export function safeLoadModule(
  * 这里退化为「该依赖不可用」+ 一次性可见告警（带 errno 与路径）。
  *
  * onFailure：可选回调——把失败转成结构化诊断（如 nudo:module-unreadable），
- * 供模块图 / 调用图侧上报；不传则只留 stderr 可见性。
+ * 供模块图 / 调用图侧上报；不传则只留 warn 通道可见性。
  */
 export function guardedLoadModule(
   loadModule: LoadModule,
@@ -590,10 +590,7 @@ export function guardedLoadModule(
       if (code === "ENOENT") return undefined;
       const path = err?.path ?? spec;
       const message = err?.message ?? (e instanceof Error ? e.message : String(e));
-      if (!safeLoadWarned.has(path)) {
-        safeLoadWarned.add(path);
-        console.error(`[nudo] module load failed (${path}): ${code}`);
-      }
+      warnOnce(path, `[nudo] module load failed (${path}): ${code}`);
       onFailure?.({ path, code, message });
       return undefined;
     }

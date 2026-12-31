@@ -129,6 +129,7 @@ export {
   ModuleReadError,
   type LoadModule,
 } from "./load-module.ts";
+export { setWarnSink, type WarnSink } from "./warn-sink.ts";
 export {
   resolvePackageContractForFile,
   resolvePackageContractForSpec,

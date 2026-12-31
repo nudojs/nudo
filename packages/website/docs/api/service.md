@@ -991,7 +991,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="rootderiveopts"></a>`RootDeriveOpts` | type | — | `RootDeriveOpts = { loadModule?: LoadModule; autoBind?: boolean; fnNames?: string[]; refreshExistingOnly?: boolean; }` |
 | <a id="rootderiveresult"></a>`RootDeriveResult` | type | — | `RootDeriveResult = { roots: string[]; derived: DerivedExport[]; hasRoot: boolean; graphError?: string; }` |
 | <a id="rootevalcapture"></a>`RootEvalCapture` | type | Root evaluation captured in diagnostics-only mode for checkSource reuse. | `RootEvalCapture = { run: Record<string, unknown>; calls: EvalCallRecord[]; assignRecords: EvalAbsAssignRecord[]; }` |
-| <a id="safeloadmodule"></a>`safeLoadModule` | fn | loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。 | `safeLoadModule( loadModule: (spec: string, fromFile: string) => string \| undefined, spec: string, fromFile: string, ): string \| undefined` |
+| <a id="safeloadmodule"></a>`safeLoadModule` | fn | loadModule 容错包装：读失败当 miss，避免 I/O 错误炸穿指纹/图遍历。 | `safeLoadModule( loadModule: (spec: string, fromFile: string) => string \| undefined, spec: string, fromFile: string, onFailure?: (failure: { path: string; code: string; message: string }) => void, ): string \| undefined` |
 | <a id="serializecasearg"></a>`serializeCaseArg` | fn | 单个 Abs → parseCaseArgExpr 可解析回去的表达式文本；不可表达返回 null | `serializeCaseArg(a: Abs): string \| null` |
 | <a id="serializecasejson"></a>`serializeCaseJson` | fn | — | `serializeCaseJson( result: AnalysisResult, file: string, ): CaseJson` |
 | <a id="serializecasejsonmulti"></a>`serializeCaseJsonMulti` | fn | 多文件信封：逐文件求和 + 路径错误聚合（`ok` = 全绿且无路径错误）。 | `serializeCaseJsonMulti( reports: readonly CaseJsonEnvelope[], pathErrors: readonly CaseJsonPathError[] = [], targetErrors: readonly CaseJsonPathError[] = [], ): CaseJsonMulti` |
@@ -1001,6 +1001,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="setenvharvestconflictcollector"></a>`setEnvHarvestConflictCollector` | fn | Install conflict collector; returns the previous one so nested/concurrent analyzeFile callers can save/restore (scoped fallback: inside runWithCollectorScope each analysis gets its own slot, no cross-talk). | `setEnvHarvestConflictCollector( collector: ((c: EnvHarvestConflict) => void) \| null, )` |
 | <a id="setsessioncachefromproject"></a>`setSessionCacheFromProject` | fn | package.json#nudo.sessionCache 层（findProjectConfig / 宿主接线） | `setSessionCacheFromProject(partial: PartialLimits \| null \| undefined): void` |
 | <a id="setsessioncachelimits"></a>`setSessionCacheLimits` | fn | 显式覆盖（宿主 / 测试）。传 null 清除显式层 | `setSessionCacheLimits(partial: PartialLimits \| null): SessionCacheLimits` |
+| <a id="setwarnsink"></a>`setWarnSink` | fn | 换接收器；`undefined` 恢复默认 console.error。 | `setWarnSink(next: WarnSink \| undefined): void` |
 | <a id="sha256hex"></a>`sha256Hex` | fn | — | `sha256Hex(data: string \| Buffer): string` |
 | <a id="shapedslfromfields"></a>`shapeDslFromFields` | fn | `shape({ type: string(), loc: shape({ start: … }) })` 文本。 | `shapeDslFromFields(fields: BodyReadField[]): string` |
 | <a id="shouldanalyzefile"></a>`shouldAnalyzeFile` | fn | 是否应对该文件跑分析（自动路径，如 LSP validate）。 | `shouldAnalyzeFile( filePath: string, source: string \| undefined, config?: AnalysisConfig, ): boolean` |
@@ -1037,6 +1038,7 @@ Includes the `@nudojs/service` (`src/index.ts`) face and public emit faces re-ex
 | <a id="unifyhofwithcontract"></a>`unifyHofWithContract` | fn | ABS-11：契约 × HOF 关系合取（dts 投影层，guard 入口语义共用）。 | `unifyHofWithContract( pattern: Abs, concrete: Abs, out: Map<string, Abs>, ): void` |
 | <a id="usage_error_code"></a>`USAGE_ERROR_CODE` | const | — | `const USAGE_ERROR_CODE` |
 | <a id="verifypackagecontractsignature"></a>`verifyPackageContractSignature` | fn | Verify the signed payload for one contract entry against consumer trust keys. | `verifyPackageContractSignature( args: PackageContractVerifyArgs, ): PackageContractVerifyResult` |
+| <a id="warnsink"></a>`WarnSink` | type | 告警接收器：收到一条已格式化的消息。 | `WarnSink = (message: string) => void` |
 | <a id="widenforsite"></a>`widenForSite` | fn | — | `widenForSite( abs: Abs, site: WidenSite, opts: WidenSiteOptions = {}, ): Abs` |
 | <a id="widensite"></a>`WidenSite` | type | — | `WidenSite = \| "observation" \| "param" \| "contractParam" \| "return" \| "contractReturn" \| "element" \| "module" \| "hofParam" \| "hofReturn" \|...` |
 | <a id="widensiteoptions"></a>`WidenSiteOptions` | type | — | `WidenSiteOptions = { readonly deep?: boolean; readonly budget?: ProjectionBudget; readonly keepDeclared?: boolean; readonly declaredCtx?:...` |

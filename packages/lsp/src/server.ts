@@ -27,6 +27,7 @@ import {
   findProjectConfig,
   contractConfig,
   analysisConfig,
+  setWarnSink,
   type AnalysisConfig,
   type AnalysisMode,
 } from "@nudojs/service";
@@ -184,6 +185,8 @@ function readSettingsPath(tree: SettingsTree, path: readonly string[]): unknown 
  */
 export function createNudoServer(connection: Connection): NudoServerHandle {
   const documents = new TextDocuments(TextDocument);
+  // service 内部告警（模块读失败 / 包解析故障）进 LSP 输出通道而非进程 stderr
+  setWarnSink((message) => connection.console.error(message));
 
   const activeLoadModule = makeBufferAwareLoadModule((filePath: string) => {
     // cacheKey 比较：open doc 的 uri 形态与 buffer 解析出的 fs 路径形态统一（FIX-J1）
