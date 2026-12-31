@@ -66,17 +66,26 @@
  */
 import type {
   BinaryExpression,
+  BlockStatement,
   CallExpression,
   Expression,
+  ExpressionStatement,
   File,
   Identifier,
   Node,
-  ObjectProperty,
+  SequenceExpression,
+  SourceLocation,
+  Statement,
   UpdateExpression,
   VariableDeclaration,
   VariableDeclarator,
 } from "@babel/types";
-import { cloneAstNode, VISITOR_KEYS } from "../../scan/ast-keys.ts";
+import {
+  cloneAstNode,
+  nodeField,
+  setNodeField,
+  VISITOR_KEYS,
+} from "../../scan/ast-keys.ts";
 import {
   buildBindingIndex,
   type BindingIndex,
@@ -161,7 +170,7 @@ function buildParentMap(root: Node, targets?: readonly Node[]): WeakMap<Node, Pa
     let ok = true;
     const arr = new Array<number>(targets.length);
     for (let i = 0; i < targets.length; i++) {
-      const start = (targets[i] as unknown as { start?: unknown }).start;
+      const start = nodeField(targets[i], "start");
       if (typeof start !== "number") {
         ok = false;
         break;
@@ -187,8 +196,8 @@ function buildParentMap(root: Node, targets?: readonly Node[]): WeakMap<Node, Pa
         for (const item of child) {
           if (!isAstNode(item)) continue;
           if (starts !== undefined) {
-            const s = (item as unknown as { start?: unknown }).start;
-            const e = (item as unknown as { end?: unknown }).end;
+            const s = nodeField(item, "start");
+            const e = nodeField(item, "end");
             if (typeof s === "number" && typeof e === "number" && !rangeHasStart(starts, s, e)) {
               continue;
             }
@@ -198,8 +207,8 @@ function buildParentMap(root: Node, targets?: readonly Node[]): WeakMap<Node, Pa
         }
       } else if (isAstNode(child)) {
         if (starts !== undefined) {
-          const s = (child as unknown as { start?: unknown }).start;
-          const e = (child as unknown as { end?: unknown }).end;
+          const s = nodeField(child, "start");
+          const e = nodeField(child, "end");
           if (typeof s === "number" && typeof e === "number" && !rangeHasStart(starts, s, e)) {
             continue;
           }
@@ -219,29 +228,32 @@ function collectPatternNames(node: Node | null | undefined, out: string[]): void
     return;
   }
   if (node.type === "RestElement") {
-    collectPatternNames((node as unknown as { argument?: Node }).argument, out);
+    collectPatternNames(nodeField(node, "argument"), out);
     return;
   }
   if (node.type === "AssignmentPattern") {
-    collectPatternNames((node as unknown as { left?: Node }).left, out);
+    collectPatternNames(nodeField(node, "left"), out);
     return;
   }
   if (node.type === "TSParameterProperty") {
-    collectPatternNames((node as unknown as { parameter?: Node }).parameter, out);
+    collectPatternNames(nodeField(node, "parameter"), out);
     return;
   }
   if (node.type === "ObjectPattern") {
-    const props = (node as unknown as { properties?: unknown[] }).properties;
+    const props = nodeField(node, "properties");
     if (!Array.isArray(props)) return;
     for (const p of props) {
       if (!isAstNode(p)) continue;
-      if (p.type === "RestElement") collectPatternNames((p as unknown as { argument?: Node }).argument, out);
-      else collectPatternNames((p as unknown as { value?: Node }).value, out);
+      if (p.type === "RestElement") collectPatternNames(nodeField(p, "argument"), out);
+      else {
+        const value = nodeField(p, "value");
+        if (isAstNode(value)) collectPatternNames(value, out);
+      }
     }
     return;
   }
   if (node.type === "ArrayPattern") {
-    const els = (node as unknown as { elements?: unknown[] }).elements;
+    const els = nodeField(node, "elements");
     if (!Array.isArray(els)) return;
     for (const el of els) if (isAstNode(el)) collectPatternNames(el, out);
   }
@@ -254,29 +266,32 @@ function collectPatternIdentifierNodes(node: Node | null | undefined, out: Node[
     return;
   }
   if (node.type === "RestElement") {
-    collectPatternIdentifierNodes((node as unknown as { argument?: Node }).argument, out);
+    collectPatternIdentifierNodes(nodeField(node, "argument"), out);
     return;
   }
   if (node.type === "AssignmentPattern") {
-    collectPatternIdentifierNodes((node as unknown as { left?: Node }).left, out);
+    collectPatternIdentifierNodes(nodeField(node, "left"), out);
     return;
   }
   if (node.type === "TSParameterProperty") {
-    collectPatternIdentifierNodes((node as unknown as { parameter?: Node }).parameter, out);
+    collectPatternIdentifierNodes(nodeField(node, "parameter"), out);
     return;
   }
   if (node.type === "ObjectPattern") {
-    const props = (node as unknown as { properties?: unknown[] }).properties;
+    const props = nodeField(node, "properties");
     if (!Array.isArray(props)) return;
     for (const p of props) {
       if (!isAstNode(p)) continue;
-      if (p.type === "RestElement") collectPatternIdentifierNodes((p as unknown as { argument?: Node }).argument, out);
-      else collectPatternIdentifierNodes((p as unknown as { value?: Node }).value, out);
+      if (p.type === "RestElement") collectPatternIdentifierNodes(nodeField(p, "argument"), out);
+      else {
+        const value = nodeField(p, "value");
+        if (isAstNode(value)) collectPatternIdentifierNodes(value, out);
+      }
     }
     return;
   }
   if (node.type === "ArrayPattern") {
-    const els = (node as unknown as { elements?: unknown[] }).elements;
+    const els = nodeField(node, "elements");
     if (!Array.isArray(els)) return;
     for (const el of els) if (isAstNode(el)) collectPatternIdentifierNodes(el, out);
   }
@@ -348,19 +363,19 @@ function prescan(file: Node): PrescanResult {
       }
     }
     if (node.type === "AssignmentExpression") {
-      noteWritePattern((node as unknown as { left?: unknown }).left);
+      noteWritePattern(nodeField(node, "left"));
     } else if (node.type === "UpdateExpression") {
-      noteWritePattern((node as unknown as { argument?: unknown }).argument);
+      noteWritePattern(nodeField(node, "argument"));
     } else if (node.type === "ForOfStatement" || node.type === "ForInStatement") {
-      const left = (node as unknown as { left?: unknown }).left;
+      const left = nodeField(node, "left");
       if (isAstNode(left)) {
         if (left.type === "VariableDeclaration") {
-          if ((left as unknown as { kind?: string }).kind === "var") {
-            const declarations = (left as unknown as { declarations?: unknown[] }).declarations;
+          if (nodeField(left, "kind") === "var") {
+            const declarations = nodeField(left, "declarations");
             if (Array.isArray(declarations)) {
               for (const d of declarations) {
                 if (isAstNode(d) && d.type === "VariableDeclarator") {
-                  noteWritePattern((d as unknown as VariableDeclarator).id);
+                  noteWritePattern(d.id);
                 }
               }
             }
@@ -377,7 +392,7 @@ function prescan(file: Node): PrescanResult {
     }
     const fnBlock = isFunctionBlock(node);
     if (fnBlock) {
-      const params = (node as unknown as { params?: unknown[] }).params;
+      const params = nodeField(node, "params");
       if (Array.isArray(params)) {
         for (const p of params) {
           if (!isAstNode(p)) continue;
@@ -388,7 +403,7 @@ function prescan(file: Node): PrescanResult {
       }
     }
     if (node.type === "CatchClause") {
-      const param = (node as unknown as { param?: unknown }).param;
+      const param = nodeField(node, "param");
       if (isAstNode(param)) {
         tmp.length = 0;
         collectPatternNames(param, tmp);
@@ -396,25 +411,21 @@ function prescan(file: Node): PrescanResult {
       }
     }
     if (node.type === "VariableDeclaration") {
-      const decl = node as unknown as { kind?: string; declarations?: unknown[] };
-      if (decl.kind === "let" || decl.kind === "var") {
-        const declarations = decl.declarations;
+      if (node.kind === "let" || node.kind === "var") {
+        const declarations = node.declarations;
         if (Array.isArray(declarations)) {
           for (const d of declarations) {
             if (!isAstNode(d) || d.type !== "VariableDeclarator") continue;
             tmp.length = 0;
-            collectPatternNames((d as unknown as VariableDeclarator).id as Node, tmp);
+            collectPatternNames(d.id, tmp);
             for (const name of tmp) noteDecl(name, fnDepth);
           }
         }
       }
     }
-    if (
-      (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") &&
-      isAstNode((node as unknown as { id?: unknown }).id)
-    ) {
-      const id = (node as unknown as { id: Identifier }).id;
-      if (id.type === "Identifier") noteDecl(id.name, fnDepth);
+    if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") {
+      const id = nodeField(node, "id");
+      if (isAstNode(id) && id.type === "Identifier") noteDecl(id.name, fnDepth);
     }
     const keys = VISITOR_KEYS[node.type as keyof typeof VISITOR_KEYS] as
       | readonly string[]
@@ -667,7 +678,7 @@ function functionMetaOf(
     cache.set(owner, null);
     return null;
   }
-  const bodyRaw = (block as unknown as { body?: unknown }).body;
+  const bodyRaw = nodeField(block, "body");
   const body = isAstNode(bodyRaw) && bodyRaw.type === "BlockStatement" ? bodyRaw : undefined;
   const meta: FunctionMeta = { block, body, isModule: false };
   cache.set(owner, meta);
@@ -762,29 +773,27 @@ function exportedDeclSourceNames(decl: Node): string[] {
 /** 模块顶层被静态导出引用的绑定源名（声明导出 / 本地 specifier / 默认标识符）。 */
 function collectModuleExportedBindingNames(program: Node): Set<string> {
   const out = new Set<string>();
-  const body = (program as unknown as { body?: unknown }).body;
+  const body = nodeField(program, "body");
   if (!Array.isArray(body)) return out;
   for (const raw of body) {
     if (!isAstNode(raw)) continue;
     if (raw.type === "ExportNamedDeclaration") {
-      const stmt = raw as unknown as {
-        declaration?: unknown;
-        source?: unknown;
-        specifiers?: unknown[];
-      };
-      if (isAstNode(stmt.declaration)) {
-        for (const n of exportedDeclSourceNames(stmt.declaration)) out.add(n);
-      } else if (stmt.source == null && Array.isArray(stmt.specifiers)) {
-        for (const s of stmt.specifiers) {
+      const declaration = nodeField(raw, "declaration");
+      const source = nodeField(raw, "source");
+      const specifiers = nodeField(raw, "specifiers");
+      if (isAstNode(declaration)) {
+        for (const n of exportedDeclSourceNames(declaration)) out.add(n);
+      } else if (source == null && Array.isArray(specifiers)) {
+        for (const s of specifiers) {
           if (!isAstNode(s) || s.type !== "ExportSpecifier") continue;
-          const local = (s as unknown as { local?: unknown }).local;
+          const local = nodeField(s, "local");
           if (isAstNode(local) && local.type === "Identifier") {
             out.add((local as Identifier).name);
           }
         }
       }
     } else if (raw.type === "ExportDefaultDeclaration") {
-      const decl = (raw as unknown as { declaration?: unknown }).declaration;
+      const decl = nodeField(raw, "declaration");
       if (isAstNode(decl) && decl.type === "Identifier") {
         out.add((decl as Identifier).name);
       }
@@ -795,7 +804,7 @@ function collectModuleExportedBindingNames(program: Node): Set<string> {
 
 /** 模块级绑定被任何静态导出引用 ⇒ 保留原样（导出 live binding 语义不由原型改写）。 */
 function isModuleBindingExported(program: Node, name: string): boolean {
-  const body = (program as unknown as { body?: unknown }).body;
+  const body = nodeField(program, "body");
   if (!Array.isArray(body)) return false;
   const matchesDeclaration = (decl: unknown): boolean => {
     if (!isAstNode(decl)) return false;
@@ -810,25 +819,25 @@ function isModuleBindingExported(program: Node, name: string): boolean {
       }
       return false;
     }
-    const id = (decl as unknown as { id?: unknown }).id;
+    const id = nodeField(decl, "id");
     return isAstNode(id) && id.type === "Identifier" && (id as Identifier).name === name;
   };
   for (const stmt of body) {
     if (!isAstNode(stmt)) continue;
     if (stmt.type === "ExportNamedDeclaration") {
-      if (matchesDeclaration((stmt as unknown as { declaration?: unknown }).declaration)) return true;
-      const specs = (stmt as unknown as { specifiers?: unknown[] }).specifiers;
+      if (matchesDeclaration(nodeField(stmt, "declaration"))) return true;
+      const specs = nodeField(stmt, "specifiers");
       if (Array.isArray(specs)) {
         for (const s of specs) {
           if (!isAstNode(s)) continue;
-          const local = (s as unknown as { local?: unknown }).local;
+          const local = nodeField(s, "local");
           if (isAstNode(local) && local.type === "Identifier" && (local as Identifier).name === name) {
             return true;
           }
         }
       }
     } else if (stmt.type === "ExportDefaultDeclaration") {
-      const decl = (stmt as unknown as { declaration?: unknown }).declaration;
+      const decl = nodeField(stmt, "declaration");
       if (isAstNode(decl) && (decl.type === "Identifier" && (decl as Identifier).name === name ||
         matchesDeclaration(decl))) {
         return true;
@@ -845,7 +854,7 @@ function classDefNodeOfDeclaration(
 ): Node | undefined {
   const info = parentMap.get(declaration);
   if (!info || info.key !== "id" || info.parent.type !== "ClassDeclaration") return undefined;
-  const id = (info.parent as unknown as { id?: Node }).id;
+  const id = nodeField(info.parent, "id");
   if (id !== declaration) return undefined;
   return info.parent;
 }
@@ -870,7 +879,7 @@ function declarationStatementContainer(
     info.key === "declaration"
   ) {
     const wrap = info.parent;
-    if (wrap.type !== "ExportNamedDeclaration" || (wrap as unknown as { declaration?: Node }).declaration !== declNode) {
+    if (wrap.type !== "ExportNamedDeclaration" || nodeField(wrap, "declaration") !== declNode) {
       return undefined;
     }
     const wrapInfo = parentMap.get(wrap);
@@ -926,7 +935,7 @@ function isEligibleCandidate(
       !declInfo ||
       declInfo.key !== "id" ||
       declInfo.parent.type !== declType ||
-      (declInfo.parent as unknown as { id?: Node }).id !== declaration
+      nodeField(declInfo.parent, "id") !== declaration
     ) {
       return undefined;
     }
@@ -996,8 +1005,8 @@ function isEligibleCandidate(
       cur = parentMap.get(cur)?.parent as Node;
     }
     if (catchClause === undefined) return undefined;
-    const param = (catchClause as unknown as { param?: unknown }).param;
-    const body = (catchClause as unknown as { body?: unknown }).body;
+    const param = nodeField(catchClause, "param");
+    const body = nodeField(catchClause, "body");
     if (!isAstNode(param) || !isAstNode(body)) return undefined;
     if (!isNodeInsideSubtree(declaration, param, parentMap)) return undefined;
     // catch 参数默认值/解构默认表达式在 cell 创建前求值：引用本绑定的
@@ -1037,12 +1046,12 @@ function isEligibleCandidate(
     }
     if (declarator === undefined) return undefined;
     if (!isNodeInsideSubtree(declaration, declarator.id as Node, parentMap)) return undefined;
-    const declHolder = parentMap.get(declarator as unknown as Node);
+    const declHolder = parentMap.get(declarator);
     const varDecl = declHolder?.parent as VariableDeclaration | undefined;
     if (!varDecl || varDecl.type !== "VariableDeclaration") return undefined;
     if (varDecl.kind !== "let" || !Array.isArray(varDecl.declarations)) return undefined;
     if (declarator.id == null || !isAstNode(declarator.id as Node)) return undefined;
-    const varParent = parentMap.get(varDecl as unknown as Node);
+    const varParent = parentMap.get(varDecl);
     const loopStmt = varParent?.parent;
     if (!loopStmt) return undefined;
     const singleDeclarator =
@@ -1052,7 +1061,7 @@ function isEligibleCandidate(
       varParent?.key === "left"
     ) {
       if (!singleDeclarator) return undefined;
-      const bodyRaw = (loopStmt as unknown as { body?: unknown }).body;
+      const bodyRaw = nodeField(loopStmt, "body");
       if (!isAstNode(bodyRaw)) return undefined;
       for (const occ of occurrences) {
         if (occ.binding !== undefined) continue;
@@ -1077,7 +1086,7 @@ function isEligibleCandidate(
     }
     if (loopStmt.type === "ForStatement" && varParent?.key === "init") {
       if (!varDecl.declarations.includes(declarator)) return undefined;
-      const initExpr = (declarator as unknown as { init?: unknown }).init;
+      const initExpr = nodeField(declarator, "init");
       // 经典 `for (let i = init; test; update)`：头绑定在自己的声明符初始化
       // 式里被引用时保持 fail-closed（TDZ + 初始化期闭包 `let i = () => i`：
       // 闭包捕获初始循环环境，CreatePerIterationEnvironment 在首次 test 前
@@ -1086,7 +1095,7 @@ function isEligibleCandidate(
       // 其余头声明符初始化式与 test/update/body 内出现都在循环作用域内合法。
       for (const occ of occurrences) {
         if (occ.binding !== undefined) continue;
-        if (isNodeInsideSubtree(occ.node, declarator as unknown as Node, parentMap)) {
+        if (isNodeInsideSubtree(occ.node, declarator, parentMap)) {
           return undefined;
         }
         if (!isNodeInsideSubtree(occ.node, loopStmt, parentMap)) return undefined;
@@ -1109,7 +1118,7 @@ function isEligibleCandidate(
         patternDecl: declarator.id !== declaration,
         ...(isHeader ? { forLetHeader: true } : {}),
         loopStatement: loopStmt as Node,
-        loopBody: (loopStmt as unknown as { body?: Node }).body,
+        loopBody: loopStmt.body,
       };
     }
     return undefined;
@@ -1122,9 +1131,9 @@ function isEligibleCandidate(
 
   if (info.kind === "param") {
     if (fn.isModule || owner !== info.scopeUid || info.name === "this") return undefined;
-    const params = (fn.block as unknown as { params?: unknown[] }).params;
+    const params = nodeField(fn.block, "params");
     if (!Array.isArray(params)) return undefined;
-    const paramNodes = params.filter((p): p is Node => isAstNode(p));
+    const paramNodes = params.filter((p) => isAstNode(p));
     const identifiers: Node[] = [];
     for (const p of paramNodes) collectPatternIdentifierNodes(p, identifiers);
     if (!identifiers.includes(declaration)) return undefined;
@@ -1150,9 +1159,9 @@ function isEligibleCandidate(
   const declarator = idx.declarationInits.get(id);
   if (!declarator || declarator.type !== "VariableDeclarator") return undefined;
   const variableDeclarator = declarator as VariableDeclarator;
-  const declaratorParent = parentMap.get(variableDeclarator as unknown as Node);
+  const declaratorParent = parentMap.get(variableDeclarator);
   if (!declaratorParent) return undefined;
-  const variableDeclaration = declaratorParent.parent as unknown as VariableDeclaration;
+  const variableDeclaration = declaratorParent.parent;
   if (
     variableDeclaration.type !== "VariableDeclaration" ||
     variableDeclaration.kind !== info.kind ||
@@ -1160,7 +1169,7 @@ function isEligibleCandidate(
   ) {
     return undefined;
   }
-  const declParent = parentMap.get(variableDeclaration as unknown as Node);
+  const declParent = parentMap.get(variableDeclaration);
   const declContainer = declParent?.parent;
   const isForOfInVarHead =
     info.kind === "var" &&
@@ -1216,7 +1225,7 @@ function isEligibleCandidate(
       moduleTopLevel: fn.isModule,
       forVarHead: "forOfIn",
       loopStatement: declContainer as Node,
-      loopBody: (declContainer as unknown as { body?: Node }).body,
+      loopBody: declContainer.body,
     };
   }
   if (isClassicForVarHead) {
@@ -1247,10 +1256,10 @@ function isEligibleCandidate(
       moduleTopLevel: fn.isModule,
       forVarHead: "forStatement",
       loopStatement: declContainer as Node,
-      loopBody: (declContainer as unknown as { body?: Node }).body,
+      loopBody: declContainer.body,
     };
   }
-  if (!isStatementListDeclaration(parentMap, variableDeclaration as unknown as Node)) {
+  if (!isStatementListDeclaration(parentMap, variableDeclaration)) {
     return undefined;
   }
   // ESM target 的导出 live binding 由真实 `export let/const` 承载，保持原样；
@@ -1281,7 +1290,7 @@ function isEligibleCandidate(
       fn.isModule &&
       isTopLevelModuleDeclaration(
         parentMap,
-        variableDeclaration as unknown as Node,
+        variableDeclaration,
       ),
   };
 }
@@ -1324,7 +1333,7 @@ function forLeftStatementOf(
       (parent.type === "ForOfStatement" || parent.type === "ForInStatement") &&
       key === "left"
     ) {
-      const left = (parent as unknown as { left?: Node }).left;
+      const left = nodeField(parent, "left");
       if (left?.type === "VariableDeclaration") return undefined;
       return parent;
     }
@@ -1357,15 +1366,15 @@ function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
       return;
     }
     if (node.type === "AssignmentPattern") {
-      walk((node as unknown as { left?: Node }).left);
+      walk(nodeField(node, "left"));
       return;
     }
     if (node.type === "RestElement") {
-      walk((node as unknown as { argument?: Node }).argument);
+      walk(nodeField(node, "argument"));
       return;
     }
     if (node.type === "ObjectPattern") {
-      const props = (node as unknown as { properties?: unknown[] }).properties;
+      const props = nodeField(node, "properties");
       if (!Array.isArray(props)) {
         safe = false;
         return;
@@ -1376,9 +1385,9 @@ function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
           continue;
         }
         if (raw.type === "RestElement") {
-          walk((raw as unknown as { argument?: Node }).argument);
+          walk(nodeField(raw, "argument"));
         } else if (raw.type === "ObjectProperty") {
-          walk((raw as unknown as { value?: Node }).value);
+          walk(raw.value);
         } else {
           safe = false;
         }
@@ -1386,7 +1395,7 @@ function forLeftTargetNodes(pattern: Node): { nodes: Node[]; safe: boolean } {
       return;
     }
     if (node.type === "ArrayPattern") {
-      const els = (node as unknown as { elements?: unknown[] }).elements;
+      const els = nodeField(node, "elements");
       if (!Array.isArray(els)) {
         safe = false;
         return;
@@ -1431,7 +1440,7 @@ function filterForLeftPatternCandidates(
     if (occ.symbolId === undefined || !active.has(occ.symbolId)) continue;
     const loop = forLeftStatementOf(occ.node, parentMap);
     if (loop === undefined) continue;
-    const left = (loop as unknown as { left?: Node }).left;
+    const left = nodeField(loop, "left");
     if (!isAstNode(left) || left.type === "Identifier" || left.type === "VariableDeclaration") {
       continue;
     }
@@ -1486,7 +1495,7 @@ function filterForVarHeaderPatternCandidates(
   }
   const drop = new Set<SymbolId>();
   for (const [loopStmt, list] of groups) {
-    const left = (loopStmt as unknown as { left?: Node }).left;
+    const left = nodeField(loopStmt, "left");
     if (!isAstNode(left) || left.type !== "VariableDeclaration") continue;
     const decl = left.declarations?.[0] as VariableDeclarator | undefined;
     if (!decl || !isAstNode(decl.id)) continue;
@@ -1518,7 +1527,7 @@ function filterForVarHeaderPatternCandidates(
 function cellBindMarkerOnNode(node: Node | null | undefined): boolean {
   return (
     isAstNode(node) &&
-    (node as unknown as { __nudoCellBind?: unknown }).__nudoCellBind !== undefined
+    cellMeta(node).__nudoCellBind !== undefined
   );
 }
 
@@ -1548,7 +1557,7 @@ function collectForLeftRewriteRoots(
     if (node.type === "MemberExpression") {
       let cur: unknown = node;
       while (isAstNode(cur) && cur.type === "MemberExpression") {
-        const nextNode: unknown = (cur as unknown as { object?: unknown }).object;
+        const nextNode: unknown = nodeField(cur, "object");
         cur = nextNode;
       }
       if (isAstNode(cur) && cur.type === "Identifier") {
@@ -1557,28 +1566,28 @@ function collectForLeftRewriteRoots(
       return;
     }
     if (node.type === "AssignmentPattern") {
-      walk((node as unknown as { left?: Node }).left);
+      walk(nodeField(node, "left"));
       return;
     }
     if (node.type === "RestElement") {
-      walk((node as unknown as { argument?: Node }).argument);
+      walk(nodeField(node, "argument"));
       return;
     }
     if (node.type === "ObjectPattern") {
-      const props = (node as unknown as { properties?: unknown[] }).properties;
+      const props = nodeField(node, "properties");
       if (!Array.isArray(props)) return;
       for (const raw of props) {
         if (!isAstNode(raw)) continue;
         if (raw.type === "RestElement") {
-          walk((raw as unknown as { argument?: Node }).argument);
+          walk(nodeField(raw, "argument"));
         } else if (raw.type === "ObjectProperty") {
-          walk((raw as unknown as { value?: Node }).value);
+          walk(raw.value);
         }
       }
       return;
     }
     if (node.type === "ArrayPattern") {
-      const els = (node as unknown as { elements?: unknown[] }).elements;
+      const els = nodeField(node, "elements");
       if (!Array.isArray(els)) return;
       for (const raw of els) {
         if (raw === null || raw === undefined || !isAstNode(raw)) continue;
@@ -1668,25 +1677,49 @@ function collectCellCandidates(
   );
 }
 
-function makeIdentifier(name: string, loc?: unknown): Identifier {
+/** cell 降级挂在节点上的内部标记（不是 Babel 字段；随 `{ ...node }` 浅拷贝保留）。 */
+type CellMeta = {
+  __nudoCellOp?: string;
+  __nudoCellBind?: unknown;
+  __nudoCellBinding?: string;
+  __nudoCellExportCell?: string;
+  __nudoCellExportNames?: string[];
+  __nudoCellRecordSource?: string;
+  __nudoCellRecordCell?: string;
+  __nudoCellHeaderSource?: string;
+  __nudoCellSourceName?: string;
+  __nudoCellAssignName?: string;
+  __nudoCellForLeftRoots?: string[];
+  __nudoCellForHeaderAliases?: Array<{ local: string; store: string }>;
+  __nudoCellSynthetic?: boolean;
+  __nudoCellInternal?: boolean;
+};
+
+/** 内部标记视图：实现里仅此一处强转，读写都走这里。 */
+function cellMeta(node: Node): CellMeta {
+  return node as unknown as CellMeta;
+}
+
+function makeIdentifier(name: string, loc?: SourceLocation | null): Identifier {
   const node: Identifier = { type: "Identifier", name };
-  if (loc !== undefined) (node as unknown as { loc: unknown }).loc = loc;
+  if (loc !== undefined) node.loc = loc;
   return node;
 }
 
 function copyNodeMeta(target: Node, source: Node | undefined): void {
   if (!source) return;
-  const s = source as unknown as { loc?: unknown; start?: unknown; end?: unknown };
-  const t = target as unknown as { loc?: unknown; start?: unknown; end?: unknown };
-  if (s.loc !== undefined) t.loc = s.loc;
-  if (s.start !== undefined) t.start = s.start;
-  if (s.end !== undefined) t.end = s.end;
+  const loc = nodeField(source, "loc");
+  const start = nodeField(source, "start");
+  const end = nodeField(source, "end");
+  if (loc !== undefined) target.loc = loc;
+  if (start !== undefined) target.start = start;
+  if (end !== undefined) target.end = end;
 }
 
 function makeCellOpCall(
   op: CellOp,
   args: readonly Node[],
-  loc?: unknown,
+  loc?: SourceLocation | null,
 ): CallExpression {
   const call = {
     type: "CallExpression",
@@ -1694,13 +1727,17 @@ function makeCellOpCall(
     arguments: [...args],
     optional: false,
   } as unknown as CallExpression;
-  (call as unknown as { __nudoCellOp: string }).__nudoCellOp = op;
-  if (loc !== undefined) (call as unknown as { loc: unknown }).loc = loc;
+  cellMeta(call).__nudoCellOp = op;
+  if (loc !== undefined) call.loc = loc;
   return call;
 }
 
-function makeConstCellStatement(cellName: string, call: CallExpression, source?: Node): Node {
-  const decl = {
+function makeConstCellStatement(
+  cellName: string,
+  call: CallExpression,
+  source?: Node,
+): VariableDeclaration {
+  const decl: VariableDeclaration = {
     type: "VariableDeclaration",
     kind: "const",
     declarations: [
@@ -1710,16 +1747,16 @@ function makeConstCellStatement(cellName: string, call: CallExpression, source?:
         init: call,
       },
     ],
-  } as unknown as Node;
+  };
   copyNodeMeta(decl, source);
   return decl;
 }
 
-function makeExpressionStatement(expr: Node, source?: Node): Node {
+function makeExpressionStatement(expr: Node, source?: Node): ExpressionStatement {
   const stmt = {
     type: "ExpressionStatement",
     expression: expr,
-  } as unknown as Node;
+  } as unknown as ExpressionStatement;
   copyNodeMeta(stmt, source);
   return stmt;
 }
@@ -1875,9 +1912,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       continue;
     }
     if (c.kind !== "let" && c.kind !== "var") continue;
-    exportedSourceNames ??= collectModuleExportedBindingNames(
-      file.program as unknown as Node,
-    );
+    exportedSourceNames ??= collectModuleExportedBindingNames(file.program);
     if (!exportedSourceNames.has(c.name)) continue;
     exportCells.set(c.name, c.cellName);
   }
@@ -1891,7 +1926,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   // traversed by transformNode; untouched subtrees are shared read-only.
   const dirtyOrigNodes = new Set<Node>();
   const copyArrayOrigNodes = new Set<Node>();
-  copyArrayOrigNodes.add(file.program as unknown as Node);
+  copyArrayOrigNodes.add(file.program);
   const markDirtyBody = (body: unknown): void => {
     if (!isAstNode(body)) return;
     if (body.type === "BlockStatement" || body.type === "Program") {
@@ -1916,14 +1951,14 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       if (dirtyOrigNodes.has(cur)) break;
       dirtyOrigNodes.add(cur);
       if (cur.type === "ForOfStatement" || cur.type === "ForInStatement") {
-        markDirtyBody((cur as unknown as { body?: unknown }).body);
+        markDirtyBody(nodeField(cur, "body"));
       } else if (cur.type === "CatchClause") {
-        markDirtyBody((cur as unknown as { body?: unknown }).body);
+        markDirtyBody(nodeField(cur, "body"));
       }
       cur = parentMap.get(cur)?.parent;
     }
   }
-  markDirtyOrig(file.program as unknown as Node);
+  markDirtyOrig(file.program);
   for (const occ of idx.occurrences) {
     if (occ.symbolId === undefined) continue;
     const occCell = cellBySymbol.get(occ.symbolId);
@@ -1949,22 +1984,22 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     else markDirtyOrig(c.ownerBody);
     if (c.loopStatement !== undefined) {
       markDirtyOrig(c.loopStatement);
-      markDirtyBody((c.loopStatement as unknown as { body?: unknown }).body);
+      markDirtyBody(nodeField(c.loopStatement, "body"));
     }
     if (c.loopBody !== undefined) markDirtyBody(c.loopBody);
     if (c.catchClause !== undefined) {
       markDirtyOrig(c.catchClause);
-      markDirtyBody((c.catchClause as unknown as { body?: unknown }).body);
+      markDirtyBody(nodeField(c.catchClause, "body"));
     }
   }
 
   const origToClone = new WeakMap<Node, Node>();
   const cloned = cloneAstWithMap(
-    file as unknown as Node,
+    file,
     origToClone,
     dirtyOrigNodes,
     copyArrayOrigNodes,
-  ) as unknown as File;
+  ) as File;
   const dirtyCloneNodes = new Set<Node>();
   for (const orig of dirtyOrigNodes) {
     const clone = origToClone.get(orig);
@@ -2017,7 +2052,8 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     const use = classifyReferenceUse(occ, parentMap);
     let targetCellName = cell.cellName;
     if (cell.kind === "forLet" && cell.forLetHeader) {
-      const loopInit = (cell.loopStatement as { init?: unknown } | undefined)?.init;
+      const loopInit =
+        cell.loopStatement !== undefined ? nodeField(cell.loopStatement, "init") : undefined;
       if (isAstNode(loopInit) && isNodeInsideSubtree(occ.node, loopInit, parentMap)) {
         targetCellName = cell.storeName!;
       }
@@ -2045,8 +2081,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     }
     const declClone = origToClone.get(c.declNode);
     if (declClone !== undefined) {
-      (declClone as unknown as { __nudoCellBinding?: string }).__nudoCellBinding =
-        c.cellName;
+      cellMeta(declClone).__nudoCellBinding = c.cellName;
     }
   }
 
@@ -2058,7 +2093,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     if (c.kind === "var" && c.forVarHead === "forOfIn") continue;
     const decl = idx.declarationInits.get(c.id);
     if (decl === undefined) continue;
-    const mapped = origToClone.get(decl as unknown as Node);
+    const mapped = origToClone.get(decl);
     if (mapped !== undefined) declaratorCell.set(mapped, c);
   }
 
@@ -2085,7 +2120,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     if (c.patternDecl) continue;
     const decl = idx.declarationInits.get(c.id);
     if (decl === undefined) continue;
-    const mapped = origToClone.get(decl as unknown as Node);
+    const mapped = origToClone.get(decl);
     if (mapped !== undefined) forHeaderSimpleDecl.set(mapped, c);
   }
 
@@ -2147,7 +2182,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       c.declStatement !== undefined ? origToClone.get(c.declStatement) : undefined;
     if (containerClone === undefined) continue;
     const source = c.declarationNode;
-    const start = (source as unknown as { start?: number }).start ?? 0;
+    const start = nodeField(source, "start") ?? 0;
     let list = declarationCellInsertions.get(containerClone);
     if (list === undefined) {
       list = [];
@@ -2228,52 +2263,47 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     a: { source: Node },
     b: { source: Node },
   ): number =>
-    ((a.source as unknown as { start?: number }).start ?? 0) -
-    ((b.source as unknown as { start?: number }).start ?? 0);
+    (nodeField(a.source, "start") ?? 0) -
+    (nodeField(b.source, "start") ?? 0);
   for (const list of hoistByBody.values()) list.sort(bySourceStart);
   for (const list of loopCellsByStatement.values()) list.sort(bySourceStart);
 
   const transformNode = (node: Node): Node | Node[] => {
-    const record = node as unknown as Record<string, unknown>;
-    if (record.__nudoCellOp !== undefined) return node;
+    if (cellMeta(node).__nudoCellOp !== undefined) return node;
 
     if (node.type === "Identifier") {
       const marker = bindMarkerByNode.get(node);
       if (marker !== undefined) {
-        (node as unknown as { __nudoCellBind?: unknown }).__nudoCellBind = marker;
+        cellMeta(node).__nudoCellBind = marker;
         return node;
       }
       const cellName = refCellByNode.get(node);
       if (cellName !== undefined) {
-        return makeCellOpCall("$cellGet", [makeIdentifier(cellName)], node.loc) as unknown as Node;
+        return makeCellOpCall("$cellGet", [makeIdentifier(cellName)], node.loc);
       }
       return node;
     }
 
     if (node.type === "ExportNamedDeclaration") {
-      const stmt = node as unknown as {
-        declaration?: Node;
-        source?: unknown;
-        specifiers?: Array<{ type?: string; local?: Node }>;
-      };
-      const decl = stmt.declaration;
+      const decl = nodeField(node, "declaration");
       if (!isAstNode(decl)) {
         // 本地 specifier 的 local 是绑定引用而非求值表达式：不得改写成
         // `$cellGet(...)`（导出名发射由 getter 按 cell 读取）；给 host 发射
         // 附上 specifier → cell 标记（卫生占位改名后仍保持映射）。
+        const source = nodeField(node, "source");
+        const specifiers = nodeField(node, "specifiers");
         if (
           opts.target === "host" &&
-          stmt.source == null &&
-          Array.isArray(stmt.specifiers)
+          source == null &&
+          Array.isArray(specifiers)
         ) {
-          for (const s of stmt.specifiers) {
+          for (const s of specifiers) {
             if (s?.type !== "ExportSpecifier") continue;
-            const local = s.local;
+            const local = nodeField(s, "local");
             if (!isAstNode(local) || local.type !== "Identifier") continue;
             const cell = exportCells.get((local as Identifier).name);
             if (cell !== undefined) {
-              (s as unknown as { __nudoCellExportCell?: string }).__nudoCellExportCell =
-                cell;
+              cellMeta(s).__nudoCellExportCell = cell;
             }
           }
         }
@@ -2289,9 +2319,8 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       if (cellExport) {
         const transformed = transformNode(decl);
         const stmts = Array.isArray(transformed) ? transformed : [transformed];
-        (stmt as unknown as { __nudoCellExportNames?: string[] }).__nudoCellExportNames =
-          names;
-        stmt.declaration = stmts[0];
+        cellMeta(node).__nudoCellExportNames = names;
+        node.declaration = stmts[0] as typeof node.declaration;
         return stmts.length === 1 ? node : [node, ...stmts.slice(1)];
       }
     }
@@ -2301,10 +2330,10 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       // 多声明符 / 解构经典 `for (let …)` 头：简单声明符改成块级 store
       // cell（`let __nudoCellStore_x = $cellNew(init)`）；解构头由 bind 标记
       // 在逐项绑定位置发射 store cell；非 cell 声明符与初始化顺序保持原样。
-      if (declaration.declarations.some((d) => forHeaderSimpleDecl.has(d as unknown as Node))) {
+      if (declaration.declarations.some((d) => forHeaderSimpleDecl.has(d))) {
         const nextDecls = declaration.declarations.map((rawDecl) => {
-          const decl = rawDecl as unknown as VariableDeclarator;
-          const cell = forHeaderSimpleDecl.get(decl as unknown as Node);
+          const decl = rawDecl;
+          const cell = forHeaderSimpleDecl.get(decl);
           if (cell === undefined) {
             const id =
               decl.id != null ? (transformNode(decl.id as Node) as Node) : decl.id;
@@ -2321,27 +2350,26 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           const call = makeCellOpCall(
             "$cellNew",
             init ? [init] : [],
-            (decl as unknown as { loc?: unknown }).loc,
+            nodeField(decl, "loc"),
           );
           const storeId = makeIdentifier(
             cell.storeName!,
-            (decl.id as unknown as { loc?: unknown })?.loc,
+            nodeField(decl.id, "loc"),
           );
-          (storeId as unknown as { __nudoCellHeaderSource?: string }).__nudoCellHeaderSource =
-            cell.name;
+          cellMeta(storeId).__nudoCellHeaderSource = cell.name;
           return { ...decl, id: storeId, init: call } as VariableDeclarator;
         });
         return {
           ...declaration,
           declarations: nextDecls,
-        } as unknown as Node;
+        };
       }
       // 经典 `for (let i = init; …)` 头：保留 loop-stmt 的 let 头状态线程形态,
       // 仅把声明符改写为 `let __nudoCell_i = $cellNew(init)`（每轮新 cell 由
       // 状态线程在 update 前复制；见 transform 后的 update sequence 包装）。
       if (declaration.declarations.length === 1) {
         const onlyDecl = declaration.declarations[0] as VariableDeclarator;
-        const forCell = declaratorCell.get(onlyDecl as unknown as Node);
+        const forCell = declaratorCell.get(onlyDecl);
         if (forCell !== undefined && forCell.kind === "forLet") {
           const init =
             onlyDecl.init != null
@@ -2350,39 +2378,39 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           const call = makeCellOpCall(
             "$cellNew",
             init ? [init] : [],
-            (onlyDecl as unknown as { loc?: unknown }).loc,
+            nodeField(onlyDecl, "loc"),
           );
           const nextDecl = {
             ...onlyDecl,
-            id: makeIdentifier(forCell.cellName, (onlyDecl.id as { loc?: unknown }).loc),
+            id: makeIdentifier(forCell.cellName, nodeField(onlyDecl.id, "loc")),
             init: call,
           } as VariableDeclarator;
           return {
             ...declaration,
             declarations: [nextDecl],
-          } as unknown as Node;
+          };
         }
       }
       const hasSelected = declaration.declarations.some((d) =>
-        declaratorCell.has(d as unknown as Node),
+        declaratorCell.has(d),
       );
       if (hasSelected) {
         const out: Node[] = [];
         let pending: VariableDeclarator[] = [];
         const flushPending = (): void => {
           if (pending.length === 0) return;
-          const declNode = {
+          const declNode: VariableDeclaration = {
             type: "VariableDeclaration",
             kind: declaration.kind,
             declarations: pending,
-          } as unknown as Node;
-          copyNodeMeta(declNode, declaration as unknown as Node);
+          };
+          copyNodeMeta(declNode, declaration);
           out.push(declNode);
           pending = [];
         };
         for (const rawDecl of declaration.declarations) {
-          const decl = rawDecl as unknown as VariableDeclarator;
-          const cell = declaratorCell.get(decl as unknown as Node);
+          const decl = rawDecl;
+          const cell = declaratorCell.get(decl);
           if (cell === undefined) {
             const id = decl.id != null ? (transformNode(decl.id as Node) as Node) : decl.id;
             const init = decl.init != null ? (transformNode(decl.init as Node) as Node) : decl.init;
@@ -2395,19 +2423,18 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           }
           flushPending();
           const isModuleCell =
-            (cell.ownerBody as unknown as { type?: string }).type === "Program";
+            nodeField(cell.ownerBody, "type") === "Program";
           if (cell.kind === "let") {
             const init =
               decl.init != null ? (transformNode(decl.init as Node) as Node) : undefined;
-            const call = makeCellOpCall("$cellNew", init ? [init] : [], (decl as unknown as { loc?: unknown }).loc);
+            const call = makeCellOpCall("$cellNew", init ? [init] : [], nodeField(decl, "loc"));
             const cellStmt = makeConstCellStatement(
               cell.cellName,
               call,
-              (decl as unknown as { type?: unknown }) as unknown as Node,
+              decl,
             );
             if (isModuleCell) {
-              (cellStmt as unknown as { __nudoCellSourceName?: string }).__nudoCellSourceName =
-                cell.name;
+              cellMeta(cellStmt).__nudoCellSourceName = cell.name;
             }
             out.push(cellStmt);
           } else if (cell.kind === "var" && decl.init != null) {
@@ -2415,14 +2442,11 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             const set = makeCellOpCall(
               "$cellSet",
               [makeIdentifier(cell.cellName), init],
-              (decl as unknown as { loc?: unknown }).loc,
+              nodeField(decl, "loc"),
             );
-            const stmt = makeExpressionStatement(set as unknown as Node, declaration as unknown as Node);
+            const stmt = makeExpressionStatement(set, declaration);
             if (isModuleCell) {
-              const rec = stmt as unknown as {
-                __nudoCellRecordSource?: string;
-                __nudoCellRecordCell?: string;
-              };
+              const rec = cellMeta(stmt);
               rec.__nudoCellRecordSource = cell.name;
               rec.__nudoCellRecordCell = cell.cellName;
             }
@@ -2432,13 +2456,10 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             const read = makeCellOpCall(
               "$cellGet",
               [makeIdentifier(cell.cellName)],
-              (decl as unknown as { loc?: unknown }).loc,
+              nodeField(decl, "loc"),
             );
-            const stmt = makeExpressionStatement(read as unknown as Node, declaration as unknown as Node);
-            const rec = stmt as unknown as {
-              __nudoCellRecordSource?: string;
-              __nudoCellRecordCell?: string;
-            };
+            const stmt = makeExpressionStatement(read, declaration);
+            const rec = cellMeta(stmt);
             rec.__nudoCellRecordSource = cell.name;
             rec.__nudoCellRecordCell = cell.cellName;
             out.push(stmt);
@@ -2463,10 +2484,10 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             [makeIdentifier(cellName), right],
             node.loc,
           );
-          (set as unknown as { __nudoCellAssignName?: string }).__nudoCellAssignName = (
+          cellMeta(set).__nudoCellAssignName = (
             left as Identifier
           ).name;
-          return set as unknown as Node;
+          return set;
         }
         if (LOGICAL_ASSIGN_OPS.has(node.operator)) {
           const op = node.operator.slice(0, 2) as "||" | "&&" | "??";
@@ -2486,7 +2507,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             left: read,
             right: set,
           } as unknown as Node;
-          copyNodeMeta(logical, node as unknown as Node);
+          copyNodeMeta(logical, node);
           return logical;
         }
         if (!SUPPORTED_COMPOUND_OPS.has(node.operator)) {
@@ -2506,13 +2527,13 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
         } as unknown as Expression;
         const set = makeCellOpCall(
           "$cellSet",
-          [makeIdentifier(cellName), binary as unknown as Node],
+          [makeIdentifier(cellName), binary],
           node.loc,
         );
-        (set as unknown as { __nudoCellAssignName?: string }).__nudoCellAssignName = (
+        cellMeta(set).__nudoCellAssignName = (
           left as Identifier
         ).name;
-        return set as unknown as Node;
+        return set;
       }
     }
 
@@ -2530,15 +2551,15 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             );
             return makeCellOpCall(
               "$cellSet",
-              [makeIdentifier(cellName), updateCall as unknown as Node],
+              [makeIdentifier(cellName), updateCall],
               update.loc,
-            ) as unknown as Node;
+            );
           }
           return makeCellOpCall(
             update.operator === "++" ? "$cellPostUpdateAdd" : "$cellPostUpdateSub",
             [makeIdentifier(cellName)],
             update.loc,
-          ) as unknown as Node;
+          );
         }
       }
     }
@@ -2554,9 +2575,9 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
         // (shared across iterations, unlike per-iteration `let` headers).
         // Mixed cell/non-cell patterns lower per target: cell targets become
         // `$cellSet`, remaining targets stay ordinary assignments/var binds.
-        const loop = node as unknown as { left?: Node; body?: Node };
-        const left = loop.left;
-        const body = loop.body;
+        const loop = node;
+        const left = node.left;
+        const body = node.body;
         let target: Node | undefined;
         if (forVarHeader !== undefined) {
           if (
@@ -2585,7 +2606,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             ? transformedAssign[0]!
             : transformedAssign;
           const assignStmt = makeExpressionStatement(assignExpr, left);
-          const newLeft = {
+          const newLeft: VariableDeclaration = {
             type: "VariableDeclaration",
             kind: "let",
             declarations: [
@@ -2595,7 +2616,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
                 init: null,
               },
             ],
-          } as unknown as Node;
+          };
           copyNodeMeta(newLeft, left);
           loop.left = newLeft;
           if (patternRewrite) {
@@ -2611,23 +2632,21 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
               forVarHeader.patternDecl
                 ? new Set<string>()
                 : undefined;
-            const transformedLeft = (assignExpr as { left?: unknown }).left;
+            const transformedLeft = nodeField(assignExpr, "left");
             if (isAstNode(transformedLeft)) {
               collectForLeftRewriteRoots(transformedLeft, roots, nonCellVarNames);
             }
             if (roots.size > 0) {
-              (
-                node as unknown as { __nudoCellForLeftRoots?: string[] }
-              ).__nudoCellForLeftRoots = [...roots];
+              cellMeta(node).__nudoCellForLeftRoots = [...roots];
             }
-            const wrapperStmts: Node[] = [];
+            const wrapperStmts: Statement[] = [];
             if (nonCellVarNames !== undefined && nonCellVarNames.size > 0) {
               // `for (var {a, b} of …)` mixed: a is a cell, b keeps its
               // function-scoped var binding. Emit a bare `var b;` declaration
               // (hoisted by the function emitter) so the body assignment never
               // leaves a free variable.
               for (const name of nonCellVarNames) {
-                const declNode = {
+                const declNode: VariableDeclaration = {
                   type: "VariableDeclaration",
                   kind: "var",
                   declarations: [
@@ -2637,53 +2656,52 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
                       init: null,
                     },
                   ],
-                } as unknown as Node;
+                };
                 copyNodeMeta(declNode, left);
                 wrapperStmts.push(declNode);
               }
             }
             wrapperStmts.push(assignStmt);
-            let innerBody: Node;
+            let innerBody: Statement;
             if (body.type === "BlockStatement") {
               innerBody = body;
             } else {
-              const blockNode = {
+              const blockNode: BlockStatement = {
                 type: "BlockStatement",
                 body: [body],
                 directives: [],
-              } as unknown as Node;
+              };
               copyNodeMeta(blockNode, body);
               dirtyCloneNodes.add(blockNode);
               innerBody = blockNode;
             }
             wrapperStmts.push(innerBody);
-            const wrapper = {
+            const wrapper: BlockStatement = {
               type: "BlockStatement",
               body: wrapperStmts,
               directives: [],
-            } as unknown as Node;
+            };
             copyNodeMeta(wrapper, body);
             dirtyCloneNodes.add(wrapper);
             loop.body = wrapper;
           } else if (body.type === "BlockStatement") {
-            const block = body as unknown as { body?: unknown[] };
-            if (Array.isArray(block.body)) {
-              block.body.unshift(assignStmt);
+            if (Array.isArray(body.body)) {
+              body.body.unshift(assignStmt);
             } else {
-              const wrapped = {
+              const wrapped: BlockStatement = {
                 type: "BlockStatement",
                 body: [assignStmt, body],
                 directives: [],
-              } as unknown as Node;
+              };
               dirtyCloneNodes.add(wrapped);
               loop.body = wrapped;
             }
           } else {
-            const wrapped = {
+            const wrapped: BlockStatement = {
               type: "BlockStatement",
               body: [assignStmt, body],
               directives: [],
-            } as unknown as Node;
+            };
             copyNodeMeta(wrapped, body);
             dirtyCloneNodes.add(wrapped);
             loop.body = wrapped;
@@ -2697,24 +2715,22 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       // body top; each cell declarator's initializer runs at its original
       // position in the init declaration (synthetic temp keeps `var` grammar
       // and evaluation order, including mixed non-cell declarators).
-      const forStmt = node as unknown as {
-        init?: Node | null;
-      };
+      const forStmt = node;
       const init = forStmt.init;
       if (
         isAstNode(init) &&
         init.type === "VariableDeclaration" &&
         init.kind === "var" &&
-        init.declarations.some((d) => declaratorCell.has(d as unknown as Node))
+        init.declarations.some((d) => declaratorCell.has(d))
       ) {
         const entries: Array<
-          { kind: "decl"; decl: VariableDeclarator } | { kind: "cell"; call: Node; loc?: unknown }
+          { kind: "decl"; decl: VariableDeclarator } | { kind: "cell"; call: CallExpression; loc?: SourceLocation | null }
         > = [];
         let hasNonCell = false;
         for (const rawDecl of init.declarations) {
           if (!isAstNode(rawDecl)) continue;
           const decl = rawDecl as VariableDeclarator;
-          const cell = declaratorCell.get(decl as unknown as Node);
+          const cell = declaratorCell.get(decl);
           if (cell === undefined) {
             hasNonCell = true;
             entries.push({ kind: "decl", decl });
@@ -2725,12 +2741,12 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             const call = makeCellOpCall(
               "$cellSet",
               [makeIdentifier(cell.cellName), initNode],
-              (decl as unknown as { loc?: unknown }).loc,
+              nodeField(decl, "loc"),
             );
             entries.push({
               kind: "cell",
               call,
-              loc: (decl as unknown as { loc?: unknown }).loc,
+              loc: nodeField(decl, "loc"),
             });
           }
           // no-init var cell: cell already created as undefined at body top
@@ -2739,16 +2755,16 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
           // All declarators are shared cells: emit a plain init expression so
           // no synthetic module/function-scoped variable is introduced.
           const calls = entries
-            .filter((e): e is { kind: "cell"; call: Node; loc?: unknown } => e.kind === "cell")
+            .filter((e): e is { kind: "cell"; call: CallExpression; loc?: SourceLocation | null } => e.kind === "cell")
             .map((e) => e.call);
           if (calls.length === 0) forStmt.init = null;
           else if (calls.length === 1) forStmt.init = calls[0]!;
           else {
-            const seq = {
+            const seq: SequenceExpression = {
               type: "SequenceExpression",
               expressions: calls,
-            } as unknown as Node;
-            copyNodeMeta(seq, init as unknown as Node);
+            };
+            copyNodeMeta(seq, init);
             forStmt.init = seq;
           }
         } else {
@@ -2759,12 +2775,12 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
               continue;
             }
             const tmp = makeIdentifier(allocForInitTempName(), entry.loc);
-            (tmp as unknown as { __nudoCellSynthetic?: boolean }).__nudoCellSynthetic = true;
+            cellMeta(tmp).__nudoCellSynthetic = true;
             nextDecls.push({
               type: "VariableDeclarator",
               id: tmp,
               init: entry.call,
-            } as unknown as VariableDeclarator);
+            });
           }
           if (nextDecls.length === 0) forStmt.init = null;
           else init.declarations = nextDecls;
@@ -2772,19 +2788,28 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       }
     }
 
-    if (node.type === "ObjectProperty" && (node as ObjectProperty).shorthand === true) {
-      const value = (node as ObjectProperty).value as Node;
+    if (node.type === "ObjectProperty" && node.shorthand === true) {
+      const value = node.value;
       const cellName =
         value.type === "Identifier" ? refCellByNode.get(value) : undefined;
       if (cellName !== undefined) {
-        const prop = node as unknown as ObjectProperty;
-        const keyNode = cloneAstNode(prop.key, true);
+        const nextValue = makeCellOpCall("$cellGet", [makeIdentifier(cellName)], value.loc);
+        if (node.computed) {
+          const keyNode = cloneAstNode(node.key, true);
+          return {
+            ...node,
+            shorthand: false,
+            key: keyNode,
+            value: nextValue,
+          };
+        }
+        const keyNode = cloneAstNode(node.key, true);
         return {
-          ...prop,
+          ...node,
           shorthand: false,
           key: keyNode,
-          value: makeCellOpCall("$cellGet", [makeIdentifier(cellName)], value.loc),
-        } as unknown as Node;
+          value: nextValue,
+        };
       }
     }
 
@@ -2838,14 +2863,13 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
     return node;
   };
 
-  transformNode(cloned as unknown as Node);
+  transformNode(cloned);
 
   // Attach per-loop header cell aliases for the fallback for-statement emitter:
   // test/update/body thunks alias outer stores into per-invocation locals and
   // the step thunk copies fresh cells before running update.
   for (const [loopClone, aliases] of forHeaderAliasesByLoop) {
-    (loopClone as unknown as { __nudoCellForHeaderAliases?: Array<{ local: string; store: string }> })
-      .__nudoCellForHeaderAliases = aliases;
+    cellMeta(loopClone).__nudoCellForHeaderAliases = aliases;
   }
 
   // 经典 for (let i = init; test; update)：状态线程传递 cell；每轮 update 前
@@ -2880,61 +2904,55 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   // 简单 catch 参数：在 catch 体入口（参数值已就位）建当次 catch 的 cell；
   // 解构 catch 参数由 emitDestructure 的标记在原位建 cell。
   for (const [clauseNode, list] of catchCellsByClause) {
-    const clause = clauseNode as unknown as { body?: unknown };
-    const body = clause.body;
+    const body = nodeField(clauseNode, "body");
     if (!isAstNode(body) || body.type !== "BlockStatement") continue;
-    const block = body as unknown as { body?: unknown[] };
-    if (!Array.isArray(block.body)) continue;
-    const initStmts: Node[] = [];
+    if (!Array.isArray(body.body)) continue;
+    const initStmts: VariableDeclaration[] = [];
     for (const entry of list) {
       const call = makeCellOpCall("$cellNew", [makeIdentifier(entry.sourceName)]);
       initStmts.push(makeConstCellStatement(entry.cellName, call, entry.source));
     }
-    block.body.unshift(...initStmts);
+    body.body.unshift(...initStmts);
   }
 
   // for-of/in 头绑定：每轮进入循环体时新建 cell，闭包持有当轮 cell。
   for (const [stmtNode, list] of loopCellsByStatement) {
-    const stmt = stmtNode as unknown as { body?: unknown };
-    let body = stmt.body;
-    if (!isAstNode(body)) continue;
-    if (body.type !== "BlockStatement") {
+    const rawBody = nodeField(stmtNode, "body");
+    if (!isAstNode(rawBody)) continue;
+    let body: BlockStatement;
+    if (rawBody.type === "BlockStatement") {
+      body = rawBody;
+    } else {
       const wrapped = {
         type: "BlockStatement",
-        body: [body],
+        body: [rawBody],
         directives: [],
-      } as unknown as Node;
-      copyNodeMeta(wrapped, body);
-      stmt.body = wrapped;
+      } as unknown as BlockStatement;
+      copyNodeMeta(wrapped, rawBody);
+      setNodeField(stmtNode, "body", wrapped);
       body = wrapped;
     }
-    const block = body as unknown as { body?: unknown[] };
-    if (!Array.isArray(block.body)) continue;
-    const initStmts: Node[] = [];
+    if (!Array.isArray(body.body)) continue;
+    const initStmts: VariableDeclaration[] = [];
     for (const entry of list) {
       const call = makeCellOpCall("$cellNew", [makeIdentifier(entry.headerName)]);
       initStmts.push(makeConstCellStatement(entry.cellName, call, entry.source));
     }
-    block.body.unshift(...initStmts);
+    body.body.unshift(...initStmts);
   }
 
   for (const [containerNode, list] of declarationCellInsertions) {
-    const container = containerNode as {
-      type?: string;
-      body?: unknown;
-      consequent?: unknown;
-    };
     let arr: unknown[] | undefined;
-    if (container.type === "Program" || container.type === "BlockStatement") {
-      if (Array.isArray(container.body)) arr = container.body;
-    } else if (container.type === "SwitchCase") {
-      if (Array.isArray(container.consequent)) arr = container.consequent;
+    if (containerNode.type === "Program" || containerNode.type === "BlockStatement") {
+      if (Array.isArray(containerNode.body)) arr = containerNode.body;
+    } else if (containerNode.type === "SwitchCase") {
+      if (Array.isArray(containerNode.consequent)) arr = containerNode.consequent;
     }
     if (arr === undefined) continue;
     const makeDeclCellStatement = (entry: DeclarationCellInsertion): Node => {
       const call = makeCellOpCall("$cellNew", [makeIdentifier(entry.sourceName)]);
       const cellStmt = makeConstCellStatement(entry.cellName, call, entry.source);
-      (cellStmt as unknown as { __nudoCellInternal?: boolean }).__nudoCellInternal = true;
+      cellMeta(cellStmt).__nudoCellInternal = true;
       return cellStmt;
     };
     const afterEntries = list
@@ -2950,7 +2968,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
       .sort((a, b) => a.start - b.start);
     if (hoistEntries.length > 0) {
       let insertAt = 0;
-      if (container.type === "Program") {
+      if (containerNode.type === "Program") {
         while (insertAt < arr.length) {
           const s = arr[insertAt] as { type?: string } | null;
           if (s?.type === "ImportDeclaration" || s?.type === "TSImportEqualsDeclaration") {
@@ -2959,7 +2977,7 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
             break;
           }
         }
-      } else if (container.type === "BlockStatement") {
+      } else if (containerNode.type === "BlockStatement") {
         while (insertAt < arr.length) {
           const s = arr[insertAt] as { type?: string; directive?: unknown } | null;
           if (s?.type === "ExpressionStatement" && s.directive !== undefined) insertAt++;
@@ -2971,22 +2989,17 @@ export function lowerCellPrototype(file: File, opts: TranspileOptions = {}): Cel
   }
 
   for (const [bodyNode, list] of hoistByBody) {
-    const body = bodyNode as unknown as { type?: string; body?: unknown[] };
-    if (
-      (body.type !== "BlockStatement" && body.type !== "Program") ||
-      !Array.isArray(body.body)
-    ) {
-      continue;
-    }
-    const statements: Node[] = [];
+    if (bodyNode.type !== "BlockStatement" && bodyNode.type !== "Program") continue;
+    const body = bodyNode;
+    if (!Array.isArray(body.body)) continue;
+    const statements: VariableDeclaration[] = [];
     for (const entry of list) {
       const init = entry.initName !== undefined ? makeIdentifier(entry.initName) : undefined;
       const call = makeCellOpCall("$cellNew", init ? [init] : []);
       const cellStmt = makeConstCellStatement(entry.cellName, call, entry.source);
-      (cellStmt as unknown as { __nudoCellInternal?: boolean }).__nudoCellInternal = true;
+      cellMeta(cellStmt).__nudoCellInternal = true;
       if (entry.sourceName !== undefined) {
-        (cellStmt as unknown as { __nudoCellSourceName?: string }).__nudoCellSourceName =
-          entry.sourceName;
+        cellMeta(cellStmt).__nudoCellSourceName = entry.sourceName;
       }
       statements.push(cellStmt);
     }

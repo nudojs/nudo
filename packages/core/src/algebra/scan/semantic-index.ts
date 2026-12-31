@@ -38,7 +38,7 @@
  *   import，避免 algebra/scan → exec/transpile 的反向依赖与该模块的加载副作用。
  */
 import type { File, Node } from "@babel/types";
-import { VISITOR_KEYS } from "./ast-keys.ts";
+import { nodeField, VISITOR_KEYS } from "./ast-keys.ts";
 import { literalConstValuesOf, memberKeyNameOf } from "./member-keys.ts";
 
 export type SymbolId = string & { readonly __brand: "SymbolId" };
@@ -1370,7 +1370,7 @@ function buildIndex(
    * {@link SemanticIndex.unnamedExportMembers}）。
    */
   const unnamedExportMembers: UnnamedExportMember[] = [];
-  const comments = (file as unknown as { comments?: unknown[] }).comments;
+  const comments = nodeField(file, "comments");
   if (full && Array.isArray(comments)) {
     for (const c of comments) {
       if (isNode(c)) spans.push({ start: startOf(c), end: endOf(c), kind: "comment" });

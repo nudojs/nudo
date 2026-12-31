@@ -1,4 +1,4 @@
-import type { Expression, Statement } from "@babel/types";
+import type { Expression, Node, Statement } from "@babel/types";
 
 /**
  * Babel AST visitor keys + expression/statement type sets.
@@ -414,4 +414,42 @@ export function cloneAstNode<T extends { type: string }>(node: T, deep: boolean)
     }
   }
   return out;
+}
+
+/**
+ * Babel 节点字段的类型化取值。
+ *
+ * 字段名与字段类型都从 `@babel/types` 的 `Node` 联合推导，不手写字段表；字段名
+ * 拼错（如 `nodeField(node, "lft")`）是类型错误。运行时只是一次普通属性读取，
+ * 不加载 @babel/types（与文件头约定一致）。
+ */
+type KeysOfUnion<T> = T extends unknown ? keyof T : never;
+type FieldValueOf<T, F extends PropertyKey> = T extends unknown
+  ? F extends keyof T ? T[F] : never
+  : never;
+
+/**
+ * `Node` 联合上任一节点类型声明的字段名并集。
+ *
+ * 不写成 `keyof UnionToIntersection<Node>`：各节点类型的 `type` 判别字段是互斥
+ * 字面量，交集被 TS 归约成 `never`（`keyof never` = `string | number | symbol`），
+ * 拼错的字段名会静默通过。这里按联合逐成员取 `keyof` 再并起来。
+ */
+export type NodeField = KeysOfUnion<Node>;
+
+/** 字段 `F` 在 `Node` 联合上所有声明了它的节点类型里的取值类型并集。 */
+export type FieldValue<F extends NodeField> = FieldValueOf<Node, F>;
+
+/** 读 Babel 节点的字段；与 `setNodeField` 一样只在实现里做一次 `Record` 强转。 */
+export function nodeField<F extends NodeField>(node: Node, field: F): FieldValue<F> | undefined {
+  return (node as unknown as Record<string, unknown>)[field] as FieldValue<F> | undefined;
+}
+
+/** 写 Babel 节点的字段（字段名与字段类型同样从 `Node` 联合推导）。 */
+export function setNodeField<F extends NodeField>(
+  node: Node,
+  field: F,
+  value: FieldValue<F>,
+): void {
+  (node as unknown as Record<string, unknown>)[field] = value;
 }
