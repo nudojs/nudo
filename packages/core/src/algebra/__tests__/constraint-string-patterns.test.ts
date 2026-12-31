@@ -3,13 +3,10 @@
  * 覆盖 builder 校验、Abs 降级、字面量隶属、蕴含规则与 check 执法。
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import {
-  CONSTRAINT_CHAIN_METHOD_NAMES,
-  constraintToEntryAbs,
-  number,
-  shape,
-  string,
-} from "../constraint.ts";
+import { number, string } from "../contract/constraint-core.ts";
+import { shape } from "../contract/constraint-builders.ts";
+import { constraintToEntryAbs } from "../contract/constraint-instantiate.ts";
+import { CONSTRAINT_CHAIN_METHOD_NAMES } from "../contract/constraint-surface.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import {
   conjAtoms,

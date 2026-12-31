@@ -32,7 +32,13 @@ import { checkSource as checkSource_____check_check_ts, resetCheckSourceMemo } f
 import { checkCallSite } from "../diagnostics/diagnostics.ts";
 import { $copy } from "../exec/runtime/containers/obj.ts";
 import { leqAbs, requiredFnArity } from "../leq.ts";
-import { constraintToEntryAbs as constraintToEntryAbs_____constraint_ts, derefConstraint, shape as shape_____constraint_ts, string } from "../constraint.ts";
+import { string } from "../contract/constraint-core.ts";
+import {
+  derefConstraint, shape as shape_____constraint_ts,
+} from "../contract/constraint-builders.ts";
+import {
+  constraintToEntryAbs as constraintToEntryAbs_____constraint_ts,
+} from "../contract/constraint-instantiate.ts";
 import { getSlot, makeSum } from "../objects.ts";
 import type { CheckIssue } from "../check/check-report.ts";
 import { evalThrowsOutcome } from "../check/check-may-throw.ts";

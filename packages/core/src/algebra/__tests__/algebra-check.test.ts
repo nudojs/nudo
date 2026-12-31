@@ -8,7 +8,11 @@ import { resetGeneralizeMemo, generalizeFromAst } from "../generalize.ts";
 import { takeContractDiags, resetSidecarLoadFailureCache } from "../contract/contract.ts";
 import { takeRefineDiags, resetNudoModuleExecCache } from "../refine.ts";
 import { makeFiles, l2Count, sigOf, stdOpts, sidecarOpts, withStdImport } from "./nudo-constraints.ts";
-import { number, instantiateConstraint, string, SELF, instantiateOnTerm, union, fn, litC, throwConstraintToKinds, omit, pick, shape } from "../constraint.ts";
+import { number, string, SELF, litC } from "../contract/constraint-core.ts";
+import {
+  union, fn, throwConstraintToKinds, omit, pick, shape,
+} from "../contract/constraint-builders.ts";
+import { instantiateConstraint, instantiateOnTerm } from "../contract/constraint-instantiate.ts";
 import { assertImplies } from "../postcondition.ts";
 import { checkReturnConstraint } from "../check/check-return.ts";
 import { parseSource } from "../parse-source.ts";

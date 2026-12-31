@@ -5,11 +5,10 @@
  * 先红（否则新方法在 @nudo:contract / case 文法里被静默拒绝）。
  */
 import { describe, it, expect } from "vitest";
+import { number } from "../contract/constraint-core.ts";
 import {
-  CONSTRAINT_BUILDERS,
-  CONSTRAINT_CHAIN_METHOD_NAMES,
-  number,
-} from "../constraint.ts";
+  CONSTRAINT_BUILDERS, CONSTRAINT_CHAIN_METHOD_NAMES,
+} from "../contract/constraint-surface.ts";
 
 describe("CONSTRAINT_CHAIN_METHOD_NAMES parity（makeBuilder 方法面）", () => {
   it("名单里的每个方法在（无参可构造的）构建器上都可调用", () => {

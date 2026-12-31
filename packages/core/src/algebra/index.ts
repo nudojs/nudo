@@ -157,21 +157,33 @@ export {
 } from "./directive-scan.ts";
 
 export {
-  type BinderTable, type ConstraintBuilder, type ConstraintInput, type NudoConstraint,
-  type NudoField, type NudoFnConstraint, type NudoKlassConstraint,
-  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES,
-  CONSTRAINT_CHAIN_METHOD_NAMES,
-  CONSTRAINT_EXPR_RE, SELF, TEMPLATE_EXPANSION_CAP, andC, any, array, bind, boolean, brand,
-  collectBinders, collectUnboundRefs, constraintAdmitsNullish,
-  constraintToEntryAbs, derefConstraint, eff, fn,
-  fnConstraintToEntryReqs, getTerm, indexed, instantiateConstraint, isIntFlag,
-  isNudoConstraint, keySet, klass, klassEffectiveInstanceConstraint,
-  klassEffectiveInstanceFields, klassEffectiveStatics, klassInstanceBrandConstraint,
-  klassMemberConstraintOf, klassThisBinders, lazy, lenTerm, litC, mapped,
-  nullable, number, omit, overloads, partial, pick, record, ref, rel, resolveRefChain, shape,
-  string, template, throwConstraintToKinds, tuple,
-  union, when
-} from "./constraint.ts";
+  type ConstraintBuilder, type ConstraintInput, type NudoConstraint, type NudoField,
+  type NudoFnConstraint, type NudoKlassConstraint, SELF, any, bind, boolean, getTerm,
+  isIntFlag, isNudoConstraint, lenTerm, litC, number, ref, rel, string,
+} from "./contract/constraint-core.ts";
+export {
+  andC, array, brand, derefConstraint, eff, fn, lazy, nullable, omit, overloads,
+  partial, pick, record, shape, throwConstraintToKinds, tuple, union,
+} from "./contract/constraint-builders.ts";
+export {
+  TEMPLATE_EXPANSION_CAP, indexed, keySet, mapped, template,
+} from "./contract/constraint-macros.ts";
+export {
+  klassEffectiveInstanceConstraint, klassEffectiveInstanceFields,
+  klassEffectiveStatics, klassInstanceBrandConstraint, klassMemberConstraintOf,
+  klassThisBinders,
+} from "./contract/constraint-klass.ts";
+export {
+  type BinderTable, collectBinders, collectUnboundRefs, constraintAdmitsNullish,
+  resolveRefChain,
+} from "./contract/constraint-binders.ts";
+export {
+  constraintToEntryAbs, fnConstraintToEntryReqs, instantiateConstraint,
+} from "./contract/constraint-instantiate.ts";
+export {
+  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES, CONSTRAINT_CHAIN_METHOD_NAMES,
+  CONSTRAINT_EXPR_RE, klass, when,
+} from "./contract/constraint-surface.ts";
 
 export {
   type AnalysisExplanation, type ExplainInput, type UnknownReason,

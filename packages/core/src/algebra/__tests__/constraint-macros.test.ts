@@ -4,34 +4,18 @@
  * ref .at() projection, load-time fail-closed diagnostics.
  */
 import { describe, it, expect, beforeEach } from "vitest";
+import { any, bind, boolean, litC, number, ref, string } from "../contract/constraint-core.ts";
+import { andC, lazy, record, shape, union } from "../contract/constraint-builders.ts";
 import {
-  CONSTRAINT_BUILDERS,
-  CONSTRAINT_BUILDER_NAMES,
-  TEMPLATE_EXPANSION_CAP,
-  analyzeConstraintBinders,
-  andC,
-  any,
-  array,
-  bind,
-  boolean,
-  collectBinders,
-  constraintToEntryAbs,
-  indexed,
-  instantiateConstraint,
-  keySet,
-  lazy,
-  litC,
-  mapped,
-  number,
-  record,
-  ref,
-  resolveRefChain,
-  shape,
-  string,
-  template,
-  union,
-  when,
-} from "../constraint.ts";
+  TEMPLATE_EXPANSION_CAP, indexed, keySet, mapped, template,
+} from "../contract/constraint-macros.ts";
+import {
+  analyzeConstraintBinders, collectBinders, resolveRefChain,
+} from "../contract/constraint-binders.ts";
+import { constraintToEntryAbs, instantiateConstraint } from "../contract/constraint-instantiate.ts";
+import {
+  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES, when,
+} from "../contract/constraint-surface.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { formatShape } from "../format/format.ts";
 import { checkSource, pTrue } from "../index.ts";

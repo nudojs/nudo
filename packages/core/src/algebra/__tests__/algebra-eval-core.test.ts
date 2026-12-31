@@ -2,7 +2,9 @@
  * 模块套件：求值面：其余核心语义。
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { litC, union, instantiateConstraint, constraintToEntryAbs, number as numberC } from "../constraint.ts";
+import { litC, number as numberC } from "../contract/constraint-core.ts";
+import { union } from "../contract/constraint-builders.ts";
+import { instantiateConstraint, constraintToEntryAbs } from "../contract/constraint-instantiate.ts";
 import { formatAbs } from "../format/format.ts";
 import { absToConstraint } from "../contract/projection.ts";
 import { predToString, pTrue, gtNum } from "../pred.ts";

@@ -23,10 +23,10 @@
  *   实现在 `scan/literal-args.ts`（本模块不消费实参抽取，只消费 `absArgs`）。
  *
  * **契约④ `derefConstraint` 相对 import 通路（供 S2 的 Bug 439 用）**：
- *   本文件底部有 `export { derefConstraint } from "../constraint.ts";`
+ *   本文件底部有 `export { derefConstraint } from "../contract/constraint-builders.ts";`
  *   —— 该 re-export 同时**证明** `algebra/scan/literal-shapes.ts` →
- *   `algebra/constraint.ts` 的同包相对依赖边成立（类型已核对），
- *   S2 可直接 `import { derefConstraint } from "../constraint.ts";`
+ *   `algebra/contract/constraint-builders.ts` 的同包相对依赖边成立（类型已核对），
+ *   S2 可直接 `import { derefConstraint } from "../contract/constraint-builders.ts";`
  *   （同一条依赖边）或从本模块 re-export 处取。
  *
  * **契约⑤ 零实参早退落点**：两处 `absArgs.length === 0` 早退在**薄壳**
@@ -82,13 +82,8 @@ import { accessorReadDomain } from "../accessors.ts";
 import { mayBeUndefinedAbs, nonUndefinedAbsValues } from "../leq.ts";
 import { assertImplies } from "../postcondition.ts";
 import { projectAbsPath } from "./path-projection.ts";
-import {
-  derefConstraint,
-  isIntFlag,
-  LAZY_TEMPLATE_DEPTH,
-  type NudoConstraint,
-  type NudoField,
-} from "../constraint.ts";
+import { isIntFlag, type NudoConstraint, type NudoField } from "../contract/constraint-core.ts";
+import { derefConstraint, LAZY_TEMPLATE_DEPTH } from "../contract/constraint-builders.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import type { CheckIssue } from "../check/check-report.ts";
@@ -116,7 +111,7 @@ import {
  * 这里只把**同包相对 import 通路**打通（re-export），不改闸门行为
  * （S2 在本文件内消费）。
  */
-export { derefConstraint } from "../constraint.ts";
+export { derefConstraint } from "../contract/constraint-builders.ts";
 
 /**
  * lazy 包装解引用（Bug 439）。

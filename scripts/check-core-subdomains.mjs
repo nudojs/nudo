@@ -32,8 +32,9 @@ const SUBDOMAINS = new Set([
 ]);
 
 // Frozen after the 2026-11-05 relocation: 93 - 50 moved = 43 remaining.
+// 2026-12-31: constraint.ts moved into contract/constraint-*.ts (7 modules) -> 42.
 // Intent: no NEW flat files — a further consolidation should LOWER this.
-const MAX_TOP_LEVEL_TS = 43;
+const MAX_TOP_LEVEL_TS = 42;
 
 const entries = readdirSync(algebra, { withFileTypes: true });
 const topLevelTs = entries.filter((e) => e.isFile() && e.name.endsWith(".ts"));

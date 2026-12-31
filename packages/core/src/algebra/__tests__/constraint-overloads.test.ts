@@ -5,23 +5,13 @@
  * formatting/traversal.
  */
 import { describe, it, expect } from "vitest";
+import { number, string, bind, ref, type NudoConstraint } from "../contract/constraint-core.ts";
 import {
-  CONSTRAINT_BUILDERS,
-  CONSTRAINT_BUILDER_NAMES,
-  andC,
-  array,
-  collectBinders,
-  collectUnboundRefs,
-  constraintToEntryAbs,
-  fn,
-  number,
-  overloads,
-  string,
-  throwConstraintToKinds,
-  bind,
-  ref,
-  type NudoConstraint,
-} from "../constraint.ts";
+  andC, array, fn, overloads, throwConstraintToKinds,
+} from "../contract/constraint-builders.ts";
+import { collectBinders, collectUnboundRefs } from "../contract/constraint-binders.ts";
+import { constraintToEntryAbs } from "../contract/constraint-instantiate.ts";
+import { CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES } from "../contract/constraint-surface.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { numLit, strLit, type Abs } from "../abs.ts";
 import { instantiateReturn } from "../hof.ts";

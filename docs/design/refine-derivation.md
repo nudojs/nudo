@@ -170,7 +170,8 @@ overloads、不截断 tuple holes / 模板展开、不把未解 ref / 类 / 自�
 ## 源码锚点
 
 - packages/core/src/algebra/contract/contract.ts
-- packages/core/src/algebra/constraint.ts
+- packages/core/src/algebra/contract/constraint-core.ts
+- packages/core/src/algebra/contract/constraint-builders.ts
 - packages/core/src/algebra/refine.ts
 - packages/core/src/algebra/check.ts
 - packages/core/src/algebra/scan.ts

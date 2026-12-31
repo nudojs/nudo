@@ -13,7 +13,13 @@ import { resetGeneralizeMemo } from "../generalize.ts";
 import { takeContractDiags, formatConstraint, resetSidecarLoadFailureCache } from "../contract/contract.ts";
 import { takeRefineDiags, extractRefineReturnFromSource, setRefineDiagCollector, resetNudoModuleExecCache } from "../refine.ts";
 import type { CheckIssue } from "../check/check-report.ts";
-import { fn, litC, shape, string as str, number, constraintToEntryAbs as constraintToEntryAbs_____constraint_ts, derefConstraint, union as union_____constraint_ts, type NudoConstraint } from "../constraint.ts";
+import { litC, string as str, number, type NudoConstraint } from "../contract/constraint-core.ts";
+import {
+  fn, shape, derefConstraint, union as union_____constraint_ts,
+} from "../contract/constraint-builders.ts";
+import {
+  constraintToEntryAbs as constraintToEntryAbs_____constraint_ts,
+} from "../contract/constraint-instantiate.ts";
 import { evalThrowsOutcome, definiteModuleThrowOf } from "../check/check-may-throw.ts";
 import { parseSource } from "../parse-source.ts";
 import { throwAbsToKinds, errorTypeAbs } from "../diagnostics/may-throw.ts";

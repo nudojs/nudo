@@ -5,26 +5,14 @@
  */
 import { describe, it, expect } from "vitest";
 import {
-  type NudoConstraint,
-  number,
-  string,
-  boolean,
-  array,
-  shape,
-  litC,
-  union,
-  fn,
-  andC,
-  partial,
-  pick,
-  omit,
-  isNudoConstraint,
-  instantiateConstraint,
-  constraintToEntryAbs,
-  fnConstraintToEntryReqs,
-  isIntFlag,
-  any,
-} from "../constraint.ts";
+  type NudoConstraint, number, string, boolean, litC, isNudoConstraint, isIntFlag, any,
+} from "../contract/constraint-core.ts";
+import {
+  array, shape, union, fn, andC, partial, pick, omit,
+} from "../contract/constraint-builders.ts";
+import {
+  instantiateConstraint, constraintToEntryAbs, fnConstraintToEntryReqs,
+} from "../contract/constraint-instantiate.ts";
 import { predToString } from "../pred.ts";
 import { leqAbs } from "../leq.ts";
 import { formatShape } from "../format/format.ts";

@@ -1,18 +1,9 @@
 import { describe, it, expect } from "vitest";
-import {
-  andC,
-  array,
-  constraintToEntryAbs,
-  fn,
-  keySet,
-  number,
-  omit,
-  partial,
-  pick,
-  shape,
-  string,
-} from "../constraint.ts";
-import { CONSTRAINT_CHAIN_METHOD_NAMES } from "../constraint.ts";
+import { number, string } from "../contract/constraint-core.ts";
+import { andC, array, fn, omit, partial, pick, shape } from "../contract/constraint-builders.ts";
+import { keySet } from "../contract/constraint-macros.ts";
+import { constraintToEntryAbs } from "../contract/constraint-instantiate.ts";
+import { CONSTRAINT_CHAIN_METHOD_NAMES } from "../contract/constraint-surface.ts";
 import { checkSource } from "../index.ts";
 import { pTrue } from "../pred.ts";
 

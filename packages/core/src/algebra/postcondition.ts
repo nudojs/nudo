@@ -21,17 +21,13 @@ import { v as termVar, lit as termLit, app as termApp } from "./term.ts";
 import type { Pred, Phi } from "./pred.ts";
 import { implies, pTrue, and as pAnd } from "./pred.ts";
 import { numericBoundsImply } from "./pred-bounds.ts";
-import type { NudoConstraint, NudoField } from "./constraint.ts";
+import type { NudoConstraint, NudoField } from "./contract/constraint-core.ts";
+import { SELF, isIntFlag } from "./contract/constraint-core.ts";
+import { derefConstraint } from "./contract/constraint-builders.ts";
+import { constraintAdmitsNullish, resolveRefChain } from "./contract/constraint-binders.ts";
 import {
-  SELF,
-  constraintAdmitsNullish,
-  constraintToEntryAbs,
-  derefConstraint,
-  intPredOnTerm,
-  isIntFlag,
-  instantiateOnTerm,
-  resolveRefChain,
-} from "./constraint.ts";
+  constraintToEntryAbs, intPredOnTerm, instantiateOnTerm,
+} from "./contract/constraint-instantiate.ts";
 import { isNullishLitAbs } from "./surface.ts";
 import { isOobUndef } from "./state/runtime-state.ts";
 import { literalMeetsConstraint } from "./domain-membership.ts";
@@ -65,7 +61,7 @@ type AssertOpts = {
    * ABS-01：契约内 binder 表（fn() 契约的形参树 / 返回树分开实例化时，
    * ref 需要跨槽找到 binder；缺省 = 只看本树）。
    */
-  binders?: import("./constraint.ts").BinderTable;
+  binders?: import("./contract/constraint-binders.ts").BinderTable;
 };
 
 function proved(): PostProof {
@@ -263,7 +259,7 @@ export function phiSuppliesConstraint(
   phi: Phi | undefined,
   constraint: NudoConstraint,
   ret: Abs,
-  binders?: import("./constraint.ts").BinderTable,
+  binders?: import("./contract/constraint-binders.ts").BinderTable,
 ): boolean {
   if (!phi || phi.op === "true") return false;
   const item = retAnchorTerm(ret);
@@ -863,7 +859,7 @@ function unionDisjunctionImplies(
   arm: Abs,
   constraint: NudoConstraint,
   phi: Phi,
-  binders?: import("./constraint.ts").BinderTable,
+  binders?: import("./contract/constraint-binders.ts").BinderTable,
 ): boolean {
   const t = retAnchorTerm(arm);
   // union 契约在返回项上的实例化 = 各成员的析取（`instantiateOnTerm` 的 members 分支）
@@ -986,7 +982,7 @@ function assertStructuralPreds(
   arm: Abs,
   constraint: NudoConstraint,
   phi: Phi,
-  binders?: import("./constraint.ts").BinderTable,
+  binders?: import("./contract/constraint-binders.ts").BinderTable,
 ): PostProof {
   if (constraint.preds.length === 0) return proved();
   const t = retAnchorTerm(arm);
@@ -1178,7 +1174,7 @@ function assertScalar(
   ret: Abs,
   constraint: NudoConstraint,
   phi: Phi,
-  binders?: import("./constraint.ts").BinderTable,
+  binders?: import("./contract/constraint-binders.ts").BinderTable,
 ): PostProof {
   // prim 门
   if (constraint.prim) {

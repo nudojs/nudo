@@ -4,13 +4,9 @@
  */
 import { describe, it, expect } from "vitest";
 import "../index.ts";
-import {
-  shape,
-  number,
-  string,
-  isNudoConstraint,
-  instantiateConstraint,
-} from "../constraint.ts";
+import { number, string, isNudoConstraint } from "../contract/constraint-core.ts";
+import { shape } from "../contract/constraint-builders.ts";
+import { instantiateConstraint } from "../contract/constraint-instantiate.ts";
 import { predToString } from "../pred.ts";
 import { execNudoModule } from "../refine.ts";
 import { checkSource, pTrue } from "../index.ts";

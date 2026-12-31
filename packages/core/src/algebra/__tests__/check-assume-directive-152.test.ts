@@ -319,7 +319,7 @@ export function sim(a, b) {
 
 describe("number().le(\"max\") 脚枪（constraint builder 守卫）", () => {
   it("gt/ge/lt/le/min/max/shift 非有限数值实参 → throw（含方法名与 @nudo:assume 提示）", async () => {
-    const { number } = await import("../constraint.ts");
+    const { number } = await import("../contract/constraint-core.ts");
     const n = number() as never as Record<
       string,
       (x: never) => unknown
@@ -348,7 +348,7 @@ describe("number().le(\"max\") 脚枪（constraint builder 守卫）", () => {
   });
 
   it("合法数值界不受影响", async () => {
-    const { number, string } = await import("../constraint.ts");
+    const { number, string } = await import("../contract/constraint-core.ts");
     expect(() => number().gt(0).le(100)).not.toThrow();
     expect(() => number().int().ge(1)).not.toThrow();
     expect(() => string().min(1).max(20)).not.toThrow();

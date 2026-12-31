@@ -6,7 +6,8 @@ import { checkSource, pTrue, abs as abs_____index_ts, anyAbs, instantiateReturn,
 import { sidecarOpts, sigOf, l2Count, makeFiles, issuesOf } from "./nudo-constraints.ts";
 import { call, isNever, throwsError, val, resetEngineCaches, effects, tupleEls, objSlots, callLit } from "./eval-helpers.ts";
 import { abs, litValue as litValue_____abs_ts, numLit as numLit_____abs_ts, type Abs as Abs_____abs_ts, markArrayView, isArrayView, strLit as strLit_____abs_ts, obj, } from "../abs.ts";
-import { array, number } from "../constraint.ts";
+import { number } from "../contract/constraint-core.ts";
+import { array } from "../contract/constraint-builders.ts";
 import { assertImplies } from "../postcondition.ts";
 import { takeRefineDiags } from "../refine.ts";
 import { takeContractDiags } from "../contract/contract.ts";

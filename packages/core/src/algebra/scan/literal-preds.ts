@@ -24,7 +24,7 @@
  *   兜底 —— 实现在 `scan/literal-args.ts`。
  *
  * **契约④ `derefConstraint` 通路**：`literal-shapes.ts` 经
- * `../constraint.ts` 相对 import 拿到 `derefConstraint`（Bug 439 用）。
+ * `../contract/constraint-builders.ts` 相对 import 拿到 `derefConstraint`（Bug 439 用）。
  *
  * **契约⑤ 零实参早退落点**：两处 `absArgs.length === 0` 早退在**薄壳**
  * `scan-literal-calls.ts` 的 `checkOneCall` / `checkExternalCall`。

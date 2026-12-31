@@ -6,29 +6,16 @@
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import {
-  CONSTRAINT_BUILDERS,
-  CONSTRAINT_BUILDER_NAMES,
-  CONSTRAINT_CHAIN_METHOD_NAMES,
-  andC,
-  any,
-  array,
-  bind,
-  boolean,
-  collectBinders,
-  collectUnboundRefs,
-  constraintAdmitsNullish,
-  constraintToEntryAbs,
-  fn,
-  instantiateConstraint,
-  isNudoConstraint,
-  number,
-  record,
-  ref,
-  shape,
-  string,
-  tuple,
-  union,
-} from "../constraint.ts";
+  any, bind, boolean, isNudoConstraint, number, ref, string,
+} from "../contract/constraint-core.ts";
+import { andC, array, fn, record, shape, tuple, union } from "../contract/constraint-builders.ts";
+import {
+  collectBinders, collectUnboundRefs, constraintAdmitsNullish,
+} from "../contract/constraint-binders.ts";
+import { constraintToEntryAbs, instantiateConstraint } from "../contract/constraint-instantiate.ts";
+import {
+  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES, CONSTRAINT_CHAIN_METHOD_NAMES,
+} from "../contract/constraint-surface.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { assertImplies } from "../postcondition.ts";

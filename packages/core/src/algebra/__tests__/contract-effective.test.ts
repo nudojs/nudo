@@ -18,7 +18,8 @@ import {
   type EffectiveContractOpts,
 } from "../contract/contract.ts";
 import { execNudoModule, takeRefineDiags } from "../refine.ts";
-import { isNudoConstraint, number, string, litC as lit, union, fn, shape, array } from "../constraint.ts";
+import { isNudoConstraint, number, string, litC as lit } from "../contract/constraint-core.ts";
+import { union, fn, shape, array } from "../contract/constraint-builders.ts";
 import { makeFiles } from "./nudo-constraints.ts";
 import { parseSource } from "../parse-source.ts";
 import { checkSource, pTrue } from "../index.ts";

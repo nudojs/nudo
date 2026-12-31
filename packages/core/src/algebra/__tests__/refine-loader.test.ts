@@ -13,11 +13,8 @@ import {
   takeRefineDiags,
   NudoSidecarError,
 } from "../refine.ts";
-import {
-  instantiateConstraint,
-  isNudoConstraint,
-  type NudoConstraint,
-} from "../constraint.ts";
+import { isNudoConstraint, type NudoConstraint } from "../contract/constraint-core.ts";
+import { instantiateConstraint } from "../contract/constraint-instantiate.ts";
 import { predToString } from "../pred.ts";
 
 beforeEach(() => {

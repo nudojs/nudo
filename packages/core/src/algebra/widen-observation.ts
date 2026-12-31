@@ -14,7 +14,8 @@
  * 对账侧不拓宽 ⇒ 每次 `contract --emit` 之后 health 立刻报漂移（永不自愈）。
  */
 import { abs as makeAbs, type Abs } from "./abs.ts";
-import { derefConstraint, type NudoConstraint } from "./constraint.ts";
+import { type NudoConstraint } from "./contract/constraint-core.ts";
+import { derefConstraint } from "./contract/constraint-builders.ts";
 
 /**
  * 「点域」判定：观测集只覆盖**一个点**（无析取成员）。

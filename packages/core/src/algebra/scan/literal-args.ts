@@ -37,7 +37,7 @@
  *   （S6）：此前 bigint 字面量落兜底 ⇒ 同样的「函数体内静默」。
  *
  * **契约④ `derefConstraint` 通路**：`literal-shapes.ts` 经
- * `../constraint.ts` 相对 import 拿到 `derefConstraint`（Bug 439 用）——
+ * `../contract/constraint-builders.ts` 相对 import 拿到 `derefConstraint`（Bug 439 用）——
  * 通路已打通（`literal-shapes.ts` 里有一行 re-export 证明该依赖边成立）。
  *
  * **契约⑤ 零实参早退落点**：两处 `absArgs.length === 0` 早退在**薄壳**

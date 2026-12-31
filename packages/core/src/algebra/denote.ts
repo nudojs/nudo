@@ -13,7 +13,7 @@ import { isHiddenInternalSlot } from "./contract/slot-visibility.ts";
 import { safeMemberAccess } from "./format/codegen-escape.ts";
 import { ProjectionBudget } from "./contract/projection-budget.ts";
 import { getEvalClass } from "./state/class-registry.ts";
-import { SELF } from "./constraint.ts";
+import { SELF } from "./contract/constraint-core.ts";
 
 /**
  * **没有可用 prototype** 的全局构造器（ES2024 标准全局 / node v26.10.0 实测）

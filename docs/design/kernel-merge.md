@@ -117,8 +117,9 @@ parser ──▶ core
   class-members / class-entry / extract / memo / uncached / observe 等）；
   `algebra/generalize.ts` 仅保留薄 facade（导出名、类型性、既有导入路径与
   `resetGeneralizeMemo` 组合语义不变），子模块只向下依赖、不得反向 import
-  facade。顶层 `algebra/` 仍冻结在 43 个 `.ts`（本子域加入
-  `scripts/check-core-subdomains.mjs` 的 `SUBDOMAINS`）。
+  facade。顶层 `algebra/` 仍冻结在 42 个 `.ts`（本子域加入
+  `scripts/check-core-subdomains.mjs` 的 `SUBDOMAINS`；2026-12-31 `constraint.ts`
+  拆入 `contract/constraint-*.ts` 后再降 1）。
 - **builtins object 子域**：`packages/core/src/algebra/builtins/object.ts` 保留
   公开导入面（facade）；`Object.*` / 对象描述符实现拆在
   `builtins/object/**`（descriptor / enum-entries / methods / keys-view /

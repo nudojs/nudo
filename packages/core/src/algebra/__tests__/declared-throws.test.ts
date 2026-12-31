@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import { checkSource } from "../check/check.ts";
 import { pTrue } from "../pred.ts";
 import { extractDeclaredThrows } from "../refine.ts";
-import { throwConstraintToKinds, fn, number } from "../constraint.ts";
+import { number } from "../contract/constraint-core.ts";
+import { throwConstraintToKinds, fn } from "../contract/constraint-builders.ts";
 import {
   filterDeclaredThrows,
   filterGateThrows,

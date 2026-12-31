@@ -36,12 +36,10 @@ import { litValue } from "../abs.ts";
 import { pTrue, predVars } from "../pred.ts";
 import { currentAssumePremises } from "../state/phi.ts";
 import { leqAbs } from "../leq.ts";
-import {
-  constraintAdmitsNullish,
-  constraintToEntryAbs,
-  derefConstraint,
-  type NudoConstraint,
-} from "../constraint.ts";
+import { type NudoConstraint } from "./constraint-core.ts";
+import { derefConstraint } from "./constraint-builders.ts";
+import { constraintAdmitsNullish } from "./constraint-binders.ts";
+import { constraintToEntryAbs } from "./constraint-instantiate.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import type { EffectiveContract } from "./contract.ts";
 import {

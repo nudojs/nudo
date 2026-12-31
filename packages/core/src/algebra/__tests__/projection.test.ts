@@ -36,18 +36,10 @@ import {
 } from "../pred.ts";
 import { app, lit, v } from "../term.ts";
 import {
-
-  constraintToEntryAbs,
-  instantiateConstraint,
-  isNudoConstraint,
-  isIntFlag,
-  litC as cLit,
-  number,
-  shape,
-  string,
-  union,
-  type NudoConstraint,
-} from "../constraint.ts";
+  isNudoConstraint, isIntFlag, litC as cLit, number, string, type NudoConstraint,
+} from "../contract/constraint-core.ts";
+import { shape, union } from "../contract/constraint-builders.ts";
+import { constraintToEntryAbs, instantiateConstraint } from "../contract/constraint-instantiate.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { joinAbs } from "../objects.ts";
 

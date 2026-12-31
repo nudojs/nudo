@@ -6,18 +6,12 @@
  */
 import { describe, it, expect } from "vitest";
 import { literalMeetsConstraint } from "../domain-membership.ts";
-import {
-  SELF,
-  array,
-  boolean,
-  number,
-  shape,
-  string,
-  type NudoConstraint,
-} from "../constraint.ts";
+import { SELF, boolean, number, string, type NudoConstraint } from "../contract/constraint-core.ts";
+import { array, shape } from "../contract/constraint-builders.ts";
 import { eq, ge, ptypeof } from "../pred.ts";
 import { lit, v } from "../term.ts";
-import { litC as cLit, union as cUnion, andC as cAnd, nullable } from "../constraint.ts";
+import { litC as cLit } from "../contract/constraint-core.ts";
+import { union as cUnion, andC as cAnd, nullable } from "../contract/constraint-builders.ts";
 
 /** lit(v) 的编码形态（prim + eq(self, lit v)；null 无 PrimName 可配） */
 function litConstraint(value: number | string | boolean | null): NudoConstraint {

@@ -159,8 +159,8 @@ Map/Set 不走 `noteHeapWrite`：它们在 `collections.ts` 使用独立 per-arm
 | `call-budget.ts` | `pureUserFnCache` | cache-only | 宿主/转译函数纯度判定 memo；可重算，不含值状态。 |
 | `check/check-signatures.ts` | `sigFormatCache` | cache-only | 签名展示/详情格式化 memo；check 分析期缓存。 |
 | `collections.ts` | `mapTables`/`setTables` | transaction-internal | 独立 per-arm collection overlay（`beginCollectionFork`/push/pop）；由 `$fork` 同步驱动；`collections-fork.test.ts`/`map-fork.test.ts`。 |
-| `constraint.ts` | `intFlaggedBuilders` | shared/immutable | builder 创建时一次标记；归一化后 `int` 进数据字段。 |
-| `constraint.ts` | `lazyDerefMemo` | cache-only | 约束 thunk 的确定性 deref memo（按 thunk 身份），可重算。 |
+| `contract/constraint-core.ts` | `intFlaggedBuilders` | shared/immutable | builder 创建时一次标记；归一化后 `int` 进数据字段。 |
+| `contract/constraint-builders.ts` | `lazyDerefMemo` | cache-only | 约束 thunk 的确定性 deref memo（按 thunk 身份），可重算。 |
 | `containers.ts` | `filterResultElements` | cache-only | 仅 `arr-index.ts` 读、生产侧无调用者（死元数据/精度 memo）；不构成值隔离缺口。 |
 | `contract/contract-face.ts` | `facesByFn` | host/process boundary | 手工/独立契约面会话回退表（分析会话 WeakMap），非运行时 Abs 堆值。 |
 | `contract/contract.ts` | `consumedContractDiags` | host/process boundary | 诊断排空/重放簿记（WeakSet 以诊断对象为键），分析会话通道。 |

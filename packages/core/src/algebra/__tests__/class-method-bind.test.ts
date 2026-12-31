@@ -6,7 +6,7 @@ import { generalizeFromAst } from "../generalize.ts";
 import { checkSource, pTrue } from "../index.ts";
 import { evalThrowsOutcome } from "../check/check-may-throw.ts";
 import { throwAbsToKinds } from "../diagnostics/may-throw.ts";
-import "../constraint.ts";
+import "../contract/constraint-surface.ts";
 import { makeFiles } from "./nudo-constraints.ts";
 
 /**

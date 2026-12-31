@@ -21,8 +21,9 @@
  * 对账侧宁可多报 domain-exceeds 也不放过。
  */
 
-import type { NudoConstraint } from "./constraint.ts";
-import { SELF, derefConstraint, isIntFlag } from "./constraint.ts";
+import type { NudoConstraint } from "./contract/constraint-core.ts";
+import { SELF, isIntFlag } from "./contract/constraint-core.ts";
+import { derefConstraint } from "./contract/constraint-builders.ts";
 import type { Pred, TypeofName } from "./pred.ts";
 import type { LiteralValue, Term } from "./term.ts";
 

@@ -46,14 +46,11 @@ import {
   type NudoImportRecord,
 } from "./directive-scan.ts";
 import type { File, ImportDeclaration } from "@babel/types";
-import {
-  type NudoConstraint,
-  isNudoConstraint,
-  instantiateConstraint,
-  andC,
-  analyzeConstraintBinders,
-  CONSTRAINT_BUILDERS,
-} from "./constraint.ts";
+import { type NudoConstraint, isNudoConstraint } from "./contract/constraint-core.ts";
+import { andC } from "./contract/constraint-builders.ts";
+import { analyzeConstraintBinders } from "./contract/constraint-binders.ts";
+import { instantiateConstraint } from "./contract/constraint-instantiate.ts";
+import { CONSTRAINT_BUILDERS } from "./contract/constraint-surface.ts";
 // JS 绑定名文法（Unicode 合法，如 `小数` / `$x`）——Bug 350：三条源码指令
 // 的标识符文法只收 ASCII ⇒ 中文标识符被判 malformed（L1 假红），而侧车面
 // 把同一个中文名当一等公民 ⇒ 跨面自相矛盾。codegen-escape 是 leaf，无环。

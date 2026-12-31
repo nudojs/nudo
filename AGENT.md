@@ -78,7 +78,8 @@ Product CLI lives in `packages/nudojs` (published as `nudojs`, bins `nudo` + `nu
 
 > 2026-11-05：`algebra/` 顶层 93 个平铺 `.ts` 中的 50 个已归入
 > `check/ scan/ format/ contract/ diagnostics/ key/` 六个二级子域（一次性 codemod，
-> 795 处相对导入机械重写；脚本已随迁移结案移出仓库）。剩余 43 个
+> 795 处相对导入机械重写；脚本已随迁移结案移出仓库）。2026-12-31：顶层 `constraint.ts`
+> （5247 行）按引用图拆入 `contract/constraint-*.ts`（7 模块 DAG）后再降 1，剩余 42 个
 > 顶层文件由 `pnpm run lint:hygiene`（`check-core-subdomains`）冻结，新模块一律进已有子域。
 > `scripts/aggregate-tests.mjs` 可按族收敛测试入口，但全量试点发现同一聚合
 > 入口内 part 共享模块实例会污染全局状态 ⇒ 已回滚；只允许逐族验证后启用。

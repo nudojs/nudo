@@ -1,9 +1,6 @@
 import { describe, it, expect } from "vitest";
-import {
-  number,
-  instantiateConstraint,
-  isNudoConstraint,
-} from "../constraint.ts";
+import { number, isNudoConstraint } from "../contract/constraint-core.ts";
+import { instantiateConstraint } from "../contract/constraint-instantiate.ts";
 import {
   execNudoModule,
   extractNudoImports,

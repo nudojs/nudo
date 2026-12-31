@@ -18,7 +18,8 @@
  * （`algebra/index.ts` / `core/src/index.ts` / `internal.ts` 均无新增）。
  */
 import type { Abs } from "../abs.ts";
-import type { BinderTable, NudoConstraint } from "../constraint.ts";
+import type { NudoConstraint } from "../contract/constraint-core.ts";
+import type { BinderTable } from "../contract/constraint-binders.ts";
 import type { CheckIssue } from "./check-report.ts";
 import type { Phi, Pred } from "../pred.ts";
 import { assertImplies, phiSuppliesConstraint } from "../postcondition.ts";

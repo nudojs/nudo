@@ -5,26 +5,15 @@
  * and static/generic fail-closed cases.
  */
 import { describe, it, expect, beforeEach } from "vitest";
+import { any, bind, litC, number, ref, string } from "../contract/constraint-core.ts";
+import { fn, shape, union } from "../contract/constraint-builders.ts";
 import {
-  CONSTRAINT_BUILDERS,
-  CONSTRAINT_BUILDER_NAMES,
-  any,
-  bind,
-  brand,
-  constraintToEntryAbs,
-  fn,
-  klass,
-  klassEffectiveInstanceFields,
-  klassEffectiveStatics,
-  klassMemberConstraintOf,
-  litC,
-  number,
-  ref,
-  shape,
-  string,
-  union,
-  when,
-} from "../constraint.ts";
+  klassEffectiveInstanceFields, klassEffectiveStatics, klassMemberConstraintOf,
+} from "../contract/constraint-klass.ts";
+import { constraintToEntryAbs } from "../contract/constraint-instantiate.ts";
+import {
+  CONSTRAINT_BUILDERS, CONSTRAINT_BUILDER_NAMES, klass, when,
+} from "../contract/constraint-surface.ts";
 import { abs, obj } from "../abs.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { absToConstraint } from "../contract/projection.ts";

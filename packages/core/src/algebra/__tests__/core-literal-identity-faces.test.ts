@@ -29,7 +29,7 @@ import { describe, it, expect } from "vitest";
 import { leqAbs } from "../leq.ts";
 import { abs, litValue } from "../abs.ts";
 import { lit, termEquals, v, type Term } from "../term.ts";
-import { litC } from "../constraint.ts";
+import { litC } from "../contract/constraint-core.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { judgeLiteralPred } from "../scan/literal-preds.ts";
 import { checkSource, pTrue, resetCheckSourceMemo } from "../index.ts";

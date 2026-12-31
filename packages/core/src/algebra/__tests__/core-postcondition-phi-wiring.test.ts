@@ -16,7 +16,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { abs, gt, v } from "../index.ts";
-import { number } from "../constraint.ts";
+import { number } from "../contract/constraint-core.ts";
 import { assertImplies, phiSuppliesConstraint } from "../postcondition.ts";
 import { checkReturnConstraint } from "../check/check-return.ts";
 import {

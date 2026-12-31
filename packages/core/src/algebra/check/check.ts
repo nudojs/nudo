@@ -51,10 +51,8 @@ import {
   resolveReturnContractDisplay,
   unmatchedContractParams,
 } from "../contract/decision.ts";
-import {
-  constraintToEntryAbs,
-  type NudoConstraint,
-} from "../constraint.ts";
+import { type NudoConstraint } from "../contract/constraint-core.ts";
+import { constraintToEntryAbs } from "../contract/constraint-instantiate.ts";
 import {
   checkReturnConstraint,
   type ReturnContractSource,

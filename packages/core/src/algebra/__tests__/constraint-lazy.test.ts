@@ -11,29 +11,15 @@
  */
 import { describe, it, expect } from "vitest";
 import { type Abs } from "../abs.ts";
+import { isNudoConstraint, string, boolean, number, litC } from "../contract/constraint-core.ts";
 import {
-  LAZY_TEMPLATE_DEPTH,
-  lazy,
-  derefConstraint,
-  isNudoConstraint,
-  shape,
-  string,
-  boolean,
-  number,
-  array,
-  nullable,
-  union,
-  litC,
-  andC,
-  partial,
-  pick,
-  omit,
-  constraintToEntryAbs,
-  constraintAdmitsNullish,
-  throwConstraintToKinds,
-  instantiateConstraint,
-  instantiateOnTerm,
-} from "../constraint.ts";
+  LAZY_TEMPLATE_DEPTH, lazy, derefConstraint, shape, array, nullable, union, andC,
+  partial, pick, omit, throwConstraintToKinds,
+} from "../contract/constraint-builders.ts";
+import { constraintAdmitsNullish } from "../contract/constraint-binders.ts";
+import {
+  constraintToEntryAbs, instantiateConstraint, instantiateOnTerm,
+} from "../contract/constraint-instantiate.ts";
 import { formatConstraint } from "../contract/contract.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { assertImplies } from "../postcondition.ts";

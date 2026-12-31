@@ -327,7 +327,7 @@ describe("ABS-01 约束数据形态", () => {
   });
 
   it("bind/ref/rel 进 CONSTRAINT_BUILDERS（侧车注入面）", async () => {
-    const { CONSTRAINT_BUILDERS } = await import("../constraint.ts");
+    const { CONSTRAINT_BUILDERS } = await import("../contract/constraint-surface.ts");
     for (const name of ["bind", "ref", "rel"]) {
       expect(typeof CONSTRAINT_BUILDERS[name]).toBe("function");
     }

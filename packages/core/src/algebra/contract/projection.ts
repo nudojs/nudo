@@ -22,13 +22,14 @@
  * 嵌套 or/not）→ undefined。bigint/symbol、fn、index、any（无 or-pred）、
  * never、unknown → undefined。
  *
- * 注意：约束构建器从 "./constraint.ts" 导入（litC/andC 与 term/pred 的
- * lit/and 已消歧；侧车注入键名仍为 lit/and）。
+ * 注意：约束数据模型/构建器从 "./constraint-core.ts" 与 "./constraint-builders.ts"
+ * 导入（litC/andC 与 term/pred 的 lit/and 已消歧；侧车注入键名仍为 lit/and）。
  */
 
 import type { Abs, Confidence } from "../abs.ts";
-import type { NudoConstraint, NudoField } from "../constraint.ts";
-import { number, string, boolean, litC, union, array, tuple, brand, eff, SELF } from "../constraint.ts";
+import type { NudoConstraint, NudoField } from "./constraint-core.ts";
+import { number, string, boolean, litC, SELF } from "./constraint-core.ts";
+import { union, array, tuple, brand, eff } from "./constraint-builders.ts";
 import { joinAbs } from "../objects.ts";
 import { isHiddenInternalSlot } from "./slot-visibility.ts";
 import type { Pred, PrimName } from "../pred.ts";

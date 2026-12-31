@@ -31,7 +31,8 @@
 import { VISITOR_KEYS } from "./ast-keys.ts";
 import { parseSource as parse } from "../parse-source.ts";
 import type { RefineEntry } from "../refine.ts";
-import { instantiateConstraint, type NudoConstraint } from "../constraint.ts";
+import { type NudoConstraint } from "../contract/constraint-core.ts";
+import { instantiateConstraint } from "../contract/constraint-instantiate.ts";
 import type {
   EffectiveContract,
   EffectiveContractOpts,

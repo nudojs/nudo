@@ -15,7 +15,7 @@
  */
 import type { Abs } from "../abs.ts";
 import { absNumLit } from "../abs.ts";
-import { SELF, type NudoConstraint } from "../constraint.ts";
+import { SELF, type NudoConstraint } from "../contract/constraint-core.ts";
 import type { Pred } from "../pred.ts";
 import type { Term } from "../term.ts";
 

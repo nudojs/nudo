@@ -49,25 +49,15 @@ import {
   registerCollectorScopeParticipant,
 } from "../collector-scope.ts";
 import {
-  type NudoConstraint,
-  type NudoField,
-  type NudoFnConstraint,
-  type NudoKlassConstraint,
-  isNudoConstraint,
-  asNestedConstraint,
-  fnConstraintToEntryReqs,
-  throwConstraintToKinds,
-  derefConstraint,
-  andC,
-  isIntFlag,
-  collectBinders,
-  analyzeConstraintBinders,
-  klassInstanceBrandConstraint,
-  klassMemberConstraintOf,
-  klassThisBinders,
-  brand,
-  any as anyC,
-} from "../constraint.ts";
+  type NudoConstraint, type NudoField, type NudoFnConstraint, type NudoKlassConstraint,
+  isNudoConstraint, asNestedConstraint, isIntFlag, any as anyC,
+} from "./constraint-core.ts";
+import { throwConstraintToKinds, derefConstraint, andC, brand } from "./constraint-builders.ts";
+import {
+  klassInstanceBrandConstraint, klassMemberConstraintOf, klassThisBinders,
+} from "./constraint-klass.ts";
+import { collectBinders, analyzeConstraintBinders } from "./constraint-binders.ts";
+import { fnConstraintToEntryReqs } from "./constraint-instantiate.ts";
 import {
   classMethodIsStatic,
   classMethodNameOf,

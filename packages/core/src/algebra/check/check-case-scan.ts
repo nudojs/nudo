@@ -25,14 +25,11 @@ import type { Pred, PrimName } from "../pred.ts";
 import { predToString } from "../pred.ts";
 import { formatAbs } from "../format/format.ts";
 import type { CheckIssue } from "./check-report.ts";
-import type { NudoConstraint } from "../constraint.ts";
-import {
-  instantiateConstraint,
-  isIntFlag,
-  derefConstraint,
-  CONSTRAINT_EXPR_RE,
-  LAZY_TEMPLATE_DEPTH,
-} from "../constraint.ts";
+import type { NudoConstraint } from "../contract/constraint-core.ts";
+import { isIntFlag } from "../contract/constraint-core.ts";
+import { derefConstraint, LAZY_TEMPLATE_DEPTH } from "../contract/constraint-builders.ts";
+import { instantiateConstraint } from "../contract/constraint-instantiate.ts";
+import { CONSTRAINT_EXPR_RE } from "../contract/constraint-surface.ts";
 import { literalMeetsConstraint } from "../domain-membership.ts";
 import { generalizeFromAst } from "../generalize.ts";
 import { formatConstraint } from "../contract/contract.ts";

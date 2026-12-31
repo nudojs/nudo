@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CONSTRAINT_BUILDERS, isNudoConstraint } from "../constraint.ts";
+import { isNudoConstraint } from "../contract/constraint-core.ts";
+import { CONSTRAINT_BUILDERS } from "../contract/constraint-surface.ts";
 import { evalFastSidecar, fastSidecarExportNames } from "../contract/sidecar-fast.ts";
 
 const injects: Record<string, unknown> = {

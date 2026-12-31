@@ -19,7 +19,11 @@ import { $lit } from "../exec/runtime/state.ts";
 import type { Slot } from "../objects.ts";
 import { OBJECT_PROTO_METHOD_NAMES } from "../builtins/ctor.ts";
 import { litValue as litValue___nudojs_core, checkSource as checkSource___nudojs_core, pTrue as pTrue___nudojs_core } from "@nudojs/core";
-import { constraintToEntryAbs, instantiateConstraint, number as number_____constraint_ts, pick as pick_____constraint_ts, shape as shape_____constraint_ts } from "../constraint.ts";
+import { number as number_____constraint_ts } from "../contract/constraint-core.ts";
+import {
+  pick as pick_____constraint_ts, shape as shape_____constraint_ts,
+} from "../contract/constraint-builders.ts";
+import { constraintToEntryAbs, instantiateConstraint } from "../contract/constraint-instantiate.ts";
 import { formatObjectKey } from "../format/codegen-escape.ts";
 
 // ---------------------------------------------------------------------------

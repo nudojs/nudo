@@ -9,12 +9,9 @@
  */
 
 import type { Abs } from "../abs.ts";
-import {
-  constraintToEntryAbs,
-  derefConstraint,
-  union,
-  type NudoConstraint,
-} from "../constraint.ts";
+import { type NudoConstraint } from "./constraint-core.ts";
+import { derefConstraint, union } from "./constraint-builders.ts";
+import { constraintToEntryAbs } from "./constraint-instantiate.ts";
 import {
   contractParamNameSet,
   locateContractParam,
