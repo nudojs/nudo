@@ -1,5 +1,14 @@
 /**
- * Phase 4 词法绑定 cell 化**原型**（flag 驱动，默认关闭）。
+ * Phase 4 词法绑定 cell 化降级的实现（默认开启）。
+ *
+ * 把被嵌套函数捕获且可变、带静态写点的词法绑定降级为 cell
+ * （`$cellNew` / `$cellGet` / `$cellSet` …）；自 2026-12-25 store-passing
+ * kernel（提交 1e511590）起是默认路径。是否降级由 `transpile.ts` 的
+ * `cellPrototypeEnabled` 统一判定，显式 opt-out 两条：
+ * `TranspileOptions.cellPrototype: false`，或环境变量 `NUDO_CELL_PROTOTYPE=0`
+ * （环境变量 0 优先于选项值——未逐次传选项的宿主也能整体关掉）。文件名
+ * 保留 `prototype` 只是历史原因（2026-12-18 以 flag 驱动的原型落地，提交
+ * 0abb6d80），不表示实验/可选状态。
  *
  * 处理单个函数/模块作用域内、被嵌套函数捕获且可变、且带静态写点的绑定：
  * - `let/var x = init`、多声明符拆分、简单/复杂形参（默认值、解构、rest）

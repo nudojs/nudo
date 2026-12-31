@@ -1,6 +1,6 @@
 # Store-passing / 事务堆求值模型评估（fork 臂隔离）
 
-> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（实验分支 `exp/store-passing-rewrite`）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`/`for (var …)`、`for-of/in` 头与赋值左值、`for(var …)` 头、catch、host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 模块级可变侧表由 `scripts/heap-side-table-classifications.json` + `heap-side-table-audit.test.ts` 机审分类。仍不改 `kernel-merge.md` 的单引擎纪律；后续硬化与残余见 §8–§10。
+> 状态：**模型 B Phase 0–3（2026-12-17）+ 2026-12-25 store-passing kernel 重写（已并入 main、默认开启）：显式 per-scope EvalStore 拥有 heap/collection/iterator/generator 事务状态，捕获可变词法绑定默认 cell 化（含 classic `for`/`for (var …)`、`for-of/in` 头与赋值左值、`for(var …)` 头、catch、host 导出），生成器快照支持 cell；直 `eval`/`with`、未覆盖绑定与 ESM target 导出仍走 fail-closed。** 模块级可变侧表由 `scripts/heap-side-table-classifications.json` + `heap-side-table-audit.test.ts` 机审分类。仍不改 `kernel-merge.md` 的单引擎纪律；后续硬化与残余见 §8–§10。§1–§7 中「默认关闭 / 暂缓」为 2026-12-17～20 的评估历史，现行状态见 §8/§10 与 [`limitations.md`](./limitations.md) 的 Phase 4 行。
 > 关联：[`kernel-merge.md`](./kernel-merge.md)、[`evaluation.md`](./evaluation.md)、
 > [`limitations.md`](./limitations.md)、[`heap-write-inventory.md`](./heap-write-inventory.md)、
 > [`plans/2026-12-24-open-tasks-reapproval.md`](./plans/2026-12-24-open-tasks-reapproval.md)（fork 残余 B5/B7）。
@@ -477,7 +477,7 @@ Phase 4（把闭包可变绑定迁入显式 env/cell）当时**不做**；后续
 诊断计数脚本与 CI 基线门禁（flag 关默认语料当前为 3 warnings / 9 local events /
 0 fallback；扩展抽样 77 warnings / 1041 local events）；② **已做原型（2026-12-18）**：
 `TranspileOptions.cellPrototype` / `RunTranspiledOptions.cellPrototype` /
-`NUDO_CELL_PROTOTYPE=1`（默认关）接入
+`NUDO_CELL_PROTOTYPE=1`（默认关；2026-12-25 起默认开启，见 §8/§10）接入
 `algebra/exec/transpile/cell-prototype.ts` 与 `algebra/exec/runtime/cell.ts`
 （`$cellNew/$cellGet/$cellSet/$cellPostUpdateAdd/$cellPostUpdateSub`，稳定 Abs cell
 + 内部槽 + `noteHeapWrite`）。原型覆盖单函数/模块作用域内被捕获且可变、带静态
@@ -508,7 +508,7 @@ class/function/catch 声明绑定、导出模块绑定（live binding）、impor
 `delete` 等未支持写/读取形态、同名重复 var/形参、直接 `eval`/`with`；同一
 owner 中未改写绑定不阻塞其他可安全改写绑定，旧 fork-callee/shadowed 检查
 原样保留，不能删除。**结论：不推进正式全量 Phase 4（NO for full Phase 4）**，
-保留 `cellPrototype` flag 默认关闭的实验性原型，理由：（a）flag 关默认门禁已
+保留 `cellPrototype` flag 默认关闭（历史；2026-12-25 起默认开启，见 §8/§10）的实验性原型，理由：（a）flag 关默认门禁已
 0 error/0 fallback 且仅 3 条 warning，生产路径没有迫使替换快照机制的故障；
 （b）虽然原型能把 140 文件 warning/event 清零，但这是第二套整文件预扫/克隆/
 降级路径，受影响文件热转译成本 1.2–1.7x，默认开启会给所有含捕获可变绑定的

@@ -21,8 +21,7 @@ export default defineConfig({
     //      scripts/fs-input-tests.mjs，CI 在增量路径上无条件执行）。
     // 不能把第 2 类按 project 配 trigger：vitest 的 forceRerunTriggers 是
     // NonProjectOptions，任何匹配都会重跑全部 specs，而不是只跑读取该文件
-    // 的那个 project。故这里只留真正的全局面，避免 docs-only PR 跑全部测试
-    // 文件（当前 1010 个）。
+    // 的 project。故这里只留真正的全局面，避免 docs-only PR 跑全部测试文件。
     // 注意：vitest 把 git diff 输出 resolve 成绝对路径后再做
     // picomatch 匹配——所有 glob 必须以 **/ 开头，否则相对
     // 模式永远匹配不上（默认值即此形态）。
