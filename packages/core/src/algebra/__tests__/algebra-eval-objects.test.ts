@@ -3588,9 +3588,21 @@ call("export function f() { delete Array.prototype.push; delete Array.prototype.
     expect(r.issues.some((i) => i.code === "nudo:entry-may-throw")).toBe(false);
   }
 });
-  it.todo("原生 o.length === 2（引擎当前 undefined）——需 arr-index.ts 的 $len 经 accessorReadDomain");
-  it.todo("原生 o[0] === \"g\"（引擎当前 undefined）——需 arr-index.ts 的 $idx 经 accessorReadDomain");
-  it.todo("原生 f.apply(null, o) === 3（引擎当前 0）——需 invoke.ts 的 expandApplyArgs 经 accessorReadDomain");
+  it("$len/$idx 读访问器 length / 索引（原生 2 / \"g\"）；getter 只求值一次（原生 \"2:1\" / \"g:1\"）；计算键同样走访问器（原生 \"g\"）；apply 展开读访问器 length 与索引（原生 3 / 3）", () => {
+    expect(v(wrap(`const o = { get length(){ return 2; }, 0: "a", 1: "b" }; return o.length;`))).toEqual({ ok: true, value: 2 });
+    expect(v(wrap(`let n = 0; const o = { get length(){ n++; return 2; }, 0: "a", 1: "b" }; const a = o.length; return a + ":" + n;`))).toEqual({ ok: true, value: "2:1" });
+    expect(v(wrap(`const o = { get 0(){ return "g"; }, length: 1 }; return o[0];`))).toEqual({ ok: true, value: "g" });
+    expect(v(wrap(`const o = { get 0(){ return "g"; }, length: 1 }; const i = "0"; return o[i];`))).toEqual({ ok: true, value: "g" });
+    expect(v(wrap(`let n = 0; const o = { get 0(){ n++; return "g"; }, length: 1 }; return o[0] + ":" + n;`))).toEqual({ ok: true, value: "g:1" });
+    expect(v(wrap(`function g(a, b, c) { return arguments.length; } const o = { get length(){ return 3; }, get 0(){ return 1; }, 1: 1, 2: 1 }; return g.apply(null, o);`))).toEqual({ ok: true, value: 3 });
+    expect(v(wrap(`function g(a, b, c) { return a + b + c; } const o = { get length(){ return 3; }, get 0(){ return 1; }, 1: 1, 2: 1 }; return g.apply(null, o);`))).toEqual({ ok: true, value: 3 });
+    // ToPropertyKey 的字面量键（boolean/null 等非 string/number 字面量）同样走访问器读（原生 7 / 8）
+    expect(v(wrap(`const o = { get true(){ return 7; } }; return o[true];`))).toEqual({ ok: true, value: 7 });
+    expect(v(wrap(`const o = { get null(){ return 8; } }; return o[null];`))).toEqual({ ok: true, value: 8 });
+    // 抽象键：命中的 getter 不可静态确定（逐个求值会触发原生不发生的副作用）⇒ sound 回退 unknown
+    const dyn = `export function f(k) { const o = { get 0(){ return "g"; }, length: 1 }; return o[k]; }`;
+    expect(call(dyn, "f", [abs({ k: "prim", type: "number" }, undefined, undefined, "path")]).result.shape.k).toBe("unknown");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -3738,10 +3750,33 @@ call("export function f() { delete Array.prototype.push; delete Array.prototype.
 
 });
 
-describe("越界待办（TypedArray.from 同款遗漏）", () => {
-  // `Uint8Array.from(items, mapFn, thisArg)` 在 builtins/error/binary.ts
-  // （G 分片地盘）有同款遗漏——mapper 调用不传 thisVal。
-  it.todo("原生 Uint8Array.from([1,2], fn, {k:3}) 计数器 === 6（引擎当前假抛）——需 binary.ts 的 mapper 传 thisVal");
+describe("TypedArray.from 的第三实参 thisArg 透传给 mapper", () => {
+  // 与 Array.from 同口径：`%TypedArray%.from(items, mapFn, thisArg)` 的
+  // mapFn 以 thisArg 为 this 调用；缺省 / 显式 undefined ⇒ this 为
+  // undefined（strict）；箭头 mapper 的 this 词法绑定、不受 thisArg 影响。
+  const wrap = (body: string) => `export function f() { ${body} }`;
+  const v = (src: string) => litValue(call(src, "f").result);
+  const throwName = (src: string): string => {
+    const t = call(src, "f").throws as { shape?: { k?: string; name?: string } } | undefined;
+    if (!t?.shape || t.shape.k === "never") return "";
+    return t.shape.k === "brand" ? (t.shape.name ?? "") : (t.shape.k as string);
+  };
+  it("mapper this 是 thisArg（原生 6，改前假抛 TypeError）；箭头 mapper 不受 thisArg 影响（原生 2）；未给 thisArg ⇒ this 是 undefined（原生 \"undefined\"）；显式 undefined thisArg ≡ 未给（原生 \"undefined\"）；thisArg 为 null ⇒ this 是 null（原生 1）；L2 门禁不再假红", () => {
+    const src = wrap(`let n = 0; Uint8Array.from([1,2], function(){ n += this.k; return 0; }, {k:3}); return n;`);
+    expect(throwName(src)).toBe("");
+    expect(v(src)).toEqual({ ok: true, value: 6 });
+    expect(v(wrap(`let n = 0; Uint8Array.from([1,2], () => { n += 1; }, {k:10}); return n;`))).toEqual({ ok: true, value: 2 });
+    expect(v(wrap(`let seen = "none"; Uint8Array.from([1], function(){ seen = String(this); return 0; }); return seen;`))).toEqual({ ok: true, value: "undefined" });
+    expect(v(wrap(`let seen = "none"; Uint8Array.from([1], function(){ seen = String(this); return 0; }, undefined); return seen;`))).toEqual({ ok: true, value: "undefined" });
+    expect(v(wrap(`let n = 0; Uint8Array.from([1], function(){ n += (this === null) ? 1 : 0; return 0; }, null); return n;`))).toEqual({ ok: true, value: 1 });
+    const r = checkSource(
+      "/t/typedarray-from-thisarg.js",
+      `export function typedArrayFromThisArg() {\n  let n = 0;\n  Uint8Array.from([1, 2], function () { n += this.k; }, { k: 3 });\n  return n;\n}\n`,
+      pTrue,
+      {},
+    );
+    expect(r.issues.some((i) => i.code === "nudo:entry-may-throw")).toBe(false);
+  });
 });
 });
 

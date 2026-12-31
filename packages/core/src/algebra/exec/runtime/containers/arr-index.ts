@@ -55,6 +55,7 @@ import { noteHeapBytes } from "../../../state/heap-birth.ts";
 import { activeEvalRuntimeBudgetCount } from "../../../state/eval-runtime-budget.ts";
 import { runtimeStepBoundary } from "../../../state/eval-runtime-guard.ts";
 import { getEvalClass } from "../../../state/class-registry.ts";
+import { accessorReadDomain, accessorTable } from "../../../accessors.ts";
 /** 写累积索引值域的宽度上限：超限 ⇒ 保守 unknown（对象身份键不再随写增长） */
 const MAX_INDEX_VALUE_MEMBERS = 8;
 
@@ -155,6 +156,15 @@ function joinArrIndexRead(element: Abs): Abs {
  *（next/return/throw/@@iterator/@@toStringTag）保持可读。 */
 function isInternalIndexSlot(key: string, slot: { internal?: boolean } | undefined): boolean {
   return slot?.internal === true && canonicalArrayIndex(key) !== undefined;
+}
+
+/** 接收者自身（obj / 内层 obj 的 brand）是否带 getter 访问器（真值住侧表）。 */
+function objHasAccessorGetter(a: Abs): boolean {
+  const target = a.shape.k === "brand" ? a.shape.shape : a;
+  const m = accessorTable.get(target);
+  if (!m) return false;
+  for (const acc of m.values()) if (acc.get) return true;
+  return false;
 }
 
 /** 下标读 a[i]；规范数组下标走精确投影，确定非下标键 → undefined，否则并所有元素；string[i] → 单字符 */
@@ -375,6 +385,18 @@ export function $idx(
   // C1.3：对象 + key 投影；闭 shape miss / 未知 key 必须并入 undefined
   if (a.shape.k === "obj" || (a.shape.k === "brand" && a.shape.shape.shape.k === "obj")) {
     const objShape = (a.shape.k === "obj" ? a.shape : a.shape.shape.shape) as ObjShape;
+    // 访问器读（Bug 127/217/294 同口径）：真 getter 住 accessorTable 侧表，
+    // 槽里只有 transpile 落的 `$lit(void 0)` 占位——裸读槽会折 exact
+    // undefined 且丢 getter 副作用。字面量键经 accessorReadDomain 取读域
+    // （与 $len / Array.from 同一机制；getter 抛 → unknown，sound 超近似）；
+    // 抽象键不知道命中的是哪个 getter（逐个求值会触发原生不会发生的副作
+    // 用）⇒ 有 getter 时回退 unknown，不得把槽并集当精确域（会漏 getter 值）。
+    if (iv !== undefined) {
+      const acc = accessorReadDomain(a, String(iv));
+      if (acc !== undefined) return acc;
+    } else if (objHasAccessorGetter(a)) {
+      return unknown;
+    }
     // 内部数值槽（生成器 yield 元素域）不是普通属性：不参与下标/抽象键投影。
     const slots = Object.entries(objShape.slots)
       .filter(([k, s]) => !isInternalIndexSlot(k, s))
