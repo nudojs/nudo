@@ -68,11 +68,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 — TS 变更检测要 diff base.sha
+      # 本地 composite action 须先 checkout 才能被解析（action.yml 在工作区）
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
       # nudo-dist = build job 的产物（各包 dist/），替代本 job 原来的 npm run build
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
-        with:
-          fetch-depth: 0
 
       # 纯文档 PR（无 .ts/.tsx/tsconfig/lockfile 变更）跳过三个 tsc
       # ——tsc 输入只有这些。verify:examples / verify:docs 跑真实 CLI
@@ -221,6 +226,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # dist 留空：本 job 自己构建并以 nudo-dist artifact 上传，不下载
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
         with:
@@ -311,10 +320,14 @@ jobs:
       NUDO_TEST_CLI: dist
     steps:
       # fetch-depth: 0 — --changed 要 diff before（须在本地存在）
-      - name: Setup workspace
-        uses: ./.github/actions/setup-dist
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
 
       # push → before（新分支 push 的 before 为零值 → 空 since → 全量跑）。
       # main push 是发布门禁：不设 since，强制全量（不信任增量选择器
@@ -379,10 +392,14 @@ jobs:
       NUDO_TEST_CLI: dist
     steps:
       # PR 路径的 --changed 要 diff base.sha（须在本地存在）
-      - name: Setup workspace
-        uses: ./.github/actions/setup-dist
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+
+      - name: Setup workspace
+        uses: ./.github/actions/setup-dist
 
       # vitest 转换缓存：fsModuleCache（node_modules/.vitest-cache）+
       # --changed 的 results.json（node_modules/.vite/vitest）。
@@ -428,6 +445,10 @@ jobs:
       NUDO_TEST_CLI: dist
       NUDO_COVERAGE_THRESHOLDS: off
     steps:
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
 
@@ -468,6 +489,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # dist 留空：只合并 coverage blob 并判阈值，不消费 nudo-dist
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
         with:
@@ -528,6 +553,10 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
 
@@ -548,6 +577,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
 
@@ -592,6 +625,10 @@ jobs:
     steps:
       # nudo-dist = build job 的产物（各包 dist），与 test-coverage/benchmark 同源；
       # bin 冒烟消费 dist，verify:examples 走 tsx 源码直连
+      - name: Checkout
+        # v7（SHA 钉住：supply-chain；升级时更新 pin 与注释）
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
       - name: Setup workspace
         uses: ./.github/actions/setup-dist
         with:
