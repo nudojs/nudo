@@ -1,5 +1,17 @@
 # @nudojs/lsp
 
+## 1.12.4
+
+### Patch Changes
+
+- c28cf85: `@nudojs/service` no longer writes warnings straight to stderr: `setWarnSink(sink)` (exported from the package root) routes module-load and package-resolution warnings to a host-provided sink, `undefined` restores `console.error`, and `safeLoadModule` gains the same `onFailure` callback as `guardedLoadModule` for structured reporting. The LSP server forwards service warnings to `connection.console.error` (the language server output channel) instead of process stderr; the CLI and vite-plugin keep the default stderr behavior.
+- Updated dependencies [1f1441d]
+- Updated dependencies [21a7668]
+- Updated dependencies [c28cf85]
+  - @nudojs/core@1.24.1
+  - @nudojs/service@1.18.0
+  - @nudojs/parser@1.6.2
+
 ## 1.12.3
 
 ### Patch Changes

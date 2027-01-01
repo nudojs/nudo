@@ -12,50 +12,50 @@ This page is an **index** of per-package release history: full notes live in eac
 
 | Package | Current version | Full history |
 |----------|-----------------|--------------|
-| `@nudojs/core` | 1.24.0 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/core/CHANGELOG.md) |
-| `@nudojs/service` | 1.17.2 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/service/CHANGELOG.md) |
-| `nudojs (CLI)` | 1.12.2 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/nudojs/CHANGELOG.md) |
-| `@nudojs/parser` | 1.6.1 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/parser/CHANGELOG.md) |
-| `@nudojs/lsp` | 1.12.3 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/lsp/CHANGELOG.md) |
-| `@nudojs/env` | 0.6.0 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/env/CHANGELOG.md) |
-| `@nudojs/harvester` | 0.6.12 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/harvester/CHANGELOG.md) |
-| `vite-plugin-nudo` | 0.7.16 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/vite-plugin/CHANGELOG.md) |
-| `nudo-vscode` | 0.3.71 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/vscode/CHANGELOG.md) |
+| `@nudojs/core` | 1.24.1 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/core/CHANGELOG.md) |
+| `@nudojs/service` | 1.18.0 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/service/CHANGELOG.md) |
+| `nudojs (CLI)` | 1.12.3 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/nudojs/CHANGELOG.md) |
+| `@nudojs/parser` | 1.6.2 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/parser/CHANGELOG.md) |
+| `@nudojs/lsp` | 1.12.4 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/lsp/CHANGELOG.md) |
+| `@nudojs/env` | 0.6.1 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/env/CHANGELOG.md) |
+| `@nudojs/harvester` | 0.6.13 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/harvester/CHANGELOG.md) |
+| `vite-plugin-nudo` | 0.7.17 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/vite-plugin/CHANGELOG.md) |
+| `nudo-vscode` | 0.3.72 | [CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/vscode/CHANGELOG.md) |
 
 **Jump to package:** [`@nudojs/core`](#pkg-core) · [`@nudojs/service`](#pkg-service) · [`nudojs (CLI)`](#pkg-nudojs) · [`@nudojs/parser`](#pkg-parser) · [`@nudojs/lsp`](#pkg-lsp) · [`@nudojs/env`](#pkg-env) · [`@nudojs/harvester`](#pkg-harvester) · [`vite-plugin-nudo`](#pkg-vite-plugin) · [`nudo-vscode`](#pkg-vscode)
 
-## @nudojs/core 1.24.0 {#pkg-core}
+## @nudojs/core 1.24.1 {#pkg-core}
 
 Full release history (CHANGELOG): [packages/core/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/core/CHANGELOG.md)
 
-## @nudojs/service 1.17.2 {#pkg-service}
+## @nudojs/service 1.18.0 {#pkg-service}
 
 Full release history (CHANGELOG): [packages/service/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/service/CHANGELOG.md)
 
-## nudojs (CLI) 1.12.2 {#pkg-nudojs}
+## nudojs (CLI) 1.12.3 {#pkg-nudojs}
 
 Full release history (CHANGELOG): [packages/nudojs/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/nudojs/CHANGELOG.md)
 
-## @nudojs/parser 1.6.1 {#pkg-parser}
+## @nudojs/parser 1.6.2 {#pkg-parser}
 
 Full release history (CHANGELOG): [packages/parser/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/parser/CHANGELOG.md)
 
-## @nudojs/lsp 1.12.3 {#pkg-lsp}
+## @nudojs/lsp 1.12.4 {#pkg-lsp}
 
 Full release history (CHANGELOG): [packages/lsp/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/lsp/CHANGELOG.md)
 
-## @nudojs/env 0.6.0 {#pkg-env}
+## @nudojs/env 0.6.1 {#pkg-env}
 
 Full release history (CHANGELOG): [packages/env/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/env/CHANGELOG.md)
 
-## @nudojs/harvester 0.6.12 {#pkg-harvester}
+## @nudojs/harvester 0.6.13 {#pkg-harvester}
 
 Full release history (CHANGELOG): [packages/harvester/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/harvester/CHANGELOG.md)
 
-## vite-plugin-nudo 0.7.16 {#pkg-vite-plugin}
+## vite-plugin-nudo 0.7.17 {#pkg-vite-plugin}
 
 Full release history (CHANGELOG): [packages/vite-plugin/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/vite-plugin/CHANGELOG.md)
 
-## nudo-vscode 0.3.71 {#pkg-vscode}
+## nudo-vscode 0.3.72 {#pkg-vscode}
 
 Full release history (CHANGELOG): [packages/vscode/CHANGELOG.md](https://github.com/nudojs/nudo/blob/main/packages/vscode/CHANGELOG.md)

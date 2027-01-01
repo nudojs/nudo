@@ -1,6 +1,13 @@
 # @nudojs/parser
 
 
+## 1.6.2
+
+### Patch Changes
+
+- Updated dependencies [1f1441d]
+  - @nudojs/core@1.24.1
+
 ## 1.6.1
 
 ### Patch Changes
