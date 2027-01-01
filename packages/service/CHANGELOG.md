@@ -1,5 +1,20 @@
 # @nudojs/service
 
+## 1.18.0
+
+### Minor Changes
+
+- c28cf85: `@nudojs/service` no longer writes warnings straight to stderr: `setWarnSink(sink)` (exported from the package root) routes module-load and package-resolution warnings to a host-provided sink, `undefined` restores `console.error`, and `safeLoadModule` gains the same `onFailure` callback as `guardedLoadModule` for structured reporting. The LSP server forwards service warnings to `connection.console.error` (the language server output channel) instead of process stderr; the CLI and vite-plugin keep the default stderr behavior.
+
+### Patch Changes
+
+- 21a7668: When an `@nudo:env` file imports an `@nudojs/*` package that is installed but has no `dist/` directory (a monorepo checkout that was not built), the recorded env load error now ends with a "先 pnpm run build" hint instead of an unrelated import error; packages that are not installed get no hint.
+- Updated dependencies [1f1441d]
+  - @nudojs/core@1.24.1
+  - @nudojs/env@0.6.1
+  - @nudojs/harvester@0.6.13
+  - @nudojs/parser@1.6.2
+
 ## 1.17.2
 
 ### Patch Changes

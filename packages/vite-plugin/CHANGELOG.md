@@ -1,5 +1,15 @@
 # vite-plugin-nudo
 
+## 0.7.17
+
+### Patch Changes
+
+- Updated dependencies [1f1441d]
+- Updated dependencies [21a7668]
+- Updated dependencies [c28cf85]
+  - @nudojs/core@1.24.1
+  - @nudojs/service@1.18.0
+
 ## 0.7.16
 
 ### Patch Changes
